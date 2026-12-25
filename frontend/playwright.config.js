@@ -15,8 +15,8 @@ const apiServer = {
   cwd: "../backend",
   url: `http://localhost:${API_PORT}/health`,
   reuseExistingServer: !process.env.CI,
-  // It builds the platform and migrates a new database first
-  timeout: 240_000,
+  // It builds the platform and migrates a new database first (the shards take turns migrating: e2e-platform-server.mjs)
+  timeout: 600_000,
   // SIGTERM: it drops its database before it stops
   gracefulShutdown: { signal: "SIGTERM", timeout: 10_000 },
 };

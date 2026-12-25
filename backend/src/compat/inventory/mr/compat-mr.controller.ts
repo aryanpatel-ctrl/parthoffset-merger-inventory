@@ -16,11 +16,10 @@ import type { LineFigures } from '../../../modules/stock/domain/mr-rules';
 import { StockListsService } from '../../../modules/stock/stock-lists.service';
 import { BUYERS, MR_READERS } from '../../../modules/stock/domain/mr-rules';
 import { OPEN_RFQ } from '../../../modules/purchasing/domain/open-statuses';
+import { MrJobHooks } from '../../../modules/stock/mr-job-hooks';
 import { MrInput, MrLineInput, MrService } from '../../../modules/stock/mr.service';
 import { ProjectedStockService } from '../../../modules/stock/projected-stock.service';
 import { ReservationService } from '../../../modules/stock/reservation.service';
-import { JobCardService } from '../../../modules/production/job-card.service';
-import { JobDemandService } from '../../../modules/production/job-demand.service';
 import { scopeOfAny } from '../../../core/authz/data-scope';
 import { CompatController, CompatError, oldOk, OldStatus } from '../../compat-http';
 import { legacyId, platformId } from '../../compat-ids';
@@ -60,8 +59,7 @@ const lineIdsOf = (v: unknown): string[] => (Array.isArray(v) ? v : v === undefi
  * The current MR screens (MaterialRequisition list, MaterialRequisitionForm, MaterialRequisitionDoc on the MR page and
  * Inventory › Review, MaterialReview, the RFQ form's MR plan) on the platform's MRs: MrService (raise, edit, submit,
  * review line by line, send for RFQ, accept a rejection, cancel, close), StockListsService (the list, its counts,
- * the Review queue), ProjectedStockService and ReservationService (the figures), JobCardService (a Job Card's material
- * and its MR). The current app's whole-MR approve / reject are the review with every open line approved / rejected.
+ * the Review queue), ProjectedStockService and ReservationService (the figures). The current app's whole-MR approve / reject are the review with every open line approved / rejected.
  * What the platform does not have (amend, re-open, undo send, send back, editing a decision taken, resubmitting a
  * rejected line, the earlier-RFQ panel of a re-order MR) answers 400 with what to do instead.
  */
@@ -74,10 +72,8 @@ export class CompatMrController {
     private readonly projected: ProjectedStockService,
     private readonly reservations: ReservationService,
     private readonly audit: AuditService,
-    private readonly docs: DocumentService,
     private readonly items: ItemsService,
-    private readonly cards: JobCardService,
-    private readonly demands: JobDemandService,
+    private readonly jobHooks: MrJobHooks,
   ) {}
 
   // ------------------------------------------------------------------------------------------- reading an MR as of old
@@ -89,18 +85,14 @@ export class CompatMrController {
     return mr;
   }
 
-  /** A Job Card's MR is decided as any MR (MrService.review): the approve right at its plant, and the _own right for one's own */
-  private assertMayDecideDemand(who: Principal, mr: PlatformMr) {
-    const org = { companyId: mr.companyId, plantId: mr.plantId };
-    assertCan(who, APPROVE, org, `decide ${mr.number}`);
-    if (mr.requestedBy === who.userId && !can(who, `${APPROVE}_own`, org)) throw new DomainError(`${mr.number} is your own: deciding it needs the right ${APPROVE}_own`, 403);
-  }
-
   private async jobOf(ctx: Ctx, jobDocId: string | null): Promise<JobRef | null> {
     if (!jobDocId) return null;
-    const [d] = await ctx.tx.select({ id: documents.id, number: documents.number, status: documents.status }).from(documents).where(eq(documents.id, jobDocId)).limit(1);
+    const [d] = await ctx.tx.select({ id: documents.id, number: documents.number, status: documents.status, docType: documents.docType }).from(documents).where(eq(documents.id, jobDocId)).limit(1);
     if (!d) return null;
-    return { id: d.id, number: d.number, status: d.status, rows: (await this.cards.rowsOfCard(ctx, jobDocId)) as JobRef['rows'] };
+    // The job's SOBs and customers, as its own module tells them (a Work Order: its Job Sheet's rows)
+    const job = (await this.jobHooks.describe(ctx, [{ id: d.id, docType: d.docType }])).get(d.id);
+    const rows = (job?.sobNumbers.length ? job.sobNumbers : job?.customers.length ? [undefined] : []).map((sobNumber, i) => ({ sobNumber, clientName: job?.customers[i] ?? job?.customers[0] }));
+    return { id: d.id, number: d.number, status: d.status, rows };
   }
 
   /** The MR a supplementary MR adds to (its job's main MR) or a re-order MR replaces goods for */
@@ -145,7 +137,7 @@ export class CompatMrController {
       // A paper's details (S5c: the MR page's "300 GSM · 36×23 in (91.44×58.42 cm)")
       attributes: new Map((mr.lines.length ? await ctx.tx.select({ id: items.id, attributes: items.attributes }).from(items).where(inArray(items.id, [...new Set(mr.lines.map((l) => l.itemId))])) : [])
         .map((r) => [r.id, r.attributes as Record<string, unknown>])),
-      increase: mr.mrType === 'supplementary' ? await this.cards.increaseOfMr(ctx, mr.id) : null,
+      increase: null,
     }), __v: versionOf(row?.updatedAt) };
   }
 
@@ -361,24 +353,6 @@ export class CompatMrController {
     }));
   }
 
-  /** A Job Card's material lines as its MR asks them (its paper in Sheets, its inks), for the MR form */
-  @Get('job-card-lines/:jobCardId')
-  @RequirePermission('materialRequisition_read')
-  async jobCardLines(@Auth() who: Principal, @Param('jobCardId') jobCardId: string) {
-    return oldOk('Job Card material lines', await read(this.db, who, async (ctx) => {
-      const id = await platformId(ctx.tx, documents, jobCardId, 'Job Card not found');
-      const m = await inOldWords('decide', () => this.cards.materials(ctx, id));
-      const types = await itemRows(ctx, m.materials.map((x) => x.itemId));
-      return m.materials.map((x) => {
-        const itemType = types.get(x.itemId)?.itemType ?? 'other';
-        return {
-          itemType, itemModel: itemType === 'paper' ? 'Paper' : itemType === 'ink' ? 'InkAndChemical' : undefined, item: legacyId(x.itemId), itemCode: x.itemCode, itemName: x.itemName,
-          quantity: x.needed, unit: x.uom, specification: x.specification ?? '', availableStock: x.free, for: x.for,
-        };
-      });
-    }));
-  }
-
   // ----------------------------------------------------------------------------------------------------- list / create
 
   /**
@@ -398,9 +372,16 @@ export class CompatMrController {
     return oldOk('Material requisition created successfully', await run(this.db, who, async (ctx) => {
       const input = await this.inputOf(ctx, body ?? {}, null);
       // One MR page (owner 2026-11-11): an MR made here is for stock (advance) or extra material for a job (supplementary),
-      // an MR as any, reviewed item by item and bought from its review. A Job Card's own MR is made by its Create MR button
-      if (input.mrType === 'job') throw new CompatError(400, 'A Job Card\'s MR is made by its Create MR button on Job Card Scheduling');
+      // an MR as any, reviewed item by item and bought from its review. A job's own MR is made from the job
+      if (input.mrType === 'job') throw new CompatError(400, 'An MR for a job is made from the job, not here');
       const made = await inOldWords('decide', () => this.mrs.create(ctx, input, who));
+      // The Buying List's rows "Jobs need more" (items[].forJobs): its lines bought for those jobs (pegged to their lines)
+      const items: Body[] = Array.isArray(body?.items) ? body.items : [];
+      const forJobs = made.lines.filter((_l, i) => items[i]?.forJobs === true).map((l) => l.id);
+      if (forJobs.length) {
+        await this.mrs.pegForJobs(ctx, made.id, forJobs);
+        return this.old(ctx, await this.mrs.get(ctx, made.id));
+      }
       return this.old(ctx, made);
     }));
   }
@@ -523,14 +504,6 @@ export class CompatMrController {
     return run(this.db, who, async (ctx) => {
       const mr = await this.mrOf(ctx, id);
       await this.assertVersion(ctx, mr, body);
-      // A Job Card's MR (its demand) is approved whole, its stock then held, or sent back for its Job Card to be corrected
-      // (owner 2026-11-11): its quantities come from the job's calculation, never decided line by line
-      if (mr.systemDemand) {
-        this.assertMayDecideDemand(who, mr);
-        await inOldWords(decision, () => this.demands.review(ctx, mr.id, decision === 'approve' ? 'approve' : 'send_back', decision === 'approve' ? text(body?.comment) ?? undefined : reason));
-        const after = await this.mrs.get(ctx, mr.id);
-        return { after, old: await this.old(ctx, after), stockShortfalls: decision === 'approve' ? await this.shortfalls(ctx, after) : [], demand: true };
-      }
       const open = mr.lines.filter((l) => l.decision === 'pending' || l.decision === 'held');
       if (!open.length) {
         if (mr.status === 'approved' && decision === 'approve') throw new CompatError(400, 'This MR is already approved.');
@@ -548,12 +521,10 @@ export class CompatMrController {
   @HttpCode(200)
   @OldStatus({ 409: 400 })
   async approve(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
-    const { old, stockShortfalls, demand } = await this.decideAll(who, id, body ?? {}, 'approve');
+    const { old, stockShortfalls } = await this.decideAll(who, id, body ?? {}, 'approve');
     // A Purchase Requisition buys for stock: there is no job to issue it to
     const prq = /^PRQ-/.test(String((old as { requisitionNo?: string }).requisitionNo ?? ''));
-    const message = demand
-      ? (stockShortfalls.length ? `Job Card's MR approved: its stock is held for the job. ${stockShortfalls.length} item(s) are short: Material Planning buys them.` : 'Job Card\'s MR approved: its stock is held for the job.')
-      : prq
+    const message = prq
       ? (stockShortfalls.length ? `Purchase Requisition approved. Send its ${stockShortfalls.length} item(s) for RFQ in step 3 (Approved).` : 'Purchase Requisition approved. Stock or a purchase already covers it: nothing to buy now.')
       : stockShortfalls.length
         ? `Material requisition approved. ${stockShortfalls.length} item(s) are short in stock: send them for RFQ in step 3 (Approved).`
@@ -568,8 +539,8 @@ export class CompatMrController {
   async reject(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
     const reason = text(body?.reason)?.trim();
     if (!reason) throw new CompatError(400, 'Rejection reason is required');
-    const { old, demand } = await this.decideAll(who, id, body ?? {}, 'reject', reason);
-    return oldOk(demand ? 'Job Card\'s MR sent back: correct it on Production Planning and it waits for review again' : 'Material requisition rejected', old);
+    const { old } = await this.decideAll(who, id, body ?? {}, 'reject', reason);
+    return oldOk('Material requisition rejected', old);
   }
 
   /** The platform's decisions for the current app's lines ({ lineId, decision, approvedQty?, reason? }) */
@@ -594,10 +565,7 @@ export class CompatMrController {
       await this.assertVersion(ctx, mr, body ?? {});
       const decisions = this.decisionsOf(mr, body?.lines).map((d) => d.decision);
       if (!decisions.length) throw new CompatError(400, 'Give a decision for at least one item.');
-      // A Job Card's MR is decided item by item too (owner 2026-11-11), its quantities the Job Card's; a rejected item sends it back
-      if (mr.systemDemand) this.assertMayDecideDemand(who, mr);
-      if (mr.systemDemand) await inOldWords('decide', () => this.demands.reviewLines(ctx, mr.id, decisions, text(body?.comment) ?? undefined));
-      else await inOldWords('decide', () => this.mrs.review(ctx, who, mr.id, decisions, body?.comment));
+      await inOldWords('decide', () => this.mrs.review(ctx, who, mr.id, decisions, body?.comment));
       const after = await this.mrs.get(ctx, mr.id);
       const outcome = mr.status === 'approved' ? 'released' : after.status === 'approved' ? 'approved' : after.status === 'sent_back' ? 'sent_back' : after.status === 'rejected' ? 'rejected' : 'held';
       const stockShortfalls = outcome === 'approved' ? await this.shortfalls(ctx, after) : [];
@@ -622,10 +590,7 @@ export class CompatMrController {
       const decisions = chosen.map((c) => c.decision);
       // A decision already taken is changed while nothing holds its line (the platform's changeDecisions); held and
       // pending lines are decided as a review does
-      // A Job Card's approved MR (owner 2026-11-23): the item its Job Card added, or the extra it asks, is decided; it stays approved
-      if (mr.systemDemand) this.assertMayDecideDemand(who, mr);
-      if (mr.systemDemand) await inOldWords('decide', () => this.demands.reviewLines(ctx, mr.id, decisions));
-      else await inOldWords('decide', () => this.mrs.changeDecisions(ctx, who, mr.id, decisions));
+      await inOldWords('decide', () => this.mrs.changeDecisions(ctx, who, mr.id, decisions));
       const after = await this.mrs.get(ctx, mr.id);
       return { mr: await this.old(ctx, after), outcome: after.status === 'rejected' ? 'rejected' : 'changed', counts: decisionCounts(decisions), changed: decisions.length };
     });

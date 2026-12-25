@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
+import { AccessService } from '../src/core/authz/access.service';
 import { DocumentService } from '../src/core/documents/documents.service';
 import { OrgService } from '../src/core/org/org.service';
 import { SettingsService } from '../src/core/settings/settings.service';
@@ -42,19 +43,23 @@ beforeAll(async () => {
   registerTestJob(app);
 });
 afterAll(async () => { await owner.end(); await app.close(); });
-beforeEach(async () => { s = await buyingSetup(app, owner, http); });
-
-/** A job's demand, as the Job Card makes it: approved, holding stock */
-const demand = async (lines: { itemId: string; quantity: number }[], plantId = s.t.ahd) => s.inT(async (ctx) => {
-  const job = randomUUID();
-  await app.get(DocumentService).register(ctx, { id: job, docType: 'TJOB', companyId: s.t.companyId, plantId });
-  const id = randomUUID();
-  await app.get(DocumentService).register(ctx, { id, docType: 'JMD', companyId: s.t.companyId, plantId, number: `JMD-${id.slice(0, 6)}`, from: { id: job, relation: 'material_demand' } });
-  await mrs().syncDemand(ctx, { id, companyId: s.t.companyId, plantId, jobDocId: job, requiredBy: inDays(14), lines: lines.map((l) => ({ ...l, uom: 'Kg', specification: 'Test job' })) });
-  await app.get(DocumentService).transition(ctx, { id, action: 'request' });
-  await app.get(DocumentService).transition(ctx, { id, action: 'approve' });
-  return mrs().get(ctx, id);
+beforeEach(async () => {
+  s = await buyingSetup(app, owner, http);
+  // The jobs' MRs are asked and approved at Vapi too (the random jobs of both plants)
+  for (const name of ['ravi', 'meena']) {
+    const [{ id: roleId }] = (await owner.query(`select id from roles where tenant_id = $1 and name = $2`, [s.t.tenantId, `${name} role`])).rows;
+    await s.inT((ctx) => app.get(AccessService).assignRole(ctx, { userId: s.t.users[name].id, roleId, plantId: s.t.vapi }));
+  }
 });
+
+/** A job's MR (mrType job, on a test job), submitted and approved line by line: it holds stock */
+const demand = async (lines: { itemId: string; quantity: number }[], plantId = s.t.ahd) => {
+  const job = await s.inT(async (ctx) => { const id = randomUUID(); await app.get(DocumentService).register(ctx, { id, docType: 'TJOB', companyId: s.t.companyId, plantId }); return id; });
+  const mr = await s.inT((ctx) => mrs().create(ctx, { mrType: 'job', plantId, jobDocId: job, lines: lines.map((l) => ({ ...l, uom: 'Kg' })) }), 'ravi');
+  await s.inT((ctx) => mrs().submit(ctx, mr.id), 'ravi');
+  await s.inT(async (ctx) => mrs().review(ctx, await s.who('meena'), mr.id, mr.lines.map((l) => ({ lineId: l.id, decision: 'approve' as const }))), 'meena');
+  return s.inT((ctx) => mrs().get(ctx, mr.id));
+};
 
 const grns = () => app.get(GrnService);
 const slips = () => app.get(MaterialIssueService);

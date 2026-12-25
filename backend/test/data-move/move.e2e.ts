@@ -23,7 +23,6 @@ const OLD_PORT = Number(process.env.DATA_MOVE_OLD_PORT || 4790);
 /** Snapshots that stop on purpose: the current app's own data defects, named by the rule that stops them */
 const EXPECTED_STOPS: Record<string, string[]> = {
   'orderFlow/07-update-quantity-batches': ['orderflow.figures'],
-  'orderFlow/09-revoke-two-cards': ['jobcards.one_open'],
 };
 
 let old: { mongo: { uri: string }; stop: () => Promise<void> };
@@ -117,7 +116,7 @@ describe('data move: every scenario of the current app, moved and reconciled', (
 });
 
 describe('machines become work centres (owner 2026-11-02)', () => {
-  it('in the plant of the move, their figures as numbers (else kept as typed and listed); Job Sheets and Job Cards linked to the machine their name is', async () => {
+  it('in the plant of the move, their figures as numbers (else kept as typed and listed); Job Sheets linked to the machine their name is', async () => {
     const n = async (sql: string) => count(`select count(*) as n from (${sql}) x`);
     const masters = runs.find((r) => r.id === 'dataMove/order-masters')!;
     expect(masters, 'the scenario ran').toBeTruthy();
@@ -143,8 +142,6 @@ describe('machines become work centres (owner 2026-11-02)', () => {
     // By its code (case aside): linked, the name as typed kept; a press no machine is: kept as typed, unlinked, listed
     expect(await n(`select 1 from job_sheets s join machines m on m.id = s.machine_id where m.code = 'KOMORI-1' and s.machine_name = 'komori-1'`)).toBe(1);
     expect(await n(`select 1 from job_sheets where machine_id is null and machine_name = 'Roland 700'`)).toBe(1);
-    expect(await n(`select 1 from job_cards c join machines m on m.id = c.machine_id where m.code = 'KOMORI-1'`)).toBe(1);
-    expect(await n(`select 1 from job_cards where machine_id is null and machine_name = 'Roland 700'`)).toBe(1);
     const lines = flow.plans.flatMap((p) => p.summary);
     expect(lines.some((l) => l.startsWith('Job Sheets whose machine name is no machine') && l.endsWith(': 1'))).toBe(true);
     expect(lines.some((l) => l.includes('"Roland 700" is no machine of the Machine master'))).toBe(true);
@@ -217,54 +214,6 @@ describe('data move round 2: the platform\'s newer documents, carried', () => {
         await expect(db.inContext({ tenantId: t.id }, (ctx) => ledger.reverse(ctx, id, 'a test reversal'))).rejects.toThrow(words);
       }
     } finally { await app.close(); }
-  });
-});
-
-describe('data move: old Job Cards the factory finished (rule jobcards.finished_at_move, owner 2026-11-05)', () => {
-  const NUMBER = '260101-A';
-  const statusOf = async () => {
-    const c = new Client({ connectionString: pg.ownerUrl });
-    await c.connect();
-    try {
-      const [d] = (await c.query(`select d.status, (select string_agg(l.reason, ' | ') from change_log l where l.doc_id = d.id) as reason from documents d where d.doc_type = 'JC' and d.number = $1`, [NUMBER])).rows;
-      return d;
-    } finally { await c.end(); }
-  };
-
-  it('an old open card with no MR moves as complete, with its reason, reconciled; one the owner keeps stays open; a number no card has stops', async () => {
-    // The first scenario with an open card and no MR for it, its job dated long before go-live
-    const client = await MongoClient.connect(old.mongo.uri);
-    let from = ''; let sheetId: unknown = null;
-    try {
-      for (const run of runs.filter((r) => !EXPECTED_STOPS[r.id])) {
-        const db = client.db(run.snapshot);
-        const withMr = new Set((await db.collection('materialrequisitions').find({}).toArray()).map((r) => String(r.jobCard)));
-        const card = (await db.collection('jobcardgenerates').find({ status: 1, jobCardStatus: { $ne: 'complete' } }).toArray()).find((c) => !withMr.has(String(c._id)));
-        if (card) { from = run.snapshot; sheetId = card.jobCardNo; break; }
-      }
-    } finally { await client.close(); }
-    expect(from).not.toBe('');
-    await variant(from, 'dm_old_job', async (db) => {
-      await db.collection('jobsheetpreparations').updateOne({ _id: sheetId as never }, { $set: { jobCardNo: NUMBER } });
-    });
-
-    await pg.truncate();
-    await runMove(opts('dm_old_job', true));
-    const closed = await statusOf();
-    expect(closed.status).toBe('complete');
-    expect(closed.reason).toMatch(/status there: status 1, jobCardStatus \w+\); closed at the move: its job date is \d+ days before go-live/);
-    expect((await reconcile(opts('dm_old_job', true))).differences).toEqual([]);
-
-    const kept = { ...opts('dm_old_job', true), config: { ...opts('dm_old_job', true).config, keepJobsOpen: [NUMBER] } };
-    await pg.truncate();
-    await runMove(kept);
-    expect((await statusOf()).status).toBe('open');
-    expect((await reconcile(kept)).differences).toEqual([]);
-
-    await pg.truncate();
-    const e = await runMove({ ...kept, config: { ...kept.config, keepJobsOpen: ['260101-Z'] } }).catch((x) => x);
-    expect(e).toBeInstanceOf(MoveStopped);
-    expect((e as MoveStopped).stops).toEqual([expect.objectContaining({ rule: 'jobcards.keep_open', what: expect.stringContaining('260101-Z') })]);
   });
 });
 

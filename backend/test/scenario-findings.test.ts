@@ -225,5 +225,15 @@ describe('4. the floor kept between its Min and Max', () => {
     const asked = await http().post('/compat/admin/inventory/storage-policies/floor-top-up').set(as('ravi')).send({ plantId: legacyId(s.t.ahd) });
     expect(asked.body.message).toMatch(/^Asked the store: TRF-/);
     expect((await drafts()).map((d) => d.q)).toEqual([9]);
+    // The store short (2 Kg left): asked for those 2, still below the Min; a second ask never asks the same 2 again
+    await owner.query(`update documents set status = 'cancelled' where doc_type = 'TRF'`);
+    await post([{ movementType: 'issue', itemId: magenta, storageLocationId: s.t.store, quantity: 18 }]);
+    await http().post('/compat/admin/inventory/storage-policies/floor-top-up').set(as('ravi')).send({ plantId: legacyId(s.t.ahd) });
+    expect((await drafts()).map((d) => d.q)).toEqual([2]);
+    const still = await http().get('/compat/admin/inventory/storage-policies/floor-top-up').set(as('ravi'));
+    expect(still.body.data.data.filter((x: { itemName: string }) => x.itemName === 'Process Magenta')).toMatchObject([{ onFloor: 1, coming: 2, toMove: 0, inSource: 0 }]);
+    const again = await http().post('/compat/admin/inventory/storage-policies/floor-top-up').set(as('ravi')).send({ plantId: legacyId(s.t.ahd) });
+    expect(again.body.message).toMatch(/^Nothing to ask/);
+    expect((await drafts()).map((d) => d.q)).toEqual([2]);
   });
 });

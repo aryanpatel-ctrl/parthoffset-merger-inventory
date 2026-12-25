@@ -397,7 +397,7 @@ export const INVENTORY_LISTS = {
     counts: { key: I.grn.extra("counts"), fetch: grnService.getCounts },
   },
   issue: {
-    path: "/inventory/material-issue",
+    path: "/manufacturing/material-issue",
     url: () => `/inventory/material-issue`,
     searchFields: ["issueNumber", "remarks"],
     queryKey: I.issue.lists(),

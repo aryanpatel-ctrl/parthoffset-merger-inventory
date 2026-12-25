@@ -11,13 +11,12 @@ import { AuditService } from '../../core/audit/audit.service';
 import { ALL, assertCan, Principal } from '../../core/authz/authz';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
-import { companies, materialPlanningPolicies, items, plants } from '../../db/schema';
+import { companies, materialPlanningPolicies, items } from '../../db/schema';
 import { unitsOf } from '../masters/unit-views';
 import { ItemsService } from '../masters/items.service';
 import { assertBought, buyLot } from '../masters/domain/item-types';
 import { roundTo } from '../../common/numbers';
-import { addDays } from '../../common/local-dates';
-import { checkRuleValues, DEFAULT_LEAD_DAYS, DEFAULT_LEAD_TIME_DAYS, REORDER_RULE, STOCK_READ, STOCK_UPDATE, isLow, lotQty, lowStockOrder, MAX_REORDER_QUANTITY, severityOf } from './domain/reorder-rules';
+import { checkRuleValues, DEFAULT_LEAD_DAYS, DEFAULT_LEAD_TIME_DAYS, REORDER_RULE, STOCK_READ, STOCK_UPDATE, isLow, lotQty, lowStockOrder, severityOf } from './domain/reorder-rules';
 import { MrService } from './mr.service';
 import { ItemProjection, ProjectedStockService } from './projected-stock.service';
 

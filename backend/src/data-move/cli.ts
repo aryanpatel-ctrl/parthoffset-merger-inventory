@@ -1,3 +1,4 @@
+import { writeFileSync } from 'node:fs';
 import { MoveStopped } from './core';
 import { MoveConfig } from './context';
 import { runMove } from './run';
@@ -7,7 +8,7 @@ import { reconcile, printReconciliation } from './reconcile';
 /**
  * The data move: the current app's MongoDB → this platform, as one tenant.
  *
- *   npm run data-move -- --mongo-uri <uri> --mongo-db <name> --confirm-source <name> \
+ *   npm run data-move -- --mongo-uri <uri> | --json-dir <export folder> --mongo-db <name> --confirm-source <name> \
  *     --company-code PARTH --company-name "Parth Offset" [--company-gstin …] --plant-code MAIN --plant-name "Main Plant" \
  *     [--tenant-code parth] [--tenant-name "Parth Offset"] [--go-live 2026-11-01T00:00:00+05:30] [--add-department Production] [--keep-job-open 261008-B] [--apply] [--reconcile]
  *
@@ -42,17 +43,20 @@ const main = async () => {
     timeZone: arg('time-zone') || 'Asia/Kolkata',
     // --add-department <name> (repeated, or comma-separated): the owner's say for rule mr.department
     addDepartments: args.flatMap((a, i) => (a === '--add-department' ? String(args[i + 1] ?? '').split(',') : [])).map((n) => n.trim()).filter(Boolean),
-    // --keep-job-open <number> (repeated, or comma-separated): a job still running that rule jobcards.finished_at_move would close
-    keepJobsOpen: args.flatMap((a, i) => (a === '--keep-job-open' ? String(args[i + 1] ?? '').split(',') : [])).map((n) => n.trim()).filter(Boolean),
   };
-  const mongo = { uri: need('mongo-uri'), db: need('mongo-db'), confirm: arg('confirm-source') ?? '' };
+  // The source: MongoDB, or a folder of its JSON export (one <db>.<collection>.json each)
+  const jsonDir = arg('json-dir');
+  const mongo = { uri: jsonDir ? undefined : need('mongo-uri'), db: need('mongo-db'), confirm: arg('confirm-source') ?? '' };
   if (!flag('reconcile-only')) {
-    const report = await runMove({ mongoUri: mongo.uri, mongoDb: mongo.db, confirmSource: mongo.confirm, apply: flag('apply'), databaseUrl, config });
+    const report = await runMove({ mongoUri: mongo.uri, jsonDir, mongoDb: mongo.db, confirmSource: mongo.confirm, apply: flag('apply'), databaseUrl, config });
     printReport(report);
   }
   if (flag('reconcile') || flag('reconcile-only')) {
-    const result = await reconcile({ mongoUri: mongo.uri, mongoDb: mongo.db, confirmSource: mongo.confirm, databaseUrl, config });
+    const result = await reconcile({ mongoUri: mongo.uri, jsonDir, mongoDb: mongo.db, confirmSource: mongo.confirm, databaseUrl, config });
     printReconciliation(result);
+    // --reconcile-out <file>: every difference (the printout lists the first 200), one JSON line each
+    const out = arg('reconcile-out');
+    if (out) writeFileSync(String(out), result.differences.map((d) => JSON.stringify(d)).join('\n') + '\n');
     if (result.differences.length) process.exit(1);
   }
 };

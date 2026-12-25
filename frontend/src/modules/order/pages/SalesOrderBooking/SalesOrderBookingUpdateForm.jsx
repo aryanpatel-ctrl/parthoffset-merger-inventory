@@ -15,7 +15,6 @@ import useReasons from "../../../../hooks/useReasons";
 import useOptionNames from "../../../../hooks/useOptionNames";
 import UpdateQuantityModal from "./components/UpdateQuantityModal";
 import { savedProcessSide } from "../../utils/processSide";
-import OrderIncreasePanel from "../../../inventory/components/OrderIncreasePanel";
 import { BiRevision, BiPlus, BiChevronDown, BiChevronUp } from "react-icons/bi";
 import FormLayout from "../../../../Admin/layouts/FormLayout";
 import SectionLayout from "../../../../Admin/layouts/SectionLayout";
@@ -2383,9 +2382,6 @@ export default function SalesOrderBookingUpdateForm({ id: propId, isReadOnly = f
           </SectionLayout>
         )}
 
-        {/* The order grew after its Job Card / MR: grow the Job Card and ask for the extra paper (2026-10-23).
-            Keyed on the quantity so it reads again after "Update Quantity" changes it */}
-        {id && <OrderIncreasePanel key={`oi-${salesOrderBooking.totalQuantity ?? ""}`} sobId={id} />}
         {/* An approval rule set: who the SOB waits for, and Approve or Reject for that person (nothing waits without one) */}
         {id && <SobApprovalPanel sobId={id} isReadOnly={isReadOnly} onDecided={fetchFreshSobData} />}
         {id && !isReadOnly && savedComplete && ["complete", "completed", "done"].includes(String(salesOrderBooking?.salesOrderBookingStatus || "").toLowerCase().trim()) && (

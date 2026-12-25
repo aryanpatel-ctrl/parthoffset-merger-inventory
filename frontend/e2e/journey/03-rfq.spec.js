@@ -307,7 +307,8 @@ test("PO cancelled after its review (owner rule 2026-10-30): its quantity is bac
   await expect(pillOf(page)).not.toHaveText("Released");
 });
 
-test("RFQ in Ream for an MR in Sheets (the RFQ form has no unit choice: made through the API as the form sends lines): 2 Ream = 1,000 Sheets on the MR; 3 Ream refused with the figures", async ({ team, admin, seed }) => {
+// needs the rebuilt production step (2026-12-24): the Sheets MR is a Job Card's paper
+test.skip("RFQ in Ream for an MR in Sheets (the RFQ form has no unit choice: made through the API as the form sends lines): 2 Ream = 1,000 Sheets on the MR; 3 Ream refused with the figures", async ({ team, admin, seed }) => {
   test.info().annotations.push({ type: "proves", description: "A paper line bought in Ream is counted against the MR in Sheets through the paper master (500 sheets a ream); asking more than is left is refused in both units." });
   const p = await people(team);
   const jc = await seed.seedJobCard({ sheets: 1000 });
@@ -334,7 +335,8 @@ test("RFQ in Ream for an MR in Sheets (the RFQ form has no unit choice: made thr
   });
 });
 
-test("fixed: an RFQ line in Ream for the MR's paper is not converted to Sheets when itemModel is left out (2 Ream counted as 2 Sheets; 3 Ream accepted against 1,000 Sheets)", async ({ team, admin, seed }) => {
+// needs the rebuilt production step (2026-12-24): the Sheets MR is a Job Card's paper
+test.skip("fixed: an RFQ line in Ream for the MR's paper is not converted to Sheets when itemModel is left out (2 Ream counted as 2 Sheets; 3 Ream accepted against 1,000 Sheets)", async ({ team, admin, seed }) => {
   test.info().annotations.push({ type: "bug", description: "main:backend/modules/inventory/services/uom.js resolveLineFactors (lines 85, 101-103): a line without itemModel is treated as having no master, so its own unit (Ream) becomes the stock unit with factor 1, although `item` and `mrItemIndex` point at the MR's Paper line." });
   const p = await people(team);
   const jc = await seed.seedJobCard({ sheets: 1000 });

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Badge, HStack, Text, Wrap, WrapItem } from "@chakra-ui/react";
-import { StatusTabs } from "../../../manufacturing/components/JobSheetParts";
+import { StatusTabs } from "../../../../shared/list/StatusParts";
 import { useUser } from "../../../../Admin/context/UserContext";
 import ListingLayout from "../../../../Admin/layouts/ListingLayout";
 import ActiveInactiveTabs from "../../../../Admin/components/ActiveInactiveTabs";
@@ -69,12 +69,11 @@ export default function Supplier() {
             },
           },
           { name: "Supplier Email", value: (row) => row.email || row.concernPersonEmail || "-" },
-          // A job worker's processes run for us and open Subcontracting Orders (the old Job Workers list's)
+          // A job worker's processes run for us (the old Job Workers list's)
           ...(role === "job_work" ? [
             { name: "Processes done for us", value: (row) => ((row.processes ?? []).length ? (
               <Wrap spacing={1}>{row.processes.map((p) => <WrapItem key={p}><Badge fontSize="10px" textTransform="none" variant="subtle" colorScheme="blue">{p}</Badge></WrapItem>)}</Wrap>
             ) : <Text as="span" fontSize="xs" color="fg.subtle">None yet</Text>) },
-            { name: "Open orders", value: (row) => (row.openOrders ? <Badge colorScheme="orange" variant="subtle" fontSize="10px">{row.openOrders}</Badge> : "-") },
           ] : []),
           { name: "Status", value: "status" },
         ]}

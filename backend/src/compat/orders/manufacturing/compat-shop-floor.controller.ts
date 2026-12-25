@@ -1,0 +1,259 @@
+import { Body, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
+import { Principal } from '../../../core/authz/authz';
+import { DocumentService } from '../../../core/documents/documents.service';
+import { DbService } from '../../../db/db.service';
+import { floorPeople, machines, mrLines, shifts, workOrderExtras, workOrderHandovers } from '../../../db/schema';
+import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
+import { EXTRA_RIGHT, FLOOR_RIGHT, QC_RIGHT, WORK_ORDER } from '../../../modules/manufacturing/manufacturing-types';
+import { FloorMaterialService } from '../../../modules/manufacturing/floor-material.service';
+import { ShopFloorService } from '../../../modules/manufacturing/shop-floor.service';
+import { platformId } from '../../compat-ids';
+import { CompatController, oldOk } from '../../compat-http';
+import { mongoIds } from '../../compat-shapes';
+import { docOfType, oldPaging, ownedDoc, readAs, runAs, textOf } from '../orders-shared';
+import { listAsk } from '../production/list-ask';
+
+const READ = 'jobcardgenerate_read';
+const FLOOR = FLOOR_RIGHT;
+const NOT_FOUND = 'Work Order not found';
+type Body = Record<string, unknown> | undefined;
+const firstSheetOf = (body: Body) => (body?.firstSheet && typeof body.firstSheet === 'object' ? body.firstSheet as Record<string, unknown> : null);
+const idOr = async (tx: Parameters<typeof platformId>[0], table: Parameters<typeof platformId>[1], v: unknown, notFound: string) => (v ? platformId(tx, table, String(v), notFound) : null);
+
+/**
+ * The Shop Floor (manufacturing step 8): every operation of the released and running work orders (?tab= ready / waiting /
+ * running / done), the same by work order and one work order's board, one operation's console, and its buttons: start, pause, resume, an output entry (and its cancel),
+ * finish, floor supply. Read with jobcardgenerate_read; run with workOrder_floor
+ */
+@CompatController('shop-floor')
+export class CompatShopFloorController {
+  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly floor: ShopFloorService, private readonly material: FloorMaterialService) {}
+
+  @Get()
+  @RequirePermission(READ)
+  async list(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
+    const { page, limit } = oldPaging(query, 25);
+    const { q, statuses } = listAsk(query, 'tab');
+    return oldOk('Shop Floor', mongoIds(await readAs(this.db, who, (ctx) => this.floor.list(ctx, { tab: statuses[0] ?? textOf(query.tab) ?? null, q, page, limit }))));
+  }
+
+  @Get('counts')
+  @RequirePermission(READ)
+  async counts(@Auth() who: Principal) {
+    return oldOk('Shop Floor counts', await readAs(this.db, who, (ctx) => this.floor.counts(ctx)));
+  }
+
+  /** The Shop Floor's work orders (one row each, its operations counted by where they stand): ?tab= ready / waiting / running / done, ?q= */
+  @Get('work-orders')
+  @RequirePermission(READ)
+  async orders(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
+    const { page, limit } = oldPaging(query, 25);
+    const { q, statuses } = listAsk(query, 'tab');
+    return oldOk('Shop Floor', mongoIds(await readAs(this.db, who, (ctx) => this.floor.orders(ctx, { tab: statuses[0] ?? textOf(query.tab) ?? null, q, page, limit }))));
+  }
+
+  @Get('work-orders/counts')
+  @RequirePermission(READ)
+  async orderCounts(@Auth() who: Principal) {
+    return oldOk('Shop Floor counts', await readAs(this.db, who, (ctx) => this.floor.orderCounts(ctx)));
+  }
+
+  /** One work order's operations as a board: cards in Waiting / Ready / Running / Done */
+  @Get('board/:id')
+  @RequirePermission(READ)
+  async board(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Shop Floor board', mongoIds(await readAs(this.db, who, async (ctx) => this.floor.board(ctx, await docOfType(ctx, id, WORK_ORDER, NOT_FOUND)))));
+  }
+
+  /** In-process QC's queue (the In-process QC page): ?tab= waiting / held / rework / done, ?q= */
+  @Get('qc-queue')
+  @RequirePermission(READ)
+  async qcQueue(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
+    const { page, limit } = oldPaging(query, 25);
+    const { q, statuses } = listAsk(query, 'tab');
+    return oldOk('In-process QC', mongoIds(await readAs(this.db, who, (ctx) => this.floor.qcQueue(ctx, { tab: statuses[0] ?? textOf(query.tab) ?? null, q, page, limit }))));
+  }
+
+  @Get(':id/:seq')
+  @RequirePermission(READ)
+  async console(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string) {
+    return oldOk('Operation', mongoIds(await readAs(this.db, who, async (ctx) => this.floor.console(ctx, await docOfType(ctx, id, WORK_ORDER, NOT_FOUND), Number(seq)))));
+  }
+
+  /**
+   * Started { wayReason? (another machine than planned), machineId?, operatorId, shiftId?, firstSheet?: { inspectorId,
+   * points: [{ parameter, value }], note? } (its first sheet's QC, when its process asks it) }: in house or outside was
+   * decided on the Shop Floor
+   */
+  @Post(':id/:seq/start')
+  @HttpCode(200)
+  @RequirePermission(FLOOR)
+  async start(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string, @Body() body: Body) {
+    const out = await runAs(this.db, who, async (ctx) => this.floor.start(ctx, await ownedDoc(this.docs, ctx, who, id, WORK_ORDER, FLOOR, NOT_FOUND), Number(seq), {
+      wayReason: body?.wayReason,
+      machineId: await idOr(ctx.tx, machines, body?.machineId, 'Machine not found'),
+      operatorId: await idOr(ctx.tx, floorPeople, body?.operatorId, 'Operator not found'),
+      shiftId: await idOr(ctx.tx, shifts, body?.shiftId, 'Shift not found'),
+      firstSheet: firstSheetOf(body) ? {
+        inspectorId: await idOr(ctx.tx, floorPeople, firstSheetOf(body)?.inspectorId, 'Inspector not found'),
+        points: Array.isArray(firstSheetOf(body)?.points) ? firstSheetOf(body)?.points as { parameter?: unknown; value?: unknown }[] : [], note: firstSheetOf(body)?.note,
+      } : null,
+    }));
+    return oldOk(`${out.op.label} started`, mongoIds(out));
+  }
+
+  /** Paused { reason: a downtime reason's code, note? } */
+  @Post(':id/:seq/pause')
+  @HttpCode(200)
+  @RequirePermission(FLOOR)
+  async pause(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string, @Body() body: Body) {
+    const out = await runAs(this.db, who, async (ctx) => this.floor.pause(ctx, await ownedDoc(this.docs, ctx, who, id, WORK_ORDER, FLOOR, NOT_FOUND), Number(seq), { reason: body?.reason, note: body?.note }));
+    return oldOk(`${out.op.label} paused`, mongoIds(out));
+  }
+
+  @Post(':id/:seq/resume')
+  @HttpCode(200)
+  @RequirePermission(FLOOR)
+  async resume(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string) {
+    const out = await runAs(this.db, who, async (ctx) => this.floor.resume(ctx, await ownedDoc(this.docs, ctx, who, id, WORK_ORDER, FLOOR, NOT_FOUND), Number(seq)));
+    return oldOk(`${out.op.label} running again`, mongoIds(out));
+  }
+
+  /** An output entry { good, waste, wasteReason?, note?, operatorId?, shiftId?, materials?: [{ mrLineId, quantity }] } */
+  @Post(':id/:seq/entries')
+  @HttpCode(200)
+  @RequirePermission(FLOOR)
+  async record(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string, @Body() body: Body) {
+    const out = await runAs(this.db, who, async (ctx) => {
+      const given = Array.isArray(body?.materials) ? body.materials as { mrLineId?: unknown; quantity?: unknown }[] : [];
+      const materials = [];
+      for (const m of given) materials.push({ mrLineId: await platformId(ctx.tx, mrLines, String(m?.mrLineId ?? ''), 'Material line not found'), quantity: m?.quantity });
+      return this.floor.record(ctx, await ownedDoc(this.docs, ctx, who, id, WORK_ORDER, FLOOR, NOT_FOUND), Number(seq), {
+        scanId: body?.scanId, good: body?.good, run: body?.run, waste: body?.waste, wasteReason: body?.wasteReason, note: body?.note, materials,
+        operatorId: await idOr(ctx.tx, floorPeople, body?.operatorId, 'Operator not found'),
+        shiftId: await idOr(ctx.tx, shifts, body?.shiftId, 'Shift not found'),
+      });
+    });
+    const e = out.entries.at(-1);
+    if ('repeated' in out && out.repeated) return oldOk(`Entry ${out.repeated} was recorded with that scan already: nothing posted again`, mongoIds(out));
+    return oldOk(`Entry ${e?.entryNo ?? ''} recorded: ${e?.good ?? 0} good, ${e?.waste ?? 0} waste ${out.op.outUnit}`, mongoIds(out));
+  }
+
+  /** Extra material asked (step 12) { mrLineId, quantity (its stock unit), reason, entryNo? (the entry that spoiled it) } */
+  @Post(':id/:seq/extras')
+  @HttpCode(200)
+  @RequirePermission(FLOOR)
+  async askExtra(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string, @Body() body: Body) {
+    const out = await runAs(this.db, who, async (ctx) => this.material.ask(ctx, await ownedDoc(this.docs, ctx, who, id, WORK_ORDER, FLOOR, NOT_FOUND), Number(seq), {
+      mrLineId: await idOr(ctx.tx, mrLines, body?.mrLineId, 'Material line not found'), quantity: body?.quantity, reason: body?.reason, entryNo: body?.entryNo,
+    }));
+    return oldOk('Extra material asked: it waits for approval', mongoIds(out));
+  }
+
+  /** An extra ask approved { quantity? (all asked by default), note? }: its MR line asks more; a store line's draft issue slip is made */
+  @Post(':id/:seq/extras/:extraId/approve')
+  @HttpCode(200)
+  @RequirePermission(EXTRA_RIGHT)
+  async approveExtra(@Auth() who: Principal, @Param('id') id: string, @Param('extraId') extraId: string, @Body() body: Body) {
+    const out = await runAs(this.db, who, async (ctx) => this.material.approve(ctx, await ownedDoc(this.docs, ctx, who, id, WORK_ORDER, EXTRA_RIGHT, NOT_FOUND),
+      await platformId(ctx.tx, workOrderExtras, extraId, 'Extra material ask not found'), { quantity: body?.quantity, note: body?.note }));
+    return oldOk('Extra material approved', mongoIds(out));
+  }
+
+  /** An extra ask rejected { note } */
+  @Post(':id/:seq/extras/:extraId/reject')
+  @HttpCode(200)
+  @RequirePermission(EXTRA_RIGHT)
+  async rejectExtra(@Auth() who: Principal, @Param('id') id: string, @Param('extraId') extraId: string, @Body() body: Body) {
+    const out = await runAs(this.db, who, async (ctx) => this.material.reject(ctx, await ownedDoc(this.docs, ctx, who, id, WORK_ORDER, EXTRA_RIGHT, NOT_FOUND),
+      await platformId(ctx.tx, workOrderExtras, extraId, 'Extra material ask not found'), { note: body?.note }));
+    return oldOk('Extra material rejected', mongoIds(out));
+  }
+
+  /** Unused store material back { returnDate?, lines: [{ mrLineId, quantity, returnTo: stock | quarantine, reason }] } */
+  @Post(':id/:seq/return')
+  @HttpCode(200)
+  @RequirePermission(FLOOR)
+  async returnUnused(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string, @Body() body: Body) {
+    const out = await runAs(this.db, who, async (ctx) => {
+      const given = Array.isArray(body?.lines) ? body.lines as { mrLineId?: unknown; quantity?: unknown; returnTo?: unknown; reason?: unknown }[] : [];
+      const lines = [];
+      for (const l of given) lines.push({ mrLineId: await platformId(ctx.tx, mrLines, String(l?.mrLineId ?? ''), 'Material line not found'), quantity: l?.quantity, returnTo: textOf(l?.returnTo) ?? undefined, reason: l?.reason });
+      return this.material.returnUnused(ctx, await ownedDoc(this.docs, ctx, who, id, WORK_ORDER, FLOOR, NOT_FOUND), Number(seq), { returnDate: textOf(body?.returnDate) ?? null, lines });
+    });
+    return oldOk('Unused material back', mongoIds(out));
+  }
+
+  /** The shift handed over { toOperatorId, toShiftId?, meterReading?, note?, counts: [{ mrLineId, counted }] } */
+  @Post(':id/:seq/handover')
+  @HttpCode(200)
+  @RequirePermission(FLOOR)
+  async handover(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string, @Body() body: Body) {
+    const out = await runAs(this.db, who, async (ctx) => {
+      const given = Array.isArray(body?.counts) ? body.counts as { mrLineId?: unknown; counted?: unknown }[] : [];
+      const counts = [];
+      for (const c of given) counts.push({ mrLineId: await platformId(ctx.tx, mrLines, String(c?.mrLineId ?? ''), 'Material line not found'), counted: c?.counted });
+      return this.material.handover(ctx, await ownedDoc(this.docs, ctx, who, id, WORK_ORDER, FLOOR, NOT_FOUND), Number(seq), {
+        toOperatorId: await idOr(ctx.tx, floorPeople, body?.toOperatorId, 'Operator not found'), toShiftId: await idOr(ctx.tx, shifts, body?.toShiftId, 'Shift not found'),
+        meterReading: body?.meterReading, note: body?.note, counts,
+      });
+    });
+    const h = out.material.handovers[0];
+    return oldOk(h?.status === 'open' ? 'Handed over with a difference: it waits to be resolved' : 'Handed over: the counts match', mongoIds(out));
+  }
+
+  /** A handover difference resolved { resolution: found | lost, note } */
+  @Post(':id/:seq/handovers/:handoverId/resolve')
+  @HttpCode(200)
+  @RequirePermission(EXTRA_RIGHT)
+  async resolveHandover(@Auth() who: Principal, @Param('id') id: string, @Param('handoverId') handoverId: string, @Body() body: Body) {
+    const out = await runAs(this.db, who, async (ctx) => this.material.resolve(ctx, await ownedDoc(this.docs, ctx, who, id, WORK_ORDER, EXTRA_RIGHT, NOT_FOUND),
+      await platformId(ctx.tx, workOrderHandovers, handoverId, 'Handover not found'), { resolution: body?.resolution, note: body?.note }));
+    return oldOk('Handover difference resolved', mongoIds(out));
+  }
+
+  /** Entry :no cancelled { reason } */
+  @Post(':id/:seq/entries/:no/cancel')
+  @HttpCode(200)
+  @RequirePermission(FLOOR)
+  async cancelEntry(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string, @Param('no') no: string, @Body() body: Body) {
+    const out = await runAs(this.db, who, async (ctx) => this.floor.cancelEntry(ctx, await ownedDoc(this.docs, ctx, who, id, WORK_ORDER, FLOOR, NOT_FOUND), Number(seq), Number(no), textOf(body?.reason)));
+    return oldOk(`Entry ${no} cancelled`, mongoIds(out));
+  }
+
+  /** Finished { reason?: a close-short reason's code when input is left, note? } */
+  @Post(':id/:seq/finish')
+  @HttpCode(200)
+  @RequirePermission(FLOOR)
+  async finish(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string, @Body() body: Body) {
+    const out = await runAs(this.db, who, async (ctx) => this.floor.finish(ctx, await ownedDoc(this.docs, ctx, who, id, WORK_ORDER, FLOOR, NOT_FOUND), Number(seq), { reason: body?.reason, note: body?.note }));
+    return oldOk(`${out.op.label} finished`, mongoIds(out));
+  }
+
+  /**
+   * A QC record { kind: first_sheet | lot | recheck, entryNo? (a lot's), from? (a recheck's: held | rework), quantity?,
+   * inspectorId, points: [{ parameter, value }], accepted?, held?, rework?, rejected?, holdReason?, note? }
+   */
+  @Post(':id/:seq/qc')
+  @HttpCode(200)
+  @RequirePermission(QC_RIGHT)
+  async inspect(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string, @Body() body: Body) {
+    const out = await runAs(this.db, who, async (ctx) => this.floor.inspect(ctx, await ownedDoc(this.docs, ctx, who, id, WORK_ORDER, QC_RIGHT, NOT_FOUND), Number(seq), {
+      kind: body?.kind, entryNo: body?.entryNo, from: body?.from, quantity: body?.quantity,
+      inspectorId: await idOr(ctx.tx, floorPeople, body?.inspectorId, 'Inspector not found'),
+      points: Array.isArray(body?.points) ? body.points as { parameter?: unknown; value?: unknown }[] : [],
+      accepted: body?.accepted, held: body?.held, rework: body?.rework, rejected: body?.rejected, holdReason: body?.holdReason, note: body?.note,
+    }));
+    const what = out.inspected.kind === 'first_sheet' ? 'First sheet' : out.inspected.kind === 'lot' ? 'Lot' : 'Recheck';
+    return oldOk(`${what} QC saved: ${out.inspected.words || out.inspected.result}`, mongoIds(out));
+  }
+
+  /** The floor items it still needs brought from the store: a draft Store → Floor transfer */
+  @Post(':id/:seq/floor-supply')
+  @HttpCode(200)
+  @RequirePermission(FLOOR)
+  async floorSupply(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string) {
+    const out = await runAs(this.db, who, async (ctx) => this.floor.floorSupply(ctx, await ownedDoc(this.docs, ctx, who, id, WORK_ORDER, FLOOR, NOT_FOUND), Number(seq)));
+    return oldOk(`${out.transfers.map((t) => t.number).filter(Boolean).join(', ') || 'A transfer'} asked of the store`, mongoIds(out));
+  }
+}

@@ -1,7 +1,7 @@
 /**
  * The Order form's buttons (owner 2026-11-22: the Order Received form as the Sales Order Booking and ArtWork forms): a
- * refused Update Order says what is wrong under the field itself, a saved change goes to the Order's page, and Cancel
- * goes back to the list.
+ * refused Update Order says what is wrong under the field itself, a saved change goes back to the list (owner 2026-12-25:
+ * the order's page is this form), and Cancel goes back to the list.
  */
 import { test, expect } from "./fixtures";
 
@@ -17,7 +17,6 @@ const newOrder = async (api, m, tag) => {
 test("a refused Update says why under the field; Cancel goes to the list; a saved change goes on", async ({ page, api, seed }) => {
   const tag = `${Date.now() % 100000}`;
   const order = await newOrder(api, await seed.seedOrderMasters(), tag);
-  const view = `/admin/order-received/view/${idOf(order)}`;
   const form = `/admin/order-received/update/${idOf(order)}`;
   await page.goto(form);
   const po = page.getByPlaceholder("Enter P.O. NO");
@@ -31,10 +30,10 @@ test("a refused Update says why under the field; Cancel goes to the list; a save
   await expect(page.getByText("PO No is required.")).toBeVisible();
   await expect(page).toHaveURL(new RegExp(`${form}$`));
 
-  // A saved change goes to the Order's page
+  // A saved change goes back to the list
   await po.fill(`FB/${tag}-2`);
   await update.click();
-  await expect(page).toHaveURL(new RegExp(`${view}$`), { timeout: 30_000 });
+  await expect(page).toHaveURL(/\/order-received$/, { timeout: 30_000 });
 
   // Cancel leaves the form for the list
   await page.goto(form);

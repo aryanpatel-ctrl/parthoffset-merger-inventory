@@ -9,7 +9,7 @@
  *    depend one way; stock asks the others through its hooks (ProcurementHooks, ReturnHoldHooks), purchasing asks
  *    receiving through ReceiptHooks
  *  - a module reads the tables of the modules below it (a list joins them, as SAP's views do), never of one above it
- *    (each schema file is its owner module's); inside another module's JSON (a Job Card's rows, an SOB's print sides)
+ *    (each schema file is its owner module's); inside another module's JSON (an SOB's print sides)
  *    only through what the owner offers (MrJobHooks.describe, sales/sob-views.ts). The compatibility layer and the data
  *    move, both temporary, are left out
  *  - each module writes only its own tables (each db/schema file is one owner's); rules files are plain code; controllers
@@ -102,8 +102,8 @@ describe('module boundaries', () => {
       // ERPNext's masters (report 2026-12-01): Holiday Lists, the item masters (attributes, tax templates, HSN, item
       // groups, price lists and prices), the parties' Addresses and Contacts with their links
       'holiday-lists.ts': ['modules/masters'], 'item-masters.ts': ['modules/masters'], 'parties.ts': ['modules/masters'],
-      'sales.ts': ['modules/sales'], 'artwork.ts': ['modules/artwork'], 'process-steps.ts': ['modules/process-steps'], 'production.ts': ['modules/production'], 'manufacturing.ts': ['modules/manufacturing'],
-      'planning.ts': ['modules/planning'], 'stock.ts': ['modules/stock'], 'stock-control.ts': ['modules/stock'], 'stock-documents.ts': ['modules/stock'], 'stock-requisitions.ts': ['modules/stock'],
+      'sales.ts': ['modules/sales'], 'artwork.ts': ['modules/artwork'], 'process-steps.ts': ['modules/process-steps'], 'production.ts': ['modules/production'], 'manufacturing.ts': ['modules/manufacturing'], 'qc-check-lists.ts': ['modules/masters'],
+      'stock.ts': ['modules/stock'], 'stock-control.ts': ['modules/stock'], 'stock-documents.ts': ['modules/stock'], 'stock-requisitions.ts': ['modules/stock'],
       'purchasing.ts': ['modules/purchasing'], 'receiving.ts': ['modules/receiving'], 'dispatch.ts': ['modules/dispatch'],
       // The progress queue: filled by database triggers, drained by core/progress (report 2026-12-01 item 19)
       'progress.ts': ['core'],

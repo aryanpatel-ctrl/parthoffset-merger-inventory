@@ -1,7 +1,7 @@
 import { Pool, PoolClient } from 'pg';
 import { Source } from './core';
 import { Move, MoveConfig } from './context';
-import { checkConfirm, readSource } from './run';
+import { checkConfirm, sourceOf } from './run';
 import { CHECKS } from './reconcile-checks';
 
 export interface Difference { check: string; what: string; source: unknown; target: unknown }
@@ -30,9 +30,9 @@ export interface Check { name: string; run: (c: CheckCtx) => Promise<void> }
  * that every record (every document number) is there once, the statuses as mapped, the stock per item and location
  * with its value, the money of POs, GRNs and debit notes, and the open quantities. Any difference is listed.
  */
-export const reconcile = async (o: { mongoUri: string; mongoDb: string; confirmSource: string; databaseUrl: string; config: MoveConfig; onlyChecks?: string[] }): Promise<Reconciliation> => {
+export const reconcile = async (o: { mongoUri?: string; jsonDir?: string; mongoDb: string; confirmSource: string; databaseUrl: string; config: MoveConfig; onlyChecks?: string[] }): Promise<Reconciliation> => {
   checkConfirm(o.mongoDb, o.confirmSource);
-  const src = await readSource(o.mongoUri, o.mongoDb);
+  const src = await sourceOf(o);
   const pool = new Pool({ connectionString: o.databaseUrl, max: 1 });
   let client: PoolClient | null = null;
   try {

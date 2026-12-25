@@ -11,7 +11,7 @@ import DocTimeline from "../../../shared/doc/DocTimeline";
 import { useDocAction, useFlowDoc } from "../../../shared/doc/useFlowDoc";
 import { formatDate, formatNumber } from "../../../shared/doc/format.js";
 import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
-import { useEditing } from "../../manufacturing/components/JobSheetParts";
+import { useEditing } from "../../../shared/list/StatusParts";
 
 const numberOr = (v) => (v === "" || v === null || v === undefined ? null : Number(v));
 /** The draft as the form holds it (text in the boxes) */

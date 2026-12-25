@@ -6,7 +6,7 @@ import type { Ctx } from '../../../db/db.service';
 import { DbService } from '../../../db/db.service';
 import { mainPlant } from '../../../core/org/main-plant';
 import { materialPlanningPolicies, items, itemAttributeValues, itemGroups, itemTaxTemplates, paperTypes } from '../../../db/schema';
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { LEGACY_ID, UUID } from '../../compat-ids';
 import { ReorderService } from '../../../modules/stock/reorder.service';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';

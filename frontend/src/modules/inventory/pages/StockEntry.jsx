@@ -4,7 +4,7 @@ import { Text } from "@chakra-ui/react";
 import ListingLayout from "../../../Admin/layouts/ListingLayout";
 import { usePermission } from "../../../hooks/usePermission";
 import { formatDate } from "../../../shared/doc/format.js";
-import { StatusBadge, StatusTabs } from "../../manufacturing/components/JobSheetParts";
+import { StatusBadge, StatusTabs } from "../../../shared/list/StatusParts";
 
 /** ERPNext's Stock Entry statuses, with the approval our factory adds between Draft and Submitted */
 export const STOCK_ENTRY_STATUS = {

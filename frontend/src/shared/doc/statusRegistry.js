@@ -33,6 +33,9 @@ const REGISTRY = {
     // ERPNext's Material Request words (report 2026-12-01 item 19), kept by the server as its POs, receipts and issues
     // move (statusWord); the browser only reads it. Without one (an older answer), its own status
     resolve: (doc) => {
+      // Everything it needs held in stock for it, before anything is issued: Stock Complete, whatever its own buying
+      // says (a floor item bought on another MR leaves this one "Partially Ordered" by ERPNext's rule)
+      if (doc?.stockComplete && ["pending", "partially_ordered", "ordered", "partially_received", "received"].includes(wordKey(doc.statusWord || ""))) return "stock_complete";
       if (doc?.statusWord) return wordKey(doc.statusWord);
       const status = doc?.mrStatus || "draft";
       return status === "partially_fulfilled" ? "partially_issued" : status;
@@ -49,6 +52,7 @@ const REGISTRY = {
       ordered: { label: "Ordered", color: "blue", value: "approved", displayOnly: true },
       partially_received: { label: "Partially Received", color: "yellow", value: "approved", displayOnly: true },
       received: { label: "Received", color: "green", value: "fulfilled", displayOnly: true },
+      stock_complete: { label: "Stock Complete", color: "green", value: "approved", displayOnly: true },
       partially_issued: { label: "Partially Issued", color: "yellow", value: "partially_fulfilled" },
       issued: { label: "Issued", color: "green", value: "fulfilled", displayOnly: true },
       fulfilled: { label: "Fulfilled", color: "green" },
@@ -184,7 +188,7 @@ const REGISTRY = {
     },
   },
   // The order flow (owner 2026-11-09, one status registry): each list and page reads its words and colours here only.
-  // `status` is the document's own; a state worked out from more (a Job Card made) is resolved from the row or page
+  // `status` is the document's own; a state worked out from more is resolved from the row or page
   cpo: {
     field: "status",
     // ERPNext's Sales Order words (report 2026-12-01 item 17): Draft, To Deliver, Completed, Closed, Cancelled; a held
@@ -239,57 +243,9 @@ const REGISTRY = {
   },
   jobSheet: {
     field: "status",
-    // A complete sheet whose Job Card is made reads so (the list's row: jobCardId; the page: jobCard)
-    resolve: (doc) => (doc?.status === "complete" && (doc.jobCardId || doc.jobCard) ? "card_made" : doc?.status || null),
     states: {
       pending: { label: "Pending", color: "orange" },
       complete: { label: "Complete", color: "blue" },
-      card_made: { label: "Job Card made", color: "green", value: "complete", displayOnly: true },
-      cancelled: { label: "Cancelled", color: "red" },
-    },
-  },
-  // A Job Card's status (backend/docs/manufacturing-erp-flow.md; ERPNext's Work Order): open, then submitted to
-  // production: not started, in process (F3), stopped; completed by its final receipt (F5), as a finished job the move brought;
-  // closed (F8), its figures frozen
-  job: {
-    field: "status",
-    states: {
-      open: { label: "Open", color: "gray" },
-      // ERPNext's Work Order list colours (work_order_list.js): Not Started red, In Process orange, Stopped red, Completed green
-      not_started: { label: "Not started", color: "red" },
-      in_process: { label: "In process", color: "orange" },
-      stopped: { label: "Stopped", color: "red" },
-      completed: { label: "Completed", color: "green" },
-      closed: { label: "Closed", color: "gray" },
-      cancelled: { label: "Cancelled", color: "red" },
-    },
-  },
-  // An FG Quality Check (ERPNext: Quality Inspection): decided, cancelled
-  fgQualityCheck: {
-    field: "status",
-    states: {
-      decided: { label: "Decided", color: "green" },
-      cancelled: { label: "Cancelled", color: "red" },
-    },
-  },
-  // A Production Receipt (ERPNext: a Manufacture stock entry): posted, cancelled
-  productionReceipt: {
-    field: "status",
-    states: {
-      // Owner 2026-12-02: a draft first (drafted when the job's production finished), Submit posts it
-      draft: { label: "Draft", color: "red" },
-      posted: { label: "Submitted", color: "blue" },
-      cancelled: { label: "Cancelled", color: "red" },
-    },
-  },
-  // A Job Work Challan (GST Rule 55): at the job worker, partly back, all back, cancelled
-  jobWork: {
-    field: "status",
-    states: {
-      draft: { label: "Draft", color: "gray" },
-      sent: { label: "At job worker", color: "orange" },
-      partly_received: { label: "Partly received", color: "yellow" },
-      received: { label: "Received", color: "green" },
       cancelled: { label: "Cancelled", color: "red" },
     },
   },
@@ -302,38 +258,6 @@ const REGISTRY = {
       cancelled: { label: "Cancelled", color: "red" },
     },
   },
-  // A Subcontracting Order (ERPNext's, owner 2026-12-02): ERPNext's list colours (subcontracting_order_list.js)
-  subcontractingOrder: {
-    field: "status",
-    states: {
-      draft: { label: "Draft", color: "red" },
-      open: { label: "Open", color: "orange" },
-      partial_material_transferred: { label: "Partial Material Transferred", color: "purple" },
-      material_transferred: { label: "Material Transferred", color: "blue" },
-      partially_received: { label: "Partially Received", color: "yellow" },
-      completed: { label: "Completed", color: "green" },
-      closed: { label: "Closed", color: "green" },
-      cancelled: { label: "Cancelled", color: "red" },
-    },
-  },
-  // A Subcontracting Receipt: draft, completed (submitted), cancelled
-  subcontractingReceipt: {
-    field: "status",
-    states: {
-      draft: { label: "Draft", color: "red" },
-      completed: { label: "Completed", color: "green" },
-      cancelled: { label: "Cancelled", color: "red" },
-    },
-  },
-  // A Rejection Note (owner 2026-12-04: QC's rejected job work decided): draft, submitted, cancelled
-  rejectionNote: {
-    field: "status",
-    states: {
-      draft: { label: "Draft", color: "orange" },
-      submitted: { label: "Submitted", color: "green" },
-      cancelled: { label: "Cancelled", color: "red" },
-    },
-  },
   // A Quality Hold of a material lot (owner 2026-12-21, plan.txt step 25): draft, on hold, released or rejected
   qualityHold: {
     field: "status",
@@ -342,34 +266,6 @@ const REGISTRY = {
       on_hold: { label: "On Hold", color: "orange" },
       released: { label: "Released", color: "green" },
       rejected: { label: "Rejected", color: "red" },
-      cancelled: { label: "Cancelled", color: "red" },
-    },
-  },
-  // A WIP Transfer (owner 2026-12-14, the final flow): accepted output sent to the next step, then taken in there
-  wipTransfer: {
-    field: "status",
-    states: {
-      in_transit: { label: "In Transit", color: "orange" },
-      received: { label: "Received", color: "green" },
-      cancelled: { label: "Cancelled", color: "red" },
-    },
-  },
-  // An IPQC Request (owner 2026-12-14): a production entry's output waiting for its in-process check
-  ipqcRequest: {
-    field: "status",
-    states: {
-      pending: { label: "Pending", color: "orange" },
-      inspected: { label: "Inspected", color: "green" },
-      cancelled: { label: "Cancelled", color: "red" },
-    },
-  },
-  // A job worker Loss Claim (owner 2026-12-13): draft, submitted (sent to the job worker), settled, cancelled
-  lossClaim: {
-    field: "status",
-    states: {
-      draft: { label: "Draft", color: "orange" },
-      submitted: { label: "Submitted", color: "blue" },
-      settled: { label: "Settled", color: "green" },
       cancelled: { label: "Cancelled", color: "red" },
     },
   },
@@ -389,27 +285,6 @@ const REGISTRY = {
       draft: { label: "Draft", color: "red" },
       scheduled: { label: "Scheduled", color: "orange" },
       in_transit: { label: "In Transit", color: "orange" },
-      completed: { label: "Completed", color: "green" },
-      cancelled: { label: "Cancelled", color: "red" },
-    },
-  },
-  // A Downtime Entry (F9; ERPNext: Downtime Entry): running while the machine is down, ended, cancelled
-  downtime: {
-    field: "status",
-    states: {
-      running: { label: "Down now", color: "orange" },
-      ended: { label: "Ended", color: "green" },
-      cancelled: { label: "Cancelled", color: "red" },
-    },
-  },
-  // An Operation Card (ERPNext: Job Card), one step of a submitted job: open; work in progress once started or entered;
-  // on hold while paused; completed by its final entry. ERPNext's Job Card list colours (job_card_list.js)
-  operationCard: {
-    field: "status",
-    states: {
-      open: { label: "Open", color: "red" },
-      work_in_progress: { label: "Work in progress", color: "orange" },
-      on_hold: { label: "On hold", color: "blue" },
       completed: { label: "Completed", color: "green" },
       cancelled: { label: "Cancelled", color: "red" },
     },

@@ -84,6 +84,17 @@ import { cleanNum } from "../../../../utils/numberUtils";
 import { focusNeighbour } from "../../../../utils/focusMove";
 import DropdownEmpty from "../../../../shared/components/forms/DropdownEmpty";
 import { useConfirm } from "../../../../shared/doc/useConfirm";
+import { ReasonDialog } from "../../../../shared/doc";
+import { ChangeHistory, FlowPath, useDocTrail } from "../../components/DocTrail";
+
+/**
+ * The refusals of Complete that a reason answers (the server's codes): what to ask, and the field it goes back in. Asked
+ * here since the order's own page was removed (owner 2026-12-25: this form is the order's page)
+ */
+const COMPLETE_ASKS = {
+  CREDIT_LIMIT: { title: "Release it over the credit limit?", placeholder: "Why is it released (payment received, agreed by…)?", field: "creditReleaseReason" },
+  DUE_TOO_SOON: { title: "Take it sooner than the lead time?", placeholder: "Why (the client agreed, it is rushed…)?", field: "soonReason" },
+};
 
 const normalizeCompleteStatus = (value) => {
   const status = String(value || "").trim().toLowerCase();
@@ -577,6 +588,10 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
   });
 
   const [initialOrderReceived, setInitialOrderReceived] = useState(null);
+  // Complete's questions (credit limit, lead time) and the reasons given so far
+  const [asking, setAsking] = useState(null);
+  const completeReasons = useRef({});
+  const refusalCode = useRef(null);
   const [rateBaseline, setRateBaseline] = useState(null);
   const [gsmBaseline, setGsmBaseline] = useState(null);
   // A rate or GSM other than the product's is the order's own, from its date: no effective date of its own (it was never kept)
@@ -687,8 +702,10 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
   //                          Quantity, Is Batch Required, batches and order status are editable.
   //   - isReadOnly:          default for fields that must lock under either mode.
   //   - isQuantityFieldReadOnly: used by the few fields permitted in limited-edit mode.
+  // Dispatched (closed) or cancelled: only read (owner 2026-12-25: this form is the order's page, opened from the list)
+  const isFinishedOrder = Boolean(id) && (["closed", "done", "cancelled"].includes(String(initialOrderReceived?.orderReceivedStatus || "").toLowerCase()) || Number(initialOrderReceived?.status) === 3);
   const isFormFullyReadOnly =
-    isReadOnlyProp || (Boolean(id) && hasConvertedJobCard);
+    isReadOnlyProp || (Boolean(id) && hasConvertedJobCard) || isFinishedOrder;
   const isLimitedEdit =
     !isReadOnlyProp &&
     Boolean(id) &&
@@ -816,6 +833,10 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
       const fetchedData = {
         ...data,
         orderReceivedStatus: normalizeCompleteStatus(data.orderReceivedStatus) || "pending",
+        // Days, as the checks compare them (YYYY-MM-DD): the server sends 2026-12-25T00:00:00.000Z, which as text is
+        // "after" today's 2026-12-25, so a PO dated today was refused as in the future on Update (2026-12-25)
+        date: typeof data.date === "string" ? data.date.slice(0, 10) : data.date,
+        poDate: typeof data.poDate === "string" ? data.poDate.slice(0, 10) : data.poDate,
         totalQuantity: data.totalQuantity ?? "",
         artWorkNumber: data.artWorkNumber || "",
         product: normalizeId(data.product),
@@ -1361,7 +1382,11 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
   // Use centralized form submit hook
   const { submit } = useFormSubmit({
     createFn: createOrder,
-    updateFn: orderReceivedService.update,
+    // The reasons asked so far go with it; the refusal's code is kept for onError
+    updateFn: (docId, payload) => orderReceivedService.update(docId, { ...payload, ...completeReasons.current }).catch((e) => {
+      refusalCode.current = e?.data?.errorCode || e?.response?.data?.errorCode || null;
+      throw e;
+    }),
     id,
     setSubmitting: setLoading,
     setErrors,
@@ -1486,15 +1511,26 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
     },
     onSuccess: (res, msg) => {
       showSuccess("Success", msg);
-      // Saved: to the Order's page, where its next step is (owner 2026-11-10); the list only when no id came back
-      const savedId = id || res?.data?._id || res?.data?.data?._id;
+      // Saved: back to the list (owner 2026-12-25: the order's own page is removed; this form is the order's page)
+      completeReasons.current = {};
       if (typeof onClose === "function") onClose();
-      else navigate(savedId ? `/admin/order-received/view/${savedId}` : "/order-received", { replace: true });
+      else navigate("/order-received", { replace: true });
     },
-    onError: (msg) => showError("Error", msg),
+    onError: (msg) => {
+      const code = refusalCode.current;
+      refusalCode.current = null;
+      if (COMPLETE_ASKS[code]) { setAsking({ code, message: msg }); return; }
+      showError("Error", msg);
+    },
   });
 
   const handleSubmit = () => submit(orderReceived);
+  // Complete refused over the credit limit or sooner than the lead time: its reason given, sent again
+  const answerAsk = (reason) => {
+    completeReasons.current = { ...completeReasons.current, [COMPLETE_ASKS[asking.code].field]: reason };
+    setAsking(null);
+    submit(orderReceived);
+  };
 
   const selectedDeliveryAtAddress = clients.find((item) => {
     return item._id === orderReceived.client;
@@ -2448,13 +2484,24 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
             {id && (
               <FormControl>
                 <CustomFormLabel>Order Status</CustomFormLabel>
-                {/* Shown only: the Order's page completes it (Complete order), where a credit limit or lead time is answered */}
-                <CustomSelect value={orderReceived.orderReceivedStatus || ""} onChange={() => {}} isReadOnly>
+                {/* As TEAM's (owner 2026-12-25): chosen here, Pending ↔ Complete, saved with Update Order (Complete makes its SOB;
+                    a credit limit or lead time refusal says so, and is answered on the order's page). Dispatched or cancelled:
+                    only shown */}
+                <CustomSelect
+                  value={orderReceived.orderReceivedStatus || ""}
+                  onChange={(e) => setOrderReceived({ ...orderReceived, orderReceivedStatus: e.target.value })}
+                  isReadOnly={isFormFullyReadOnly || !["pending", "complete", "completed"].includes(String(initialOrderReceived?.orderReceivedStatus || "pending").toLowerCase())}
+                  data-testid="order-status-select"
+                >
                   <option value="pending">Pending</option>
                   <option value="complete">Complete</option>
                   {/* Fully dispatched ("closed"), or cancelled: shown in the list's words, never as Pending */}
-                  <option value="closed">Dispatched</option>
-                  <option value="cancelled">Cancelled</option>
+                  {["closed", "cancelled"].includes(String(orderReceived.orderReceivedStatus || "").toLowerCase()) && (
+                    <>
+                      <option value="closed">Dispatched</option>
+                      <option value="cancelled">Cancelled</option>
+                    </>
+                  )}
                 </CustomSelect>
               </FormControl>
             )}
@@ -2644,7 +2691,14 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
             </>
           )}
         </ButtonsLayout>
+        {/* Where it stands in the order flow and what changed on it (were on the order's page, removed 2026-12-25) */}
+        {id && !onClose && <OrderTrail id={id} />}
       </FormLayout >
+      <ReasonDialog
+        isOpen={!!asking} title={asking ? COMPLETE_ASKS[asking.code].title : ""} prompt={asking?.message} colorScheme="blue"
+        placeholder={asking ? COMPLETE_ASKS[asking.code].placeholder : ""} confirmLabel="Update Order" closeLabel="Not now"
+        onConfirm={answerAsk} onClose={() => setAsking(null)}
+      />
       {/* TEAM's small Add New Product popup (2026-12-21 compare): name, category, GSM, client (Add New Client Name), its code */}
       <QuickProductModal
         isOpen={isProductOpen}
@@ -3036,5 +3090,18 @@ export default function OrderReceivedForm({ id: propId, isReadOnly: isReadOnlyPr
         </ModalContent>
       </Modal>
     </>
+  );
+}
+
+/** The order's flow (Customer PO → Order → SOB → ArtWork → Job Sheet …) and its history, under its form */
+function OrderTrail({ id }) {
+  const { trail } = useDocTrail(id);
+  if (!trail) return null;
+  return (
+    <Box mt={4} data-testid="order-trail">
+      <FlowPath trail={trail} current="OR" />
+      <Text fontSize="sm" fontWeight="600" mt={3} mb={1}>History</Text>
+      <ChangeHistory trail={trail} />
+    </Box>
   );
 }

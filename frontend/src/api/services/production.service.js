@@ -229,15 +229,6 @@ export const productionService = {
     },
 
     /**
-     * Create job card from job sheet
-     * @param {string} id - Job sheet ID
-     * @returns {Promise<Object>} Created job card
-     */
-    createJobCardFromSheet: async (id) => {
-      return apiClient.post(`/job-sheet-preparation/create-job-card/${id}`, {});
-    },
-
-    /**
      * Send job sheet to process approval (foils or emboss)
      * @param {string} id - Job sheet ID
      * @param {string} processType - 'foils' or 'emboss'
@@ -247,97 +238,10 @@ export const productionService = {
       return apiClient.post(`/job-sheet-preparation/send-to-process-approval/${id}`, { processType });
     },
   },
-
-  // ==================== JOB CARD GENERATE ====================
-  jobCard: {
-    /**
-     * Get all job cards with pagination
-     * @param {Object} params - Query parameters
-     * @returns {Promise<Object>} List of job cards
-     */
-    getAll: async (params = {}) => {
-      const queryString = buildQueryParams(params);
-      return apiClient.get(`${ENDPOINTS.JOB_CARD_GENERATE.LIST}${queryString}`);
-    },
-
-    /**
-     * Get job card by ID
-     * @param {string} id - Job card ID
-     * @param {Object} options - Optional parameters (populate, join)
-     * @returns {Promise<Object>} Job card details
-     */
-    getById: async (id, options = {}) => {
-      let url = ENDPOINTS.JOB_CARD_GENERATE.DETAIL(id);
-      const params = new URLSearchParams();
-
-      if (options.populate) {
-        params.append('populate', JSON.stringify(options.populate));
-      }
-      if (options.join) {
-        params.append('join', options.join);
-      }
-
-      const queryString = params.toString();
-      if (queryString) {
-        url += `?${queryString}`;
-      }
-
-      return apiClient.get(url);
-    },
-
-    /**
-     * Create new job card
-     * @param {Object} data - Job card data
-     * @returns {Promise<Object>} Created job card
-     */
-    create: async (data) => {
-      return apiClient.post(ENDPOINTS.JOB_CARD_GENERATE.CREATE, data);
-    },
-
-    /**
-     * Update existing job card
-     * @param {string} id - Job card ID
-     * @param {Object} data - Updated job card data
-     * @returns {Promise<Object>} Updated job card
-     */
-    update: async (id, data) => {
-      return apiClient.put(ENDPOINTS.JOB_CARD_GENERATE.UPDATE(id), data);
-    },
-
-    /**
-     * Delete job card
-     * @param {string} id - Job card ID
-     * @returns {Promise<Object>} Delete response
-     */
-    delete: async (id) => {
-      return apiClient.delete(ENDPOINTS.JOB_CARD_GENERATE.DELETE(id));
-    },
-
-    /**
-     * Get job cards by job sheet
-     * @param {string} jobSheetId - Job sheet ID
-     * @returns {Promise<Object>} List of job cards for the job sheet
-     */
-    getByJobSheet: async (jobSheetId) => {
-      const queryString = buildQueryParams({ jobSheetPreparation: jobSheetId });
-      return apiClient.get(`${ENDPOINTS.JOB_CARD_GENERATE.LIST}${queryString}`);
-    },
-
-    /**
-     * Get full details of a job card including all related documents
-     * MRs, POs, GRNs, Material Issues, Financials, Progress
-     * @param {string} id - Job card ID
-     * @returns {Promise<Object>} Full job card details with all related data
-     */
-    getFullDetails: async (id) => {
-      return apiClient.get(ENDPOINTS.JOB_CARD_GENERATE.FULL_DETAILS(id));
-    },
-  },
 };
 
 // Export individual services for convenience
 export const artWorkService = productionService.artWork;
 export const jobSheetService = productionService.jobSheet;
-export const jobCardService = productionService.jobCard;
 
 export default productionService;

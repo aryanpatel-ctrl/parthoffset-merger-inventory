@@ -75,8 +75,7 @@ const LISTS = [
       { key: "cancelled", label: "Cancelled", statuses: ["cancelled"] },
     ],
   },
-  // Material Issue left Stores (owner 2026-11-17): its list is Manufacturing's 2 Issue Material, as the Job Sheet list
-  // (its tabs, search and View / Edit are in production-jobs.spec.js and manufacturing-home.spec.js)
+  // Material Issue (back in Stores since manufacturing was removed, 2026-12-24) has a Job Sheet style list: not walked here
   {
     name: "stock transfer", path: "/admin/inventory/stock-transfer", api: "/inventory/stock-transfers", group: "Stock transfer status", model: "StockTransfer", field: "transferStatus", number: "transferNumber", prefix: "LFST",
     docs: [{ status: "draft", n: 2 }, { status: "submitted", n: 3 }, { status: "cancelled", n: 1 }],

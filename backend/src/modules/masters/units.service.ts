@@ -52,7 +52,6 @@ export class UnitsService {
         union all select grn_id, item_id, null, received_stock from grn_lines
         union all select adjustment_id, item_id, entry_uom, entry_quantity from stock_adjustment_lines
         union all select adjustment_id, item_id, null, quantity from stock_adjustment_lines
-        union all select card_id, item_id, uom, quantity from job_card_materials
       ) l
       join items i on i.id = l.item_id
       join documents d on d.id = l.doc_id

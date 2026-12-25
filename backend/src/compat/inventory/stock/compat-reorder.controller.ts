@@ -3,7 +3,7 @@ import { Principal } from '../../../core/authz/authz';
 import { DomainError } from '../../../core/domain-error';
 import { Ctx, DbService } from '../../../db/db.service';
 import { and, eq, sql } from 'drizzle-orm';
-import { departments, materialPlanningPolicies, items, materialRequisitions } from '../../../db/schema';
+import { materialPlanningPolicies, items, materialRequisitions } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { unitsOf } from '../../../modules/masters/unit-views';
 import { ItemsService } from '../../../modules/masters/items.service';

@@ -32,9 +32,7 @@ import { dayOf, defaultOrg, idIn, optionalIdIn, pageOf, people, person, read, re
 import {
   changedLines, LineItem, oldPo, oldPoLine, oldPoMessage, oldPoRow, oldPoStats, PlatformPoLine, PlatformPoRow, poLabelOf, poListQuery, PoExtras,
 } from './old-po';
-import { JobCardService } from '../../../modules/production/job-card.service';
 import { NOT_POSTED } from '../../../modules/receiving/grn.service';
-import { isOrderIncrease } from '../mr/old-mr';
 import { supplierMailOf } from '../../../modules/masters/address-contacts.service';
 
 type Po = Awaited<ReturnType<PoService['get']>>;
@@ -86,7 +84,6 @@ export class CompatPoController {
     private readonly resends: PoResendService,
     private readonly links: PoViewLinkService,
     private readonly pdfs: DocumentPdfService,
-    private readonly cards: JobCardService,
   ) {}
 
   private async owned(ctx: Ctx, who: Principal, id: unknown, permission: string) {
@@ -129,6 +126,24 @@ export class CompatPoController {
       select l.id, jd.number as job, md.number as mr from mr_lines l join material_requisitions m on m.id = l.mr_id join documents md on md.id = m.id
       left join documents jd on jd.id = m.job_doc_id
       where l.id in ${mrLineIds} and (md.status = 'cancelled' or jd.status = 'cancelled')`)).rows : [];
+    // The job each line buys for (the PDF's work order tag, page 19): its MR's job, or the jobs a stock MR's line was
+    // pegged to; only the job's quantity is tagged (stock units), the rest of the line is plain stock
+    const tags = mrLineIds.length ? (await ctx.tx.execute<{ id: string; job: string; q: string }>(sql`
+      select l.id, jd.number as job, coalesce(l.approved_qty, l.quantity) as q from mr_lines l join material_requisitions m on m.id = l.mr_id
+      join documents jd on jd.id = m.job_doc_id where l.id in ${mrLineIds} and jd.status <> 'cancelled'
+      union all
+      select p.supply_line_id as id, jd.number as job, p.quantity as q from mr_line_pegs p join mr_lines dl on dl.id = p.demand_line_id
+      join material_requisitions dm on dm.id = dl.mr_id join documents jd on jd.id = dm.job_doc_id
+      where p.supply_line_id in ${mrLineIds} and jd.status <> 'cancelled'`)).rows : [];
+    const forJobs = new Map<string, { job: string; quantity: number }[]>();
+    // One tag a work order (two of its lines on one PO line: their quantities added)
+    for (const t of tags) {
+      const list = forJobs.get(t.id) ?? [];
+      const same = list.find((j) => j.job === t.job);
+      if (same) same.quantity = Math.round((same.quantity + Number(t.q)) * 1000) / 1000;
+      else list.push({ job: t.job, quantity: Number(t.q) });
+      forJobs.set(t.id, list);
+    }
     const docOf = async (id: string | null) => (id ? (await ctx.tx.select({ id: documents.id, number: documents.number, status: documents.status }).from(documents).where(eq(documents.id, id)))[0] ?? null : null);
     const rfq = await docOf(po.rfqId);
     const review = await docOf(po.reviewId);
@@ -154,6 +169,7 @@ export class CompatPoController {
       supplier: live as unknown as Record<string, unknown>, items: new Map<string, LineItem>(itemList.map((i) => [i.id, i])),
       mrs: mrs.map((m) => ({ id: m.id, number: m.number, requiredBy: m.requiredBy })), rfqNumber: rfq?.number ?? null,
       jobCancelled: new Map(gone.map((g) => [g.id, { job: g.job, mr: g.mr }])),
+      forJobs,
       review: review ? { id: review.id, number: review.number, status: review.status } : null,
       grns: grnRows.map((g) => ({ id: g.id, number: g.number, status: g.status })),
       openGrns: new Map(openGrns.map((r) => [r.po_line_id, { quantity: Number(r.q), numbers: r.numbers }])),
@@ -301,10 +317,7 @@ export class CompatPoController {
     const po = await run(this.db, who, async (ctx) => {
       const mrId = await platformId(ctx.tx, materialRequisitions, body.materialRequisition, 'Material Requisition not found');
       const quoteId = await platformId(ctx.tx, quotes, body.quoteId, 'Quotation not found');
-      // An order increase in the current app's words: "Order increase 10,000 → 16,000 (SOB-…)"
-      const inc = isOrderIncrease(await this.mrs.get(ctx, mrId)) ? await this.cards.increaseOfMr(ctx, mrId) : null;
-      const why = inc ? `Order increase ${inc.from.toLocaleString('en-IN')} → ${inc.to.toLocaleString('en-IN')}${inc.sobNumber ? ` (${inc.sobNumber})` : ''}` : undefined;
-      return this.full(ctx, await inOldWords(undefined, () => this.earlier.create(ctx, who, { mrId, quoteId, why })));
+      return this.full(ctx, await inOldWords(undefined, () => this.earlier.create(ctx, who, { mrId, quoteId })));
     });
     return oldOk('Draft PO created from the earlier quotation. It gets its PO number when submitted.', po);
   }

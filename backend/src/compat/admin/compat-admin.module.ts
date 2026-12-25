@@ -1,11 +1,11 @@
 import { Module } from '@nestjs/common';
 import { ArtworkModule } from '../../modules/artwork/artwork.module';
 import { DashboardModule } from '../../modules/dashboard/dashboard.module';
-import { ProcessStepsModule } from '../../modules/process-steps/process-steps.module';
 import { ProductionModule } from '../../modules/production/production.module';
 import { ReportsModule } from '../../modules/reports/reports.module';
 import { SalesModule } from '../../modules/sales/sales.module';
 import { UsersModule } from '../../modules/users/users.module';
+import { ProcessStepsModule } from '../../modules/process-steps/process-steps.module';
 import { CompatAuthModule } from '../auth/compat-auth.module';
 import { CompatAuditController } from './compat-audit.controller';
 import { CompatDashboardController } from './compat-dashboard.controller';

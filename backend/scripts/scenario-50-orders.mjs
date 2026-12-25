@@ -1,0 +1,1244 @@
+/**
+ * Fifty orders from the factory's own data, Sales Order to Dispatch (autonomous run 2026-12-25), on the walk copy
+ * (parthoffset_flowcheck; the dev database only with SCENARIO_DB=parthoffset_dev and SCENARIO_DEV_BACKUP). Each order copies a real one-product order of the factory export
+ * (its client, product, paper type, GSM, quantity, its SOB's process, its Job Sheet's paper, UPS, size, cut, wastage)
+ * and is taken through the platform's own services as factory.check: Order → SOB → ArtWork (approved) → Job Sheet
+ * (the ink read from one of the five real prepress PDFs) → Job Plan → Work Order + MR → procurement → Schedule Board
+ * → release → issue → Shop Floor → In-process QC → finished goods → Final QC → complete → close → dispatch.
+ * Every refusal is logged as a finding, not a stop; the next run goes on from the saved state.
+ *
+ *   (source ~/parthoffset-dev/env.sh; node scripts/scenario-50-orders.mjs <phase>)
+ *   phase: orders | plans | stock | schedule | floor | finish | dispatch | report | all
+ *
+ * Built code only (npm run build first). Its own API on 4613; 4604 / 4605 are not touched.
+ */
+import { createRequire } from 'node:module';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const require = createRequire(import.meta.url);
+const B = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+const P = (p) => require(path.join(B, p));
+const DB = process.env.SCENARIO_DB || 'parthoffset_flowcheck';
+// The dev database only when the owner asks for it (2026-12-25: "go through in the dev side so I see it on localhost"), and
+// only with its backup made first: SCENARIO_DEV_BACKUP names that dump. Never the UAT copy
+const ON_DEV = DB === 'parthoffset_dev';
+if (DB.includes('uat')) throw new Error('The run writes: never the UAT database');
+if (ON_DEV && !(process.env.SCENARIO_DEV_BACKUP && fs.existsSync(process.env.SCENARIO_DEV_BACKUP))) throw new Error('The dev database only with its backup first: SCENARIO_DEV_BACKUP=<the dump>');
+const OUT = process.env.SCENARIO_OUT || '/tmp/scenario-50-orders';
+fs.mkdirSync(OUT, { recursive: true });
+const PORT = 4613;
+// A run's own order and artwork numbers (another run on the same database names its own: SCENARIO_PREFIX)
+const PFX = process.env.SCENARIO_PREFIX || 'R50';
+const phase = process.argv[2] || 'all';
+let only = process.argv[3] ? process.argv[3].split(',') : null;
+const state = fs.existsSync(`${OUT}/state.json`) ? JSON.parse(fs.readFileSync(`${OUT}/state.json`, 'utf8')) : { orders: {} };
+const save = () => fs.writeFileSync(`${OUT}/state.json`, JSON.stringify(state, null, 2));
+const note = (kind, stepName, detail) => {
+  const line = { at: new Date().toISOString(), phase, kind, step: stepName, detail };
+  console.log(`${kind === 'ok' ? '✓' : kind === 'gap' ? '◆' : kind === 'fail' ? '✗' : '·'} ${stepName}${detail ? `: ${typeof detail === 'string' ? detail : JSON.stringify(detail)}` : ''}`);
+  fs.appendFileSync(`${OUT}/log.jsonl`, `${JSON.stringify(line)}\n`);
+};
+const step = async (name, fn, { quiet = false } = {}) => {
+  try {
+    const out = await fn();
+    if (!quiet) note('ok', name, out && typeof out === 'object' && !Array.isArray(out) ? out.summary ?? undefined : out);
+    return out ?? true;
+  } catch (e) {
+    note('fail', name, String(e?.message || e).slice(0, 600));
+    return null;
+  }
+};
+/** An attack: expected to be refused; a pass is a gap */
+const refused = async (name, fn, match) => {
+  try {
+    const out = await fn();
+    note('gap', `${name} was NOT refused`, out?.summary ?? null);
+    return false;
+  } catch (e) {
+    const msg = String(e?.message || e);
+    if (match && !match.test(msg)) { note('gap', `${name}: refused, but not as expected`, msg.slice(0, 400)); return false; }
+    note('ok', `${name}: refused`, msg.slice(0, 300));
+    return true;
+  }
+};
+
+process.env.DATABASE_URL = `postgres://parthoffset_platform_app@localhost:5433/${DB}`;
+const { loadEnv } = P('dist/config/env.js');
+const { createApp } = P('dist/main.js');
+const env = loadEnv({
+  NODE_ENV: 'development', PORT: String(PORT), TEST_MODE: 'false', OUTBOX_POLL: 'false',
+  DATABASE_URL: process.env.DATABASE_URL, JWT_SECRET: process.env.JWT_SECRET, DEFAULT_TENANT_CODE: 'parth', MAIL_TRANSPORT: 'disabled', WHATSAPP_ENABLED: 'false', WHATSAPP_TRANSPORT: 'disabled',
+  PUBLIC_APP_URL: `http://localhost:${ON_DEV ? 3604 : 3605}`, CORS_ORIGINS: `http://localhost:${ON_DEV ? 3604 : 3605}`, FILE_STORAGE: 'disk',
+  // On dev the files go where the dev API keeps them, so the screens on 3604 open them
+  FILE_STORAGE_DIR: ON_DEV ? path.join(process.env.HOME, 'parthoffset-dev/files') : `${OUT}/files`,
+});
+const app = await createApp(env);
+app.use((req, _res, next) => { if (req.url === '/admin' || req.url.startsWith('/admin/') || req.url.startsWith('/admin?')) req.url = `/compat${req.url}`; next(); });
+await app.listen(PORT);
+const get = (p, name) => app.get(P(p)[name], { strict: false });
+const M = 'dist/modules/';
+const svc = {
+  db: get('dist/db/db.service.js', 'DbService'), auth: get(`${M}auth/auth.service.js`, 'AuthService'),
+  settings: get('dist/core/settings/settings.service.js', 'SettingsService'), docs: get('dist/core/documents/documents.service.js', 'DocumentService'),
+  org: get('dist/core/org/org.service.js', 'OrgService'),
+  orders: get(`${M}sales/orders.service.js`, 'OrdersService'), flow: get(`${M}sales/order-flow.service.js`, 'OrderFlowService'),
+  sobs: get(`${M}sales/sob.service.js`, 'SobService'), artworks: get(`${M}artwork/artwork.service.js`, 'ArtworkService'),
+  sheets: get(`${M}production/job-sheet.service.js`, 'JobSheetService'), ink: get(`${M}production/ink-calculator.service.js`, 'InkCalculatorService'),
+  plans: get(`${M}manufacturing/job-plan.service.js`, 'JobPlanService'), wos: get(`${M}manufacturing/work-order.service.js`, 'WorkOrderService'),
+  board: get(`${M}manufacturing/schedule.service.js`, 'ScheduleService'), floor: get(`${M}manufacturing/shop-floor.service.js`, 'ShopFloorService'),
+  floorMat: get(`${M}manufacturing/floor-material.service.js`, 'FloorMaterialService'), completion: get(`${M}manufacturing/completion.service.js`, 'CompletionService'),
+  jobWork: get(`${M}manufacturing/job-work.service.js`, 'JobWorkService'), downtime: get(`${M}manufacturing/downtime.service.js`, 'DowntimeService'),
+  steps: get(`${M}process-steps/process-steps.service.js`, 'ProcessStepsService'),
+  mrs: get(`${M}stock/mr.service.js`, 'MrService'), issues: get(`${M}stock/material-issue.service.js`, 'MaterialIssueService'),
+  ledger: get(`${M}stock/stock-ledger.service.js`, 'StockLedgerService'), transfers: get(`${M}stock/stock-transfer.service.js`, 'StockTransferService'),
+  people: get(`${M}masters/floor-people.service.js`, 'FloorPeopleService'), machines: get(`${M}masters/machines.service.js`, 'MachinesService'),
+  dispatch: get(`${M}dispatch/dispatch.service.js`, 'DispatchService'), items: get(`${M}masters/items.service.js`, 'ItemsService'),
+  options: get(`${M}masters/process-options.service.js`, 'ProcessOptionsService'),
+  standards: get(`${M}masters/finish-standards.service.js`, 'FinishStandardsService'),
+  rfqs: get(`${M}purchasing/rfq.service.js`, 'RfqService'), reviews: get(`${M}purchasing/quotation-review.service.js`, 'QuotationReviewService'),
+  pos: get(`${M}purchasing/po.service.js`, 'PoService'), grns: get(`${M}receiving/grn.service.js`, 'GrnService'),
+  links: get(`${M}process-steps/process-step-links.service.js`, 'ProcessStepLinksService'),
+  tools: get(`${M}masters/tools.service.js`, 'ToolsService'),
+  qcLists: get(`${M}masters/qc-check-list.service.js`, 'QcCheckListService'),
+};
+const schema = P('dist/db/schema/index.js');
+const { Pool } = P('node_modules/pg/lib/index.js');
+// Reads for lookups and the report, as the database's owner; writes only through the services
+const owner = new Pool({ connectionString: `postgres://localhost:5433/${DB}` });
+const q = async (text, params = []) => (await owner.query(text, params)).rows;
+const [{ tenant_id: tenantId, id: userId }] = await q(`select tenant_id, id from users where user_name = 'factory.check'`);
+const token = await svc.db.forTenant(tenantId, async (tx) => {
+  const { eq } = P('node_modules/drizzle-orm/index.js');
+  const [u] = await tx.select({ id: schema.users.id, tokenVersion: schema.users.tokenVersion }).from(schema.users).where(eq(schema.users.id, userId)).limit(1);
+  return (await svc.auth.openSession(tx, tenantId, u)).accessToken;
+});
+const who = await svc.auth.principal(token);
+const asMe = (work) => svc.db.inContext({ tenantId, userId }, (ctx) => work(ctx, who));
+const api = async (method, p, data) => {
+  const r = await fetch(`http://localhost:${PORT}/admin${p}`, { method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'application/json' }, body: data === undefined ? undefined : JSON.stringify(data) });
+  let body = null;
+  try { body = await r.json(); } catch { body = null; }
+  if (r.status >= 400 || body?.status === false) throw new Error(`${method} ${p} → ${r.status}: ${body?.message ?? ''}${body?.errors ? ` ${JSON.stringify(body.errors)}` : ''}`);
+  return body?.data;
+};
+const day = (n = 0) => new Date(Date.now() + n * 864e5).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+const [{ id: plantId }] = await q(`select id from plants where code = 'MAIN'`);
+
+const PDFS = [
+  '261030-A_KM TWS 700 & KM TWS 600_KOTI_1500_COPY.pdf', '261030-C_JAIN SOAP_MIX_350_ULTIMA_3000_COPY.pdf', '261030-D_BURGAR_1667_COPY.pdf',
+  '261030-F_MIX_JOB_ULTIMA_3000_COPY.pdf', '261030-G_MIX_JOB_ULTIMA_1000_COPY.pdf',
+].map((f) => path.join(process.env.HOME, 'Downloads', f));
+
+const SOB_FIELDS = ['sizeInMm', 'boxStyleId', 'labelTypeId', 'boardDirection', 'processSide', 'front', 'back', 'dieCut', 'emboss', 'embossTypeIds', 'dieCutEmboss', 'cutting', 'folding', 'bindingId', 'bindingIds', 'pestingId', 'backToBackPesting', 'windowPesting', 'otherOperations'];
+
+// ── orders: 50 real one-product orders copied, each to a completed Job Sheet ──
+const pick = async () => {
+  if (state.picked?.length) return state.picked;
+  // One-product completed sheets of the export: one per client first (most recent), then the rest by product, to 50
+  const rows = await q(`
+    with one as (select sheet_id from job_sheet_rows group by sheet_id having count(*) = 1)
+    select s.id as sheet_id, d.number as sheet_number, r.order_id, r.sob_id, r.ups, r.production_qty, o.client_id, o.product_id, s.paper_item_id, s.created_at
+    from job_sheets s join one on one.sheet_id = s.id join documents d on d.id = s.id join job_sheet_rows r on r.sheet_id = s.id
+    join orders_received o on o.id = r.order_id join documents od on od.id = o.id join products p on p.id = o.product_id
+    where d.status = 'complete' and r.ups > 0 and o.quantity > 0 and p.status = 1 and r.sob_id is not null
+    order by s.created_at desc`);
+  // SCENARIO_SHEETS=a,b,c: those factory sheets only, in that order (owner 2026-12-25: 5 orders end to end)
+  const named = process.env.SCENARIO_SHEETS ? process.env.SCENARIO_SHEETS.split(',') : null;
+  if (named) {
+    state.picked = named.map((n, i) => {
+      // The factory's own sheet (the oldest of that number), never one an earlier run made
+      const r = rows.filter((x) => x.sheet_number === n).at(-1);
+      if (!r) throw new Error(`Sheet ${n} is not a complete one-product factory sheet`);
+      return { key: `R${String(i + 1).padStart(2, '0')}`, sheetId: r.sheet_id, sheetNumber: r.sheet_number, orderId: r.order_id, sobId: r.sob_id };
+    });
+    save();
+    return state.picked;
+  }
+  const chosen = [];
+  const clients = new Set();
+  const products = new Set();
+  for (const r of rows) if (!clients.has(r.client_id)) { clients.add(r.client_id); products.add(r.product_id); chosen.push(r); }
+  for (const r of rows) if (chosen.length < 52 && !products.has(r.product_id)) { products.add(r.product_id); chosen.push(r); }
+  state.picked = chosen.slice(0, 52).map((r, i) => ({ key: `R${String(i + 1).padStart(2, '0')}`, sheetId: r.sheet_id, sheetNumber: r.sheet_number, orderId: r.order_id, sobId: r.sob_id }));
+  save();
+  return state.picked;
+};
+
+const readings = async () => {
+  if (state.readings?.length === PDFS.length) return state.readings;
+  state.readings = [];
+  for (const f of PDFS) {
+    const r = await step(`ink read from ${path.basename(f)}`, () => asMe(async (ctx) => {
+      const measured = await svc.ink.measure({ originalname: path.basename(f), buffer: fs.readFileSync(f) });
+      const kept = await svc.ink.keep(ctx, path.basename(f), measured);
+      return { id: kept.id, summary: `${measured.plates.map((p) => `${p.name} ${p.coveragePct}%`).join(', ')}; page ${measured.pageWidthIn} x ${measured.pageLengthIn} in` };
+    }));
+    if (r) state.readings.push({ id: r.id, file: path.basename(f), says: r.summary });
+  }
+  save();
+  return state.readings;
+};
+
+// ── setup: masters the factory's own orders need (data finding F1: the export's SOBs name 9 foil types, the master has none) ──
+const setup = async () => {
+  const foils = await q(`select distinct initcap(lower(trim(f))) as f from sales_order_bookings s, jsonb_array_elements_text(coalesce(s.front->'foilsDetails', '[]'::jsonb) || coalesce(s.back->'foilsDetails', '[]'::jsonb)) f where trim(f) <> ''`);
+  const have = (await q(`select lower(name) as n from process_options where kind = 'foil_type'`)).map((r) => r.n);
+  for (const { f } of foils) if (!have.includes(f.toLowerCase())) await step(`foil type ${f} added (Master › Process Options)`, () => asMe((ctx) => svc.options.create(ctx, { kind: 'foil_type', name: f })).then((x) => ({ summary: x.name })));
+  // Data finding F3: the lamination options the orders ask had no row of Master › Coating & Lamination, and its rows no
+  // film or glue item: each option linked to its film, the films and the adhesive made as items kept in Kg (decided, logged)
+  const opt = async (name) => (await q(`select id from process_options where kind = 'lamination' and name = $1`, [name]))[0]?.id;
+  const itemNamed = async (name, type, attributes) => (await q('select id from items where name = $1', [name]))[0]?.id
+    ?? (await asMe((ctx) => svc.items.create(ctx, { itemType: type, name, stockUom: 'Kg', attributes }))).id;
+  const glue = await step('item Lamination Adhesive (Water based), Kg', () => itemNamed('Lamination Adhesive (Water based)', 'ink', { kind: 'chemical' }));
+  const FILMS = [
+    { row: '12 Mic Gloss BOPP (Wet)', options: ['Gloss'], item: 'BOPP Gloss Film 12 Mic', microns: 12 },
+    { row: '15 Mic Matte BOPP (Wet)', options: ['Matte'], item: 'BOPP Matte Film 15 Mic', microns: 15 },
+    { row: '12 Mic Metallized PET (Wet)', options: ['Silver', 'Golden', '3D Silver'], item: 'Metallized PET Film 12 Mic', microns: 12 },
+    { row: '24 Mic Thermal Matte BOPP', options: ['Matte Thermal'], item: 'Thermal Matte BOPP Film 24 Mic', microns: 24 },
+    { row: '24 Mic Thermal Gloss BOPP', options: ['Gloss Thermal'], item: 'Thermal Gloss BOPP Film 24 Mic', microns: 24, make: { density: 0.96, spoilagePct: 3, setupKg: 1.5, wetGlueGsm: 0, rollWidthsMm: [530, 635, 740] } },
+    { row: '30 Mic Velvet Thermal BOPP', options: ['Velvet'], item: 'Velvet (Soft-touch) Thermal BOPP Film 30 Mic', microns: 30, make: { density: 0.95, spoilagePct: 3, setupKg: 1.5, wetGlueGsm: 0, rollWidthsMm: [530, 635, 740] } },
+    { row: '25 Mic Pearl BOPP (Wet)', options: ['Pearl'], item: 'Pearl BOPP Film 25 Mic', microns: 25, make: { density: 0.7, spoilagePct: 3, setupKg: 1.5, wetGlueGsm: 14, rollWidthsMm: [530, 635, 740] } },
+  ];
+  // Data finding F5: what comes back from a job worker always goes through QC, and these processes had no check list
+  const LISTS = {
+    die_cut: ['Cut clean, no ragged edges', 'Creases fold clean', 'Size as the die'],
+    die_cut_emboss: ['Cut clean, no ragged edges', 'Emboss depth even', 'Size as the die'],
+    lamination: ['No bubbles or peeling', 'No wrinkles in the film', 'Sheet flat (no curl)'],
+    foil: ['Foil fully covered', 'Foil in register with the print'],
+    binding: ['Pages in order', 'Binding holds'],
+  };
+  const haveLists = (await q(`select operation from qc_check_lists where stage = 'in_process' and status = 1`).catch(() => [])).map((r) => r.operation);
+  for (const [operation, points] of Object.entries(LISTS)) {
+    if (haveLists.includes(operation)) continue;
+    await step(`in-process QC check list for ${operation}`, () => asMe((ctx) => svc.qcLists.create(ctx, { name: `${operation.replace(/_/g, ' ')} in-process QC`, stage: 'in_process', operation, parameters: points.map((parameter) => ({ parameter, expected: 'Pass' })) })).then((x) => ({ summary: `${x.name} v${x.version}` })));
+  }
+  for (const f of FILMS) {
+    await step(`lamination ${f.row} for ${f.options.join(', ')}, film ${f.item}`, async () => {
+      const film = await itemNamed(f.item, 'films', { material: 'BOPP', thicknessMicron: f.microns });
+      const optionIds = (await Promise.all(f.options.map(opt))).filter(Boolean);
+      const [row] = await q('select id, wet_glue_gsm from lamination_film_standards where name = $1', [f.row]);
+      return asMe(async (ctx) => {
+        const wet = row ? Number(row.wet_glue_gsm) > 0 : f.make.wetGlueGsm > 0;
+        const values = { optionIds, filmItemId: film, ...(wet ? { glueItemId: glue } : {}) };
+        const out = row ? await svc.standards.update(ctx, 'film', row.id, values) : await svc.standards.create(ctx, 'film', { name: f.row, microns: f.microns, ...f.make, ...values });
+        return { summary: `${out.name}: ${f.options.join(', ')}` };
+      });
+    });
+  }
+};
+
+const orders = async () => {
+  const picked = await pick();
+  const reads = await readings();
+  note('info', `${picked.length} real orders picked`, picked.map((p) => p.sheetNumber).join(', '));
+  for (const [i, p] of picked.entries()) {
+    if (only && !only.includes(p.key)) continue;
+    const s = state.orders[p.key] ?? (state.orders[p.key] = { from: p.sheetNumber });
+    if (s.sheetId) continue;
+    const [old] = await q(`select o.*, s.paper_item_id, s.job_size, s.paper_cut, s.wastage, s.machine_id, s.front_image_url, s.back_image_url, r.ups, r.production_qty
+      from orders_received o join job_sheet_rows r on r.order_id = o.id join job_sheets s on s.id = r.sheet_id where o.id = $1 and s.id = $2`, [p.orderId, p.sheetId]);
+    const reading = reads[i % reads.length];
+    // Each its own transaction: a refusal later never takes back what was made before it
+    if (s.orderId && !(await q('select 1 from orders_received where id = $1', [s.orderId])).length) { delete s.orderId; delete s.sobId; delete s.artworkId; }
+    if (s.sobId && !(await q('select 1 from documents where id = $1', [s.sobId])).length) delete s.sobId;
+    if (!s.orderId) {
+      const rateDiffers = old.rate !== null && (await q('select rate from products where id = $1', [old.product_id]))[0]?.rate !== old.rate;
+      const o = await step(`${p.key} (from ${p.sheetNumber}): order ${old.production_qty || old.quantity} pcs`, () => asMe(async (ctx) => {
+        const [order] = await svc.orders.create(ctx, {
+          plantId, orderModeId: old.order_mode_id, clientId: old.client_id, productId: old.product_id, paperTypeId: old.paper_type_id, gsm: old.gsm ?? undefined,
+          quantity: old.production_qty || old.quantity, poNo: `${PFX}-${p.key}`, poDate: day(0), artworkNumber: `${PFX}-AW-${p.key}`, etcDays: old.etc_days ?? 10,
+          deliveryClientId: old.delivery_client_id ?? undefined, deliveryAddressId: old.delivery_address_id ?? undefined, gsmChangeReason: 'GSM Change',
+          ...(rateDiffers ? { rate: Number(old.rate), rateChangeReason: 'Other: as the factory order it copies' } : {}),
+        });
+        return { id: order.id, number: order.number, summary: order.number };
+      }));
+      if (!o) continue;
+      s.orderId = o.id; s.orderNumber = o.number; save();
+    }
+    if (!s.sobId) {
+      const sb = await step(`${p.key}: order completed, its SOB`, () => asMe(async (ctx) => {
+        const { sob } = await svc.flow.completeOrder(ctx, s.orderId);
+        return { id: sob.id, number: sob.number, summary: sob.number };
+      }));
+      if (!sb) continue;
+      s.sobId = sb.id; s.sobNumber = sb.number; save();
+    }
+    const sobDone = await step(`${p.key}: ${s.sobNumber} as the factory's (process side, colours, finishing)`, () => asMe(async (ctx) => {
+      const sob = await svc.sobs.get(ctx, s.sobId);
+      if (sob.status !== 'pending') return { summary: `already ${sob.status}` };
+      const was = await svc.sobs.get(ctx, p.sobId);
+      const input = Object.fromEntries(SOB_FIELDS.filter((k) => was[k] !== undefined).map((k) => [k, was[k]]));
+      // The export's SOB with no process side, or both sides with no back colour (data finding F2): the planner says the side from the colours
+      const coloured = (side) => side && Object.values(side.colors ?? {}).some(Boolean);
+      const side = input.processSide;
+      if (!side || (side === 'both' && !coloured(input.back)) || (side === 'back' && !coloured(input.back))) {
+        input.processSide = coloured(input.front) && coloured(input.back) ? 'both' : coloured(input.back) ? 'back' : 'front';
+        if (!coloured(input.front) && input.processSide === 'front') input.front = { ...(input.front ?? {}), colors: { c: true, m: true, y: true, k: true, pantone: false } };
+        note('info', `${p.key}: the factory's SOB says process side ${side ?? 'none'}${side === 'both' ? ' with no back colours' : ''}: taken as ${input.processSide}`);
+      }
+      await svc.sobs.update(ctx, s.sobId, input);
+      await svc.flow.completeSob(ctx, s.sobId);
+      return { summary: 'completed' };
+    }));
+    if (!sobDone) continue;
+    const made = await step(`${p.key}: ArtWork approved`, () => asMe(async (ctx) => {
+      const aw = await svc.artworks.openOfSob(ctx, s.sobId);
+      if (aw.status !== 'approved') {
+        await svc.artworks.update(ctx, aw.id, { nvz: ['No'] });
+        await svc.artworks.approveInternal(ctx, aw.id, { imageUrl: `https://files.example/r50/${p.key}.jpg`, note: `Approved for the 50-order run (as ${p.sheetNumber})` });
+      }
+      return { id: aw.id, number: aw.number, summary: aw.number };
+    }));
+    if (made) { s.artworkId = made.id; s.artworkNumber = made.number; save(); }
+    if (!made) continue;
+    const sheet = await step(`${p.key}: Job Sheet as ${p.sheetNumber} (UPS ${old.ups}, ${old.job_size}, cut ${old.paper_cut}, wastage ${old.wastage}), ink from ${reading.file}`, () => asMe(async (ctx) => {
+      const js = await svc.sheets.create(ctx, {
+        plantId, paperItemId: old.paper_item_id, paperCut: old.paper_cut || 1, wastage: old.wastage ?? 0, jobSize: old.job_size, machineId: old.machine_id ?? undefined,
+        frontImageUrl: old.front_image_url || `https://files.example/r50/${p.key}-front.jpg`, backImageUrl: old.back_image_url ?? undefined, frontInkReadingId: reading.id,
+        rows: [{ artworkId: s.artworkId, ups: old.ups, productionQty: old.production_qty || old.quantity }],
+      });
+      const done = await svc.sheets.complete(ctx, js.id);
+      s.sheetId = js.id; s.sheetNumber = done.number; save();
+      return { summary: `${done.number}: ${done.sheetQuantity} sheets${done.completionWarnings?.length ? `; warnings: ${done.completionWarnings.join(' | ')}` : ''}` };
+    }));
+    if (!sheet) continue;
+  }
+};
+
+// ── plans: Job Plan from each sheet, approved; its Work Order and MR, sent to procurement ──
+const each = async (want, fn) => {
+  for (const [key, s] of Object.entries(state.orders)) {
+    if (only && !only.includes(key)) continue;
+    if (!want(s)) continue;
+    await fn(key, s);
+    save();
+  }
+};
+const plansPhase = async () => {
+  await each((s) => s.sheetId && !s.woId, async (key, s) => {
+    if (!s.planId) {
+      const made = await step(`${key}: Job Plan from ${s.sheetNumber}`, () => asMe(async (ctx) => {
+        const p = await svc.plans.fromJobSheet(ctx, s.sheetId);
+        return { id: p.id, number: p.number, summary: `${p.number}: ${p.targetQty} pcs at ${p.ups} UPS, ${p.netSheets}/${p.grossSheets} sheets; route ${p.steps.map((x) => x.operation).join(' → ')}; ${p.lines.length} lines (${p.calcStatus})${p.blockers.length ? `; blockers: ${p.blockers.join(' | ')}` : ''}` };
+      }));
+      if (!made) return;
+      s.planId = made.id; s.planNumber = made.number;
+    }
+    const ok = await step(`${key}: ${s.planNumber} approved`, () => asMe(async (ctx) => {
+      const p = await svc.plans.get(ctx, s.planId);
+      if (p.status === 'draft' && p.blockers.length) await svc.plans.recalculate(ctx, s.planId);
+      if (p.status !== 'approved') await svc.plans.approve(ctx, s.planId);
+      return { summary: 'approved' };
+    }));
+    if (!ok) return;
+    const wo = await step(`${key}: Work Order from ${s.planNumber}, MR sent to procurement`, () => asMe(async (ctx) => {
+      const w = await svc.wos.fromJobPlan(ctx, s.planId);
+      const sent = await svc.wos.sendMr(ctx, w.id);
+      return { id: w.id, number: w.number, mrId: sent.mr?.id, mrNumber: sent.mr?.number, summary: `${w.number} (${sent.status}), ${sent.mr?.number}: ${sent.mr?.lines.map((l) => `${l.itemName} ${l.quantity} ${l.uom}${l.atFloor ? ' [floor]' : ''}`).join('; ')}` };
+    }));
+    if (!wo) return;
+    Object.assign(s, { woId: wo.id, woNumber: wo.number, mrId: wo.mrId, mrNumber: wo.mrNumber });
+  });
+};
+
+// ── fix: what the planner does about a plan that can't be approved (each a finding of the run) ──
+const fixPhase = async () => {
+  // Master: the pasting options with no glue factor (data finding F4): Four Corner 2 seams, Pocket Type 1.5 (decided, logged)
+  for (const [name, factor] of [['Four Corner', 2], ['Pocket Type', 1.5]]) {
+    const [o] = await q(`select id, glue_factor from process_options where kind = 'pesting' and name = $1`, [name]);
+    if (o && o.glue_factor === null) await step(`glue factor ${factor} on the pasting option ${name}`, () => asMe((ctx) => svc.options.update(ctx, o.id, { glueFactor: factor, reason: 'Run 2026-12-25: the plan could not work out its glue' })).then(() => ({ summary: 'saved' })));
+  }
+  await each((s) => s.planId && !s.woId, async (key, s) => {
+    const p = await asMe((ctx) => svc.plans.get(ctx, s.planId));
+    if (p.status !== 'draft') return;
+    const blockers = p.blockers.join(' | ');
+    // Back printed but no PDF read for it: the plan cancelled, the sheet reopened, the back PDF read, completed again, a new plan
+    if (/the back is printed but its PDF is not read/.test(blockers)) {
+      const reads = state.readings;
+      const back = reads[(Object.keys(state.orders).indexOf(key) + 2) % reads.length];
+      const ok = await step(`${key}: back PDF ${back.file}: ${s.planNumber} cancelled, ${s.sheetNumber} reopened, completed again`, () => asMe(async (ctx) => {
+        await svc.plans.cancel(ctx, s.planId, 'The back PDF was not read on the Job Sheet');
+        await svc.sheets.reopen(ctx, s.sheetId, 'The back PDF to be read');
+        const sheet = await svc.sheets.get(ctx, s.sheetId);
+        await svc.sheets.update(ctx, s.sheetId, { backInkReadingId: back.id, backImageUrl: sheet.backImageUrl || `https://files.example/r50/${key}-back.jpg`, reason: 'The back PDF read' });
+        const done = await svc.sheets.complete(ctx, s.sheetId);
+        return { summary: `${done.number} revision ${done.revision}` };
+      }));
+      if (ok) { delete s.planId; delete s.planNumber; }
+      return;
+    }
+    // Pieces after sheets with nothing cutting them (the SOB asks no die cut): the planner adds the guillotine before the first piece step
+    if (/takes pcs but comes after/.test(blockers)) {
+      await step(`${key}: Guillotine cutting added to ${s.planNumber}'s route`, () => asMe(async (ctx) => {
+        const steps = p.steps.map(({ seq, operation, after, yieldPct, setupLoss }) => ({ seq, operation, after, yieldPct, setupLoss }));
+        const i = steps.findIndex((x) => ['packing', 'pasting', 'stripping', 'folding', 'binding'].includes(x.operation));
+        const fixed = [...steps.slice(0, i), { operation: 'guillotine', yieldPct: 100, setupLoss: 0 }, ...steps.slice(i)].map((x, n) => ({ ...x, seq: n + 1, after: n ? [n] : [] }));
+        const out = await svc.plans.update(ctx, s.planId, { steps: fixed });
+        return { summary: `${out.steps.map((x) => x.operation).join(' → ')}; blockers: ${out.blockers.join(' | ') || 'none'}` };
+      }));
+      return;
+    }
+    if (/glue factor/.test(blockers)) { await step(`${key}: ${s.planNumber} worked out again`, () => asMe((ctx) => svc.plans.recalculate(ctx, s.planId)).then((x) => ({ summary: x.blockers.join(' | ') || 'no blockers' }))); return; }
+    // An SOB with a pasting but no height: the SOB itself is wrong; reopening it while its sheet stands is tried and logged
+    if (/has no height/.test(blockers)) {
+      await refused(`${key}: ${s.sobNumber} reopened (to give its height) while ${s.sheetNumber} and ${s.planNumber} stand`, () => asMe((ctx) => svc.sobs.reopen(ctx, s.sobId, 'Its size needs the height for the glue')));
+      return;
+    }
+    note('info', `${key}: ${s.planNumber} still blocked`, blockers);
+  });
+};
+
+// ── look: a plan's figures and lines with how they were worked out, for a hand check ──
+const look = async () => {
+  await each((s) => s.planId, async (key, s) => {
+    const d = await asMe((ctx) => svc.plans.get(ctx, s.planId));
+    console.log(`${key} ${d.number} target ${d.targetQty} ups ${d.ups} net ${d.netSheets} gross ${d.grossSheets} printing ${d.printingSheets} paper ${d.paperSheets} cut ${d.paperCut}`);
+    for (const x of d.steps) console.log(`   step ${x.seq} ${x.operation} ${x.inQty} ${x.inUnit} -> ${x.outQty} ${x.outUnit} | ${x.how ?? ''}`);
+    for (const l of d.lines) console.log(`   line ${l.kind} ${l.itemName} ${l.quantity} ${l.unit} | ${(l.how ?? '').slice(0, 300)}`);
+  });
+};
+
+// ── stock: each MR reviewed; floor items from the store's opening to the floor; paper and film bought and received ──
+const loc = async (kind) => (await q(`select id from storage_locations where plant_id = $1 and kind = $2 order by code limit 1`, [plantId, kind]))[0]?.id;
+const stockPhase = async () => {
+  const store = await loc('store');
+  const floorLoc = await loc('production');
+  // 1. Every MR reviewed: each line approved
+  await each((s) => s.mrId && !s.reviewed, async (key, s) => {
+    const ok = await step(`${key}: ${s.mrNumber} reviewed, every line approved`, () => asMe(async (ctx, me) => {
+      const mr = await svc.mrs.get(ctx, s.mrId);
+      if (mr.status === 'pending_approval' || mr.status === 'submitted') await svc.mrs.review(ctx, me, s.mrId, mr.lines.map((l) => ({ lineId: l.id, decision: 'approve' })));
+      const wo = await svc.wos.get(ctx, s.woId);
+      return { summary: wo.mr.lines.map((l) => `${l.itemName}: ${l.status}`).join('; ') };
+    }));
+    if (ok) s.reviewed = true;
+  });
+  // 2. The floor items (inks, coatings, glue): the export has no stock, so an opening in the store (decided, logged), then
+  //    one Store → Floor transfer of what the jobs ask (each item's need less what the floor has, rounded up to 0.5 Kg)
+  //    Topped up again for the orders not yet stocked (the scenarios' orders come after the first transfer)
+  state.floorFor ??= state.floorStocked ? Object.values(state.orders).map((s) => s.woId).filter(Boolean) : [];
+  const toStock = Object.entries(state.orders).filter(([k, s]) => (!only || only.includes(k)) && s.woId && !state.floorFor.includes(s.woId)).map(([, s]) => s.woId);
+  if (toStock.length) {
+    const need = await q(`select ml.item_id, i.name, sum(ml.quantity)::float8 as q, coalesce((select sum(b.quantity) from stock_balances b where b.item_id = ml.item_id and b.storage_location_id = $1 and b.stock_type = 'unrestricted'), 0)::float8 as have
+      from mr_lines ml join items i on i.id = ml.item_id join material_requisitions m on m.id = ml.mr_id
+      where m.job_doc_id = any($2) and i.item_type = 'ink' group by 1, 2`, [floorLoc, toStock]);
+    // Each item's need for these jobs (+10 %), on top of what the floor has: what is there is held by the earlier jobs
+    const moves = need.map((n) => ({ ...n, move: Math.ceil(n.q * 1.1 * 2) / 2 })).filter((n) => n.move > 0);
+    const opened = !moves.length || await step(`store opening for ${moves.length} floor items (inks, coatings, glue) of ${toStock.length} jobs`, () => asMe((ctx) => svc.ledger.post(ctx, {
+      postingDate: day(0), reason: 'Opening: the factory export carries no stock (order run)', lines: moves.map((m) => ({ movementType: 'opening', itemId: m.item_id, storageLocationId: store, quantity: m.move + 5, rate: 600 })),
+    })).then(() => ({ summary: moves.map((m) => `${m.name} ${m.move + 5}`).join(', ') })));
+    if (opened) {
+      const moved = !moves.length || await step('Store → Floor transfer of what the jobs ask', () => asMe(async (ctx, me) => {
+        const t = await svc.transfers.create(ctx, { plantId, purpose: 'transfer', fromLocationId: store, toLocationId: floorLoc, transferDate: day(0), reason: 'The jobs\' inks, coatings and glue to the floor', lines: moves.map((m) => ({ itemId: m.item_id, storageLocationId: store, stockType: 'unrestricted', quantity: m.move, uom: 'Kg' })) }, me);
+        const done = await svc.transfers.submit(ctx, t.id, me);
+        return { summary: `${done.number ?? t.number}: ${moves.length} items` };
+      }));
+      if (moved) { state.floorStocked = true; state.floorFor.push(...toStock); save(); }
+    }
+  }
+  // 3. Paper and film bought: per MR one RFQ to two suppliers of the kind, both quote, the cheaper awarded, its PO sent and received in full
+  const paperSuppliers = (await q(`select id, name from suppliers where status = 1 and (name ilike '%paper%' or name ilike '%board%') order by name`));
+  const [films] = await q(`select id, name from suppliers where name = 'Ambica Films'`);
+  const [chem] = await q(`select id, name from suppliers where name = 'Toyo Ink India Pvt.Ltd.'`);
+  let n = 0;
+  await each((s) => s.reviewed && !s.bought, async (key, s) => {
+    n += 1;
+    const lines = await q(`select ml.id, ml.quantity::float8 as q, i.stock_uom as uom, i.name, i.item_type, i.attributes, i.id as item_id
+      from mr_lines ml join items i on i.id = ml.item_id where ml.mr_id = $1 and i.item_type <> 'ink' order by ml.line_no`, [s.mrId]);
+    const status = new Map((await asMe((ctx) => svc.wos.get(ctx, s.woId))).mr.lines.map((l) => [l.id, l.status]));
+    const toBuy = lines.filter((l) => status.get(l.id) !== 'Fully reserved');
+    if (!toBuy.length) { s.bought = true; return; }
+    for (const kind of ['paper', 'films']) {
+      const mine = toBuy.filter((l) => l.item_type === kind);
+      if (!mine.length) continue;
+      const suppliers = kind === 'paper' ? [paperSuppliers[n % paperSuppliers.length], paperSuppliers[(n + 7) % paperSuppliers.length]] : [films, chem].filter(Boolean);
+      const rateOf = (l) => {
+        if (kind === 'films') return 185;
+        const a = l.attributes ?? {};
+        const sqm = (Number(a.widthIn) || 20) * (Number(a.lengthIn) || 30) * 0.00064516;
+        return Math.round(sqm * (Number(a.gsm) || 300) / 1000 * 78 * 100) / 100;
+      };
+      const bought = await step(`${key}: ${mine.map((l) => `${l.name} ${l.q} ${l.uom}`).join(', ')} bought from ${suppliers.map((x) => x.name).join(' / ')}`, () => asMe(async (ctx, me) => {
+        await svc.mrs.sendForRfq(ctx, me, s.mrId, mine.map((l) => l.id)).catch((e) => { if (!/already|sent/i.test(e.message)) throw e; });
+        const rfq = await svc.rfqs.create(ctx, { plantId, lines: mine.map((l) => ({ mrLineId: l.id })), suppliers: suppliers.map((x) => x.id), paymentTerms: 'net_30', quoteDeadline: day(3) }, me);
+        await svc.rfqs.send(ctx, rfq.id, me);
+        const full = await svc.rfqs.get(ctx, rfq.id);
+        for (const [i, sup] of suppliers.entries()) {
+          await svc.rfqs.recordQuote(ctx, rfq.id, { supplierId: sup.id, validUntil: day(15), lines: full.lines.map((rl) => ({ rfqLineId: rl.id, rate: Math.round(rateOf(mine.find((l) => l.id === rl.mrLineId) ?? mine[0]) * (i ? 1.04 : 1) * 100) / 100, gstPercent: kind === 'paper' ? 12 : 18 })) }, me);
+        }
+        const review = await svc.reviews.sendRfqForReview(ctx, rfq.id, me);
+        for (const rl of full.lines) await svc.reviews.award(ctx, me, review.id, rl.id, [{ supplierId: suppliers[0].id }]);
+        const { poIds } = await svc.reviews.sendForPo(ctx, me, review.id);
+        const out = [];
+        for (const poId of poIds) {
+          await svc.pos.update(ctx, poId, { deliveryDate: day(2), modeOfTransport: 'road' });
+          const po = await svc.pos.send(ctx, poId, 'manual', me);
+          const grn = await svc.grns.create(ctx, { poId, storageLocationId: store, receiptDate: day(0), challanNo: `CH-${key}-${kind}`, challanDate: day(0), lines: po.lines.map((l) => ({ poLineId: l.id, quantity: l.quantity })) }, me);
+          await svc.grns.sendToQc(ctx, grn.id, me);
+          await svc.grns.recordQc(ctx, me, grn.id, { lines: grn.lines.map((l) => ({ lineId: l.id, accepted: l.quantity })) });
+          out.push(`${po.number} → ${grn.number}`);
+        }
+        return { summary: `${full.number}; ${out.join(', ')}` };
+      }));
+      if (!bought) return;
+    }
+    s.bought = true;
+  });
+  // 4. Ready to schedule once everything is held
+  await each((s) => s.bought && !s.ready, async (key, s) => {
+    const ok = await step(`${key}: ${s.woNumber} ready to schedule`, () => asMe(async (ctx) => {
+      const wo = await svc.wos.get(ctx, s.woId);
+      if (wo.status === 'material_pending') await svc.wos.markReady(ctx, s.woId);
+      const now = await svc.wos.get(ctx, s.woId);
+      return { summary: `${now.status}; ${now.mr.lines.map((l) => `${l.itemName}: ${l.status}`).join('; ')}` };
+    }));
+    if (ok) s.ready = true;
+  });
+};
+
+// ── tools: each tool the job needs through Process Approval (requested, sent, the vendor answers ready, received or approved, registered) ──
+const OWNER_MAIL = 'patelaryan2707+r50@gmail.com';
+const toolsPhase = async () => {
+  await each((s) => s.ready && !s.toolsReady, async (key, s) => {
+    for (let round = 0; round < 9; round += 1) {
+      const wo = await asMe((ctx) => svc.wos.get(ctx, s.woId));
+      const open = wo.tools.filter((t) => !t.ready);
+      if (!open.length) { s.toolsReady = true; note('ok', `${key}: every tool ready`, wo.tools.map((t) => t.says).join('; ') || 'none needed'); return; }
+      for (const t of open) {
+        const ok = await step(`${key}: ${t.label} (${t.says})`, () => asMe(async (ctx) => {
+          if (!t.stepId) {
+            const made = await svc.steps.makeFromSheet(ctx, { jobSheetId: s.sheetId, kind: t.kind, ...(t.kind === 'die_drawing' ? { drawingType: 'manual' } : {}) });
+            return { summary: `requested: ${made.steps.map((x) => x.number).join(', ')}` };
+          }
+          const st = await svc.steps.get(ctx, t.stepId);
+          if (['pending', 'draft', 'correction_required'].includes(st.status)) {
+            const { links } = await svc.steps.send(ctx, t.stepId, { sendToManual: true, manualEmails: OWNER_MAIL, fileUrl: `https://files.example/r50/${key}-${t.kind}.pdf`, fileName: `${key}-${t.kind}.pdf`, requirements: 'As the Job Sheet' });
+            const link = links.find((l) => l.linkPath) ?? links[0];
+            const [, , company, token] = link.linkPath.split('/').slice(-4).length === 4 ? ['', ...link.linkPath.split('/').slice(-3)] : link.linkPath.split('/');
+            state.links ??= {}; state.links[t.stepId] = { company, token };
+            return { summary: `sent (${links.length} link)` };
+          }
+          if (['sent', 'viewed'].includes(st.status)) {
+            const l = state.links?.[t.stepId];
+            if (!l) throw new Error('no link kept for the vendor');
+            await svc.links.respond(l.company, l.token, { answer: 'ready', message: `${t.label} ready (50-order run)`, attachmentUrl: `https://files.example/r50/${key}-${t.kind}-proof.pdf` });
+            return { summary: 'the vendor answered ready' };
+          }
+          if (st.status === 'responded') {
+            if (t.kind === 'die_drawing') { await svc.steps.review(ctx, t.stepId, { action: 'approve', comments: 'Approved (run)' }); return { summary: 'approved' }; }
+            await svc.steps.markDone(ctx, t.stepId, { note: 'Received' });
+            return { summary: 'received' };
+          }
+          if (['done', 'approved'].includes(st.status) && !st.toolId) {
+            const out = await svc.steps.registerTool(ctx, t.stepId, { code: `R50-${key}-${t.kind}`.slice(0, 40).toUpperCase() });
+            return { summary: `registered ${out.tool.code} (${out.tool.condition})` };
+          }
+          if (st.toolId) {
+            const tool = await svc.tools.get(ctx, st.toolId);
+            // Scenario: R07's plate found damaged on inspection, repaired, inspected again
+            if (tool.condition === 'inspect' && key === 'R07' && t.kind === 'printing_plate' && !s.plateDamaged) {
+              await svc.tools.move(ctx, st.toolId, 'inspect_damaged', { note: 'Scratch across the plate (scenario)' });
+              s.plateDamaged = true;
+              return { summary: `${tool.code} damaged on inspection` };
+            }
+            if (tool.condition === 'damaged') { await svc.tools.move(ctx, st.toolId, 'repaired', { note: 'Plate remade by the vendor' }); return { summary: `${tool.code} repaired` }; }
+            if (tool.condition === 'inspect') { await svc.tools.move(ctx, st.toolId, 'inspect_ok', {}); return { summary: `${tool.code} inspected: OK` }; }
+            return { summary: `${tool.code} ${tool.condition}` };
+          }
+          return { summary: `left: ${st.status}, no tool` };
+        }));
+        if (!ok) return;
+      }
+    }
+  });
+};
+
+// ── schedule: operators for the copy (one per kind of work, named by the run); the operations that can be placed now placed
+// in route order and released. Owner 2026-12-25: an operation is placed (and released) only once the one before it is
+// finished and its QC passed, so the later ones are placed by the floor phase as their turn comes ──
+const operators = async () => {
+  if (state.operators?.qc) return state.operators;
+  // People an earlier run made are used again (their codes are one each)
+  const known = new Map((await q(`select code, id from floor_people where code like 'R50-%'`)).map((r) => [r.code, r.id]));
+  const kinds = (await q(`select code from operation_types where status = 1`)).map((r) => r.code);
+  const ms = await q(`select id, operation_kinds from machines where plant_id = $1 or plant_id is null`, [plantId]);
+  const out = {};
+  for (const [i, k] of kinds.entries()) {
+    const wcs = ms.filter((m) => (m.operation_kinds ?? []).includes(k)).map((m) => m.id);
+    if (known.has(`R50-OP${i + 1}`)) { out[k] = known.get(`R50-OP${i + 1}`); continue; }
+    const made = await step(`operator R50 Op ${i + 1} for ${k}`, () => asMe((ctx, me) => svc.people.create(ctx, me, { code: `R50-OP${i + 1}`, name: `R50 Operator ${i + 1}`, plantId, workCentreIds: wcs, skills: [{ operation: k }] })).then((x) => ({ id: x.id, summary: x.name })));
+    if (made) out[k] = made.id;
+  }
+  const qc = known.has('R50-QC1') ? { id: known.get('R50-QC1') } : await step('QC inspector R50 QC', () => asMe((ctx, me) => svc.people.create(ctx, me, { code: 'R50-QC1', name: 'R50 QC Inspector', plantId, workCentreIds: [], skills: [] })).then((x) => ({ id: x.id, summary: x.name })));
+  out.qc = qc?.id;
+  state.operators = out; save();
+  return out;
+};
+// Processes only job workers do here: placed at one of them, not by hand
+const OUT_ONLY = ['die_cut', 'die_cut_emboss', 'lamination', 'foil', 'binding'];
+// One operation placed on the first day it fits from day +from: a free machine, else a job worker for a process only job
+// workers do (or one that can't be done by hand), else by hand
+const placeOne = async (key, s, op, from, shiftId) => {
+  const n = Object.keys(state.orders).indexOf(key);
+  const m = op.machines.find((x) => !x.why);
+  const jwk = !m && op.jobWorkers.length && (OUT_ONLY.includes(op.operation) || !op.modes.includes('manual')) ? op.jobWorkers[n % op.jobWorkers.length] : null;
+  for (let d = from; d < from + 20; d += 1) {
+    const input = m ? { mode: 'machine', machineId: m.id, date: day(d), shiftId } : jwk ? { mode: 'outside', machineId: jwk.id, sendDate: day(d), returnDate: day(d + 1) } : { mode: 'manual', date: day(d), shiftId };
+    try {
+      await asMe((ctx) => svc.board.place(ctx, s.woId, op.seq, input));
+      note('ok', `${key}: ${op.seq} ${op.label} placed`, `${input.mode} ${m?.name ?? jwk?.name ?? ''} day +${d}`);
+      return { d, input };
+    } catch (e) {
+      if (!/room|free|busy|before|after|past|over/i.test(e.message)) { note('fail', `${key}: ${op.seq} ${op.label} placed`, e.message); return null; }
+    }
+  }
+  note('fail', `${key}: ${op.seq} ${op.label}: no place found`);
+  return null;
+};
+// An operation's turn on the floor: placed (if not yet) and released (if not yet)
+const putOnFloor = async (key, s, seq, shiftId) => {
+  const op = (await asMe((ctx) => svc.board.plan(ctx, s.woId))).operations.find((o) => o.seq === seq);
+  if (!op.slot) {
+    if (op.placeWhy) { note('fail', `${key}: ${seq} ${op.label} placed`, op.placeWhy); return false; }
+    if (!(await placeOne(key, s, op, 1, shiftId))) return false;
+  }
+  const now = (await asMe((ctx) => svc.wos.get(ctx, s.woId))).operations.find((o) => o.seq === seq);
+  if (now.released) return true;
+  return !!(await step(`${key}: ${seq} ${op.label} released`, () => asMe((ctx) => svc.board.releaseOperation(ctx, s.woId, seq)).then(() => ({ summary: 'released' }))));
+};
+const schedulePhase = async () => {
+  await operators();
+  const [day1] = await q(`select id from shifts where plant_id = $1 and name = 'Day'`, [plantId]);
+  await each((s) => s.toolsReady && !s.released, async (key, s) => {
+    const p = await asMe((ctx) => svc.board.plan(ctx, s.woId));
+    let from = 1;
+    for (const op of p.operations) {
+      // Not yet: it is placed once the operation before it is finished and its QC passed (the floor phase)
+      if (op.slot || op.placeWhy) continue;
+      const placed = await placeOne(key, s, op, from, day1.id);
+      if (!placed) return;
+      from = placed.input.mode === 'outside' ? placed.d + 1 : placed.d;
+    }
+    s.scheduled = true;
+    if (s.holdRelease) return;
+    const rel = await step(`${key}: what is placed released`, () => asMe(async (ctx) => {
+      const wo = await svc.wos.get(ctx, s.woId);
+      const notYet = [];
+      const done = [];
+      for (const op of wo.operations) {
+        if (op.released || !op.placed || op.waitsFor?.length) continue;
+        try { await svc.board.releaseOperation(ctx, s.woId, op.seq); done.push(op.seq); } catch (e) { notYet.push(`${op.seq} ${op.label}: ${e.message}`); }
+      }
+      if (notYet.length) throw new Error(notYet.join(' | '));
+      return { summary: `${(await svc.wos.get(ctx, s.woId)).status}; released ${done.join(', ') || 'none'}` };
+    }));
+    if (rel) s.released = true;
+  });
+};
+
+// ── floor: each operation in route order: its material issued, started, its output recorded in lots, QC, finished; outside ones on a job work order ──
+const WASTE = 'MAKE_READY';
+const floorPhase = async () => {
+  const ops = await operators();
+  const [day1] = await q(`select id from shifts where plant_id = $1 and name = 'Day'`, [plantId]);
+  await each((s) => s.released && !s.ran, async (key, s) => {
+    for (let guard = 0; guard < 40; guard += 1) {
+      const wo = await asMe((ctx) => svc.wos.get(ctx, s.woId));
+      const next = wo.operations.find((o) => o.state !== 'Done' && o.after.every((b) => wo.operations.find((x) => x.seq === b)?.state === 'Done'));
+      if (!next) { s.ran = wo.operations.every((o) => o.state === 'Done'); if (!s.ran) note('fail', `${key}: stuck`, wo.operations.map((o) => `${o.seq} ${o.label} ${o.state}`).join('; ')); return; }
+      const done = await runOperation(key, s, wo, next, ops, day1.id);
+      if (!done) return;
+    }
+  });
+};
+const pointsOf = (c) => (c.qc?.template?.points ?? []).map((p) => ({ parameter: p.parameter, value: p.numeric ? (Number(p.min ?? 0) + Number(p.max ?? 0)) / 2 || 1 : (p.expected ?? 'Pass') }));
+// Start: the first-sheet QC result given with it when the Start asks for it (owner 2026-12-25)
+const startInput = (c, operatorId, shiftId, qcId) => ({ operatorId, shiftId, ...(c.qc?.firstSheetAtStart ? { firstSheet: { inspectorId: qcId, points: pointsOf(c), note: 'First sheet checked at Start' } } : {}) });
+const qcLots = async (key, s, seq, qcId) => {
+  const c = await asMe((ctx) => svc.floor.console(ctx, s.woId, seq));
+  for (const lot of (c.qc?.lots ?? []).filter((l) => l.pending > 0)) {
+    const ok = await step(`${key}: QC of ${c.op.label} entry ${lot.entryNo} (${lot.pending})`, () => asMe((ctx) => svc.floor.inspect(ctx, s.woId, seq, { kind: 'lot', entryNo: lot.entryNo, inspectorId: qcId, points: pointsOf(c), accepted: lot.pending })).then(() => ({ summary: 'accepted' })));
+    if (!ok) return false;
+  }
+  return true;
+};
+const runOperation = async (key, s, wo, op, ops, shiftId) => {
+  // Its turn: placed and released now that the one before it is finished and its QC passed
+  if (!(await putOnFloor(key, s, op.seq, shiftId))) return false;
+  const c = await asMe((ctx) => svc.floor.console(ctx, s.woId, op.seq));
+  const R = op.outQty / op.inQty;
+  const label = `${key}: ${op.seq} ${op.label}`;
+  // Its store material asked and issued (an operation with store lines: the board for the first, a film for lamination),
+  // in house or before its challan to a job worker (the film goes with it)
+  const needsIssue = (wo.mr?.lines ?? []).some((l) => l.stepSeq === op.seq && !l.atFloor) || (op.seq === wo.operations[0].seq && (wo.mr?.lines ?? []).some((l) => !l.stepSeq && !l.atFloor));
+  if (needsIssue && !(op.issueRequests ?? []).some((r) => ['issued', 'partially_returned'].includes(r.status))) {
+    // At a job worker: its challan is refused while its own material (a lamination's film) is not issued (gap found 2026-12-25)
+    if (c.op.plannedMode === 'outside' && !c.run) {
+      const early = await asMe((ctx) => svc.jobWork.create(ctx, { woId: s.woId, seq: op.seq, expectedReturn: day(2), vehicle: 'GJ01AB1234' })).catch(() => null);
+      if (early) {
+        await refused(`${label}: sent to the job worker before its material is issued`, () => asMe((ctx) => svc.jobWork.send(ctx, early.id)), /is not issued yet/);
+        await asMe((ctx) => svc.jobWork.cancel(ctx, early.id, 'Its material is issued first'));
+      }
+    }
+    const ok = await step(`${label}: its material asked and issued`, () => asMe(async (ctx, me) => {
+      let slip = (op.issueRequests ?? []).find((r) => r.status === 'draft');
+      if (!slip) slip = (await svc.wos.requestIssue(ctx, s.woId, op.seq)).operations.find((o) => o.seq === op.seq).issueRequests.find((r) => r.status === 'draft');
+      const out = await svc.issues.issue(ctx, slip.id, me);
+      return { summary: `${out.number ?? slip.number} ${out.status ?? ''}` };
+    }));
+    if (!ok) return false;
+  }
+  // Outside: a job work order for all of it, sent, received (1 % the job worker's waste), its lots through QC, closed
+  if (c.op.plannedMode === 'outside') {
+    return step(`${label} at the job worker`, () => (async () => {
+      const jw = await asMe((ctx) => svc.jobWork.create(ctx, { woId: s.woId, seq: op.seq, expectedReturn: day(2), vehicle: 'GJ01AB1234' }));
+      const sent = await asMe((ctx) => svc.jobWork.send(ctx, jw.id));
+      const qty = sent.quantity ?? jw.quantity;
+      const wasteIn = Math.floor(qty * 0.01);
+      // The inward receipt (owner 2026-12-25): what came back and the good; the waste worked out
+      const r = await asMe((ctx) => svc.jobWork.receive(ctx, jw.id, { good: Math.floor((qty - wasteIn) * R), back: qty }));
+      const last = r.receipts.at(-1);
+      if (last.waste !== Math.floor(qty * R) - last.good) throw new Error(`Receipt waste ${last.waste} is not ${Math.floor(qty * R)} - ${last.good}`);
+      if (!(await qcLots(key, s, op.seq, ops.qc))) throw new Error('QC of the job work receipt failed');
+      // Its tools came back with the goods (owner 2026-12-25: they are back before it closes)
+      for (const t of sent.goesWith?.tools ?? []) if (t.out) await asMe((ctx) => svc.jobWork.toolBack(ctx, jw.id, t.toolId, {}));
+      await asMe((ctx) => svc.jobWork.close(ctx, jw.id, { note: 'All back' }));
+      const c2 = await asMe((ctx) => svc.floor.console(ctx, s.woId, op.seq));
+      if (c2.run && c2.run.status !== 'done') await asMe((ctx) => svc.floor.finish(ctx, s.woId, op.seq, c2.inputLeft > 0 ? { reason: 'PAPER_SHORT', note: 'rest at the job worker as waste' } : {}));
+      return { summary: `${sent.number}: ${qty} ${op.inUnit} sent, ${r.received?.good ?? '?'} good back` };
+    })());
+  }
+  if (!c.run) {
+    const operatorId = ops[op.operation];
+    const ok = await step(`${label} started${c.qc?.firstSheetAtStart ? ' (first sheet passed at Start)' : ''}`, () => asMe((ctx) => svc.floor.start(ctx, s.woId, op.seq, startInput(c, operatorId, shiftId, ops.qc))).then((x) => ({ summary: `${x.run?.status}${c.qc?.firstSheetAtStart ? `, first sheet ${x.qc?.firstSheet}` : ''}` })));
+    if (!ok) return false;
+  }
+  let now = await asMe((ctx) => svc.floor.console(ctx, s.woId, op.seq));
+  if (now.qc?.firstSheetNeeded && now.qc.firstSheet !== 'approved') {
+    const ok = await step(`${label}: first sheet QC`, () => asMe((ctx) => svc.floor.inspect(ctx, s.woId, op.seq, { kind: 'first_sheet', inspectorId: ops.qc, points: pointsOf(now) })).then((x) => ({ summary: x.qc.firstSheet })));
+    if (!ok) return false;
+  }
+  // Two lots: 60 % then the rest, 1.5 % waste
+  for (const share of [0.6, 1]) {
+    now = await asMe((ctx) => svc.floor.console(ctx, s.woId, op.seq));
+    if (now.recordWhy) { if (share === 1) break; note('info', `${label}: not recorded`, now.recordWhy); break; }
+    const left = now.inputLeft;
+    const input = share === 1 ? left : Math.floor(left * share);
+    if (input <= 0) continue;
+    const waste = Math.floor(input * 0.015 * R);
+    const good = Math.floor(input * R) - waste;
+    // Owner 2026-12-25: the sheets run and the good are typed, the waste worked out (checked here)
+    const ok = await step(`${label}: ${good} good of ${input} ${op.inUnit} run`, () => asMe((ctx) => svc.floor.record(ctx, s.woId, op.seq, { scanId: `R50-${key}-${op.seq}-${share}`, good, run: input })).then((x) => {
+      const e = x.entries.at(-1);
+      if (e.waste !== Math.floor(input * R) - good) throw new Error(`Waste ${e.waste} is not ${Math.floor(input * R)} - ${good}`);
+      return { summary: `waste ${e.waste} worked out (${e.wasteReason})` };
+    }));
+    if (!ok) return false;
+    if (now.qc?.lotsNeeded && !(await qcLots(key, s, op.seq, ops.qc))) return false;
+  }
+  now = await asMe((ctx) => svc.floor.console(ctx, s.woId, op.seq));
+  return step(`${label} finished`, () => asMe((ctx) => svc.floor.finish(ctx, s.woId, op.seq, now.inputLeft > 0 ? { reason: 'PAPER_SHORT', note: 'what is left counted as short' } : {})).then((x) => ({ summary: `${x.run?.good} good, ${x.run?.waste} waste` })));
+};
+
+// ── replan: an operation put "by hand" that only job workers do (die cut, lamination, foil): unreleased, taken off, placed at the job worker, released ──
+const replanPhase = async () => {
+  const [day1] = await q(`select id from shifts where plant_id = $1 and name = 'Day'`, [plantId]);
+  await each((s) => s.released && !s.replanned && !s.ran, async (key, s) => {
+    const p = await asMe((ctx) => svc.board.plan(ctx, s.woId));
+    const n = Object.keys(state.orders).indexOf(key);
+    const first = p.operations.findIndex((op) => op.slot?.mode === 'manual' && op.jobWorkers.length && OUT_ONLY.includes(op.operation));
+    if (first < 0) { s.replanned = true; return; }
+    const tail = p.operations.slice(first).filter((o) => o.slot);
+    const ok = await step(`${key}: ${tail.map((o) => o.label).join(', ')} taken off (a job worker does ${p.operations[first].label}), placed again, released`, () => asMe(async (ctx) => {
+      for (const op of [...tail].reverse()) {
+        if (op.released) await svc.board.unreleaseOperation(ctx, s.woId, op.seq, 'Placed again: a job worker does it, not by hand');
+        await svc.board.takeOff(ctx, s.woId, op.seq, 'Placed again: a job worker does it, not by hand');
+      }
+      let d = Math.max(1, Math.round((new Date(p.operations[first].slot.date) - new Date(day(0))) / 864e5));
+      const said = [];
+      for (const op of tail) {
+        const m = op.machines.find((x) => !x.why);
+        let input;
+        if (op.jobWorkers.length && OUT_ONLY.includes(op.operation)) { const jwk = op.jobWorkers[n % op.jobWorkers.length]; input = { mode: 'outside', machineId: jwk.id, sendDate: day(d), returnDate: day(d + 1) }; said.push(`${op.label} at ${jwk.name}`); d += 1; }
+        else if (m) { input = { mode: 'machine', machineId: m.id, date: day(d), shiftId: day1.id }; said.push(`${op.label} on ${m.name}`); }
+        else { input = { mode: 'manual', date: day(d), shiftId: day1.id }; said.push(`${op.label} by hand`); }
+        let placed = false;
+        for (let k = 0; k < 15 && !placed; k += 1) {
+          try { await svc.board.place(ctx, s.woId, op.seq, input); placed = true; } catch (e) {
+            if (!/room|free|busy|shift/i.test(e.message) || input.mode === 'outside') throw e;
+            d += 1; input = { ...input, date: day(d) };
+          }
+        }
+        if (!placed) throw new Error(`${op.label}: no room found`);
+      }
+      const w = await svc.wos.get(ctx, s.woId);
+      for (const op of tail) if (!w.operations.find((o) => o.seq === op.seq)?.waitsFor?.length) await svc.board.releaseOperation(ctx, s.woId, op.seq);
+      return { summary: said.join(', ') };
+    }));
+    if (ok) s.replanned = true;
+  });
+};
+
+// ── finish: what the last step gave received into finished goods, Final QC, completed (why when short), closed ──
+const finishPhase = async () => {
+  await each((s) => s.ran && !s.closed, async (key, s) => {
+    const n = Object.keys(state.orders).indexOf(key);
+    if (!s.received && (await asMe((ctx) => svc.completion.view(ctx, s.woId))).available === 0) s.received = true;
+    if (!s.received) {
+      const r = await step(`${key}: finished goods received`, () => asMe(async (ctx) => {
+        const v = await svc.completion.receive(ctx, s.woId, { postingDate: day(0) });
+        const last = v.receipts.at(-1);
+        return { summary: `${last.number}: ${last.quantity} pcs (${v.received} of ${v.target})${last.lines.length > 1 ? `; ${last.lines.map((l) => `${l.orderNumber} ${l.quantity}`).join(', ')}` : ''}` };
+      }));
+      if (!r) return;
+      s.received = true;
+    }
+    const qc = await step(`${key}: Final QC`, () => asMe(async (ctx) => {
+      const v = await svc.completion.view(ctx, s.woId);
+      const out = [];
+      for (const r of v.receipts.filter((x) => x.status === 'posted' && x.waitsQc)) {
+        // Every 7th job: 2 % rejected (print smudge), to quarantine
+        const lines = r.lines.map((l) => { const rej = n % 7 === 3 ? Math.ceil(l.quantity * 0.02) : 0; return { lineNo: l.lineNo, accepted: l.quantity - rej, rejected: rej, reason: rej ? 'Print smudge on the panel' : undefined }; });
+        await svc.completion.finalQc(ctx, s.woId, r.id, { lines, note: 'Final QC (run)' });
+        out.push(`${r.number}: ${lines.map((l) => `${l.accepted} accepted${l.rejected ? `, ${l.rejected} rejected` : ''}`).join('; ')}`);
+      }
+      return { summary: out.join(' | ') || 'nothing waiting' };
+    }));
+    if (!qc) return;
+    // What is left in the job's work in process (a film's last Kg: the challan takes the share of what printing gave) goes back
+    // to the store unused, at the step its MR line is for, before the job completes
+    const left = await q(`select b.item_id, sum(b.quantity)::float8 as q from stock_balances b join storage_locations l on l.id = b.storage_location_id
+      where b.special_stock = 'job' and b.special_ref = $1 and b.quantity > 0 and l.kind = 'wip' group by 1`, [s.woId]);
+    if (left.length) {
+      const wo = await asMe((ctx) => svc.wos.get(ctx, s.woId));
+      for (const w of left) {
+        const line = wo.mr?.lines.find((l) => l.itemId === w.item_id);
+        if (!line) continue;
+        await step(`${key}: ${w.q} ${line.uom} ${line.itemName} returned unused`, () => asMe((ctx) => svc.floorMat.returnUnused(ctx, s.woId, line.stepSeq, { returnDate: day(0), lines: [{ mrLineId: line.id, quantity: w.q, returnTo: 'stock', reason: 'Left after the job worker\'s share' }] })).then(() => ({ summary: 'returned' })));
+      }
+    }
+    const done = await step(`${key}: completed`, () => asMe(async (ctx) => {
+      const v = await svc.completion.view(ctx, s.woId);
+      if (v.completeWhy) throw new Error(v.completeWhy.replace(/\n/g, ' | '));
+      const short = v.received < v.target;
+      await svc.completion.complete(ctx, s.woId, { note: short ? `${v.target - v.received} short: the sheet carried no wastage allowance` : undefined });
+      const rec = v.reconciliation.filter((l) => Math.abs(l.difference) > 0.0005);
+      return { summary: `${v.received} of ${v.target}${short ? ' (short, said why)' : ''}; reconciliation ${rec.length ? `DIFFERENCES: ${rec.map((l) => `${l.itemName} ${l.difference}`).join(', ')}` : 'all 0'}` };
+    }));
+    if (!done) return;
+    const closed = await step(`${key}: closed`, () => asMe((ctx) => svc.completion.close(ctx, s.woId)).then(() => ({ summary: 'closed' })));
+    if (closed) s.closed = true;
+  });
+};
+
+// ── dispatch: the accepted pieces sent on a challan (one order in two parts), delivered ──
+const dispatchPhase = async () => {
+  await each((s) => s.closed && !s.dispatched, async (key, s) => {
+    const n = Object.keys(state.orders).indexOf(key);
+    const order = await asMe((ctx) => svc.orders.get(ctx, s.orderId));
+    const free = (await asMe((ctx) => svc.dispatch.figures(ctx, [s.orderId]))).fg(s.orderId);
+    if (!(free > 0)) { note('fail', `${key}: nothing free to dispatch`, String(free)); return; }
+    // Attack: more than is free
+    await refused(`${key}: dispatch ${free + 1} when ${free} are free`, () => asMe((ctx) => svc.dispatch.create(ctx, { clientId: order.clientId, challanNo: `R50X/${key}`, challanDate: day(0), lines: [{ orderId: s.orderId, dispatchQty: free + 1 }], dispatchNow: true })));
+    const parts = n % 5 === 1 ? [Math.floor(free / 2), free - Math.floor(free / 2)] : [free];
+    for (const [i, qty] of parts.entries()) {
+      const ok = await step(`${key}: ${qty} pcs dispatched${parts.length > 1 ? ` (part ${i + 1} of ${parts.length})` : ''}`, () => asMe(async (ctx) => {
+        const d = await svc.dispatch.create(ctx, { clientId: order.clientId, challanNo: `${PFX}/${key}/${i + 1}`, challanDate: day(0), vehicleNo: 'GJ01AB1234', transporter: 'Own vehicle', lines: [{ orderId: s.orderId, dispatchQty: qty }], dispatchNow: true });
+        return { summary: `${d.number ?? d.challanNo}: ${d.status}` };
+      }));
+      if (!ok) return;
+    }
+    const st = await asMe((ctx) => svc.dispatch.orderStatus(ctx, s.orderId)).catch((e) => ({ error: e.message }));
+    note('info', `${key}: ${order.number} after dispatch`, st);
+    s.dispatched = true;
+  });
+  // What was made short (every factory Job Sheet has wastage 0, finding F7) is closed short on the order, with why
+  await each((s) => s.dispatched && !s.closedShort, async (key, s) => {
+    const order = await asMe((ctx) => svc.orders.get(ctx, s.orderId));
+    if (order.status !== 'complete') { note('info', `${key}: ${order.number} is ${order.status}: nothing to close short`); s.closedShort = true; return; }
+    await refused(`${key}: close short with no reason`, () => asMe((ctx) => svc.orders.closeShort(ctx, s.orderId, '')));
+    const ok = await step(`${key}: ${order.number} closed short`, () => asMe(async (ctx) => {
+      const o = await svc.orders.closeShort(ctx, s.orderId, 'Made short on the floor (Job Sheet wastage was 0); customer takes what was dispatched');
+      return { summary: o.status };
+    }));
+    if (ok) s.closedShort = true;
+  });
+};
+
+// ── S05 short: made ready (planning starts), placed; its first operation not released while 80 sheets are short; the rest
+// received on the same PO; then released (PDF page 24: material reserved before release) ──
+const s05Short = async () => {
+  const s = state.orders.S05;
+  if (!s?.boughtShort || s.shortDone) return;
+  s.bought = true; save();
+  await runFor(['S05'], stockPhase, toolsPhase);
+  s.holdRelease = true; save();
+  await runFor(['S05'], schedulePhase);
+  const wo = await asMe((ctx) => svc.wos.get(ctx, s.woId));
+  const op1 = wo.operations[0];
+  const paper = wo.mr.lines.find((l) => /GSM|gsm|Paper|Board|FBB|Art/i.test(l.itemName) && !l.atFloor);
+  note('info', `S05: ${wo.number} ${wo.status}; ${paper?.itemName}: ${paper?.status}`, op1.releaseWhy);
+  await refused(`S05: ${op1.seq} ${op1.label} released with its paper short`, () => asMe((ctx) => svc.board.releaseOperation(ctx, s.woId, op1.seq)), /not released/);
+  // Its own PO (an earlier run's S05 has the same challan numbers): kept when bought, else this run's latest
+  const [g] = s.shortPoId ? [{ po_id: s.shortPoId, po_line_id: s.shortPoLineId }] : await q(`select g.po_id, gl.po_line_id from grns g join grn_lines gl on gl.grn_id = g.id where g.challan_no = 'CH-S05-1' order by g.created_at desc limit 1`);
+  const [pl] = await q(`select quantity::float8 as q from po_lines where id = $1`, [g.po_line_id]);
+  const [got] = await q(`select coalesce(sum(il.accepted_qty), 0)::float8 as a from grn_inspection_lines il join grn_lines gl on gl.id = il.grn_line_id where gl.po_line_id = $1`, [g.po_line_id]).catch(() => [{ a: null }]);
+  const rest = got?.a != null ? pl.q - got.a : Math.ceil((pl.q - Math.floor(pl.q * 0.6)) * 0.1);
+  const store = await loc('store');
+  const g3 = await step(`S05: third GRN ${rest} (the rejected part sent again), accepted`, () => asMe(async (ctx, me) => {
+    const grn = await svc.grns.create(ctx, { poId: g.po_id, storageLocationId: store, receiptDate: day(0), challanNo: 'CH-S05-3', challanDate: day(0), lines: [{ poLineId: g.po_line_id, quantity: rest }] }, me);
+    await svc.grns.sendToQc(ctx, grn.id, me);
+    await svc.grns.recordQc(ctx, me, grn.id, { lines: [{ lineId: grn.lines[0].id, accepted: rest }] });
+    const w = await svc.wos.get(ctx, s.woId);
+    const p2 = await svc.pos.get(ctx, g.po_id);
+    return { summary: `${grn.number}; PO ${p2.status}; ${paper?.itemName}: ${w.mr.lines.find((l) => l.id === paper?.id)?.status}` };
+  }));
+  if (!g3) return;
+  s.holdRelease = false; save();
+  await runFor(['S05'], schedulePhase, replanPhase);
+  s.shortDone = true; save();
+};
+
+// ── checks: S02's raised quantity is left to plan on a second Job Sheet (its first, complete, keeps its 5000) ──
+const checks = async () => {
+  // S09: its extra ask (no store stock to issue it) is rejected once the operation finished without it
+  const s9 = state.orders.S09;
+  if (s9?.ran && !s9.closed) {
+    const waiting = await q(`select id, seq from work_order_extras where wo_id = $1 and status = 'asked'`, [s9.woId]);
+    for (const x of waiting) await step(`S09: extra ask on operation ${x.seq} rejected (finished without it)`, () => asMe((ctx) => svc.floorMat.reject(ctx, s9.woId, x.id, { note: 'Operation finished without it' })).then(() => ({ summary: 'rejected' })));
+  }
+  const s = state.orders.S02;
+  if (s?.qtyChanged) await step('S02: what is left to plan after the raise', () => asMe(async (ctx) => {
+    const d = await svc.sheets.draftFromOrders(ctx, [s.orderId], s.orderNumber ?? 'S02');
+    return { summary: d.rows.map((r) => `${r.orderNumber}: ${r.productionQty} of ${r.orderQuantity} still to plan`).join('; ') };
+  }));
+};
+
+// ── scenarios: twelve more real orders, each taken to a point and then pushed off the happy path (PDF pages 26-37, the owner's list) ──
+const runFor = async (keys, ...fns) => { const was = only; only = keys; try { for (const f of fns) await f(); } finally { only = was; } };
+const consoleOf = (s, seq) => asMe((ctx) => svc.floor.console(ctx, s.woId, seq));
+const stockPhaseReviewOnly = async (s, key) => {
+  if (s.reviewed) return;
+  const ok = await step(`${key}: ${s.mrNumber} reviewed, every line approved`, () => asMe(async (ctx, me) => {
+    const mr = await svc.mrs.get(ctx, s.mrId);
+    if (mr.status !== 'approved') await svc.mrs.review(ctx, me, s.mrId, mr.lines.map((l) => ({ lineId: l.id, decision: 'approve' })));
+    return { summary: 'approved' };
+  }));
+  if (ok) s.reviewed = true;
+};
+const scenarios = async () => {
+  // Twelve more real one-product sheets, not among the fifty
+  if (!state.picked.some((p) => p.key.startsWith('S'))) {
+    // Not one of the fifty, and not a Job Sheet this run made (a copy of a copy)
+    const taken = new Set([...state.picked.map((p) => p.sheetId), ...Object.values(state.orders).map((s) => s.sheetId).filter(Boolean)]);
+    const rows = await q(`with one as (select sheet_id from job_sheet_rows group by sheet_id having count(*) = 1)
+      select s.id as sheet_id, d.number as sheet_number, r.order_id, r.sob_id from job_sheets s join one on one.sheet_id = s.id join documents d on d.id = s.id
+      join job_sheet_rows r on r.sheet_id = s.id join orders_received o on o.id = r.order_id join products p on p.id = o.product_id join sales_order_bookings sb on sb.id = r.sob_id
+      where d.status = 'complete' and r.ups > 0 and p.status = 1 and sb.process_side = 'front' and sb.pesting_id is null and o.quantity between 1000 and 20000 order by s.created_at desc limit 80`);
+    const extra = rows.filter((r) => !taken.has(r.sheet_id)).slice(0, 12);
+    state.picked.push(...extra.map((r, i) => ({ key: `S${String(i + 1).padStart(2, '0')}`, sheetId: r.sheet_id, sheetNumber: r.sheet_number, orderId: r.order_id, sobId: r.sob_id })));
+    save();
+  }
+  const S = (k) => state.orders[k];
+  const all = state.picked.filter((p) => p.key.startsWith('S')).map((p) => p.key);
+  // S01: the order cancelled once its SOB and ArtWork are made (before a Job Sheet): what hangs off it goes with it
+  await runFor(['S01'], async () => {
+    const p = state.picked.find((x) => x.key === 'S01');
+    state.orders.S01 ??= { from: p.sheetNumber };
+    const s = S('S01');
+    if (!s.orderId) {
+      const [old] = await q('select * from orders_received where id = $1', [p.orderId]);
+      const o = await step('S01: order', () => asMe(async (ctx) => { const [x] = await svc.orders.create(ctx, { plantId, orderModeId: old.order_mode_id, clientId: old.client_id, productId: old.product_id, paperTypeId: old.paper_type_id, quantity: old.quantity, poNo: 'R50-S01', poDate: day(0), deliveryClientId: old.delivery_client_id ?? undefined, deliveryAddressId: old.delivery_address_id ?? undefined }); const { sob } = await svc.flow.completeOrder(ctx, x.id); return { id: x.id, sob: sob.id, summary: `${x.number}, ${sob.number}` }; }));
+      if (o) { s.orderId = o.id; s.sobId = o.sob; save(); }
+    }
+    if (s.orderId && !s.cancelled) {
+      await refused('S01: order cancelled with a two-letter reason', () => asMe((ctx) => svc.flow.cancelOrder(ctx, s.orderId, 'no')));
+      const ok = await step('S01: order cancelled (customer withdrew)', () => asMe(async (ctx) => { await svc.flow.cancelOrder(ctx, s.orderId, 'The customer withdrew the order'); const sob = await svc.sobs.get(ctx, s.sobId); return { summary: `order ${(await svc.orders.get(ctx, s.orderId)).status}, ${sob.number} ${sob.status}` }; }));
+      if (ok) s.cancelled = true;
+    }
+  });
+  // The rest through to a released work order (S02 and S03 stop at their plan)
+  await runFor(all.filter((k) => k !== 'S01'), orders);
+  await runFor(all.filter((k) => !['S01'].includes(k)), plansPhase, fixPhase, plansPhase);
+  // S02: the quantity raised after its Work Order exists (MR approved): what follows
+  await runFor(['S02'], async () => {
+    const s = S('S02');
+    if (!s?.woId || s.qtyChanged) return;
+    const order = await asMe((ctx) => svc.orders.get(ctx, s.orderId));
+    await step(`S02: ${order.number} raised from ${order.quantity} to ${order.quantity + 1000} (Update Quantity) with its work order ${s.woNumber} made`, () => asMe(async (ctx, me) => {
+      await svc.flow.updateQuantity(ctx, s.sobId, { quantity: order.quantity + 1000, reason: 'The customer added 1000 pieces' }, me);
+      const sheet = await svc.sheets.get(ctx, s.sheetId);
+      const wo = await svc.wos.get(ctx, s.woId);
+      return { summary: `sheet ${sheet.number} ${sheet.status} (rows ${sheet.rows.map((r) => r.productionQty).join(',')}), plan ${(await svc.plans.get(ctx, s.planId)).status}, WO ${wo.status} target ${wo.targetQty}` };
+    }));
+    s.qtyChanged = true;
+  });
+  // S03: the ArtWork taken back (reverted) while its Work Order waits for material
+  await runFor(['S03'], async () => {
+    const s = S('S03');
+    if (!s?.woId || s.awReverted) return;
+    await refused(`S03: ${s.artworkNumber} reverted while ${s.woNumber} is open`, () => asMe((ctx) => svc.artworks.revert(ctx, s.artworkId, 'The client changed the colour')));
+    await refused(`S03: ${s.sheetNumber} reopened while ${s.planNumber} / ${s.woNumber} are open`, () => asMe((ctx) => svc.sheets.reopen(ctx, s.sheetId, 'Layout to change')));
+    await refused(`S03: ${s.orderNumber} cancelled while ${s.woNumber} is open`, () => asMe((ctx) => svc.flow.cancelOrder(ctx, s.orderId, 'The customer withdrew the order')));
+    await step(`S03: ${s.orderNumber} put on hold, ${s.woNumber} then`, () => asMe(async (ctx) => { await svc.orders.hold(ctx, s.orderId, 'Payment overdue'); return { summary: (await svc.wos.get(ctx, s.woId)).status }; }));
+    // Kept as it is (report §3): a hold stops new documents, not what is already in production, so this goes through
+    await step(`S03: ${s.woNumber} made ready while its order is on hold (production goes on)`, () => asMe(async (ctx, me) => {
+      const mr = await svc.mrs.get(ctx, s.mrId);
+      if (mr.status !== 'approved') await svc.mrs.review(ctx, me, s.mrId, mr.lines.map((l) => ({ lineId: l.id, decision: 'approve' })));
+      return { summary: (await svc.wos.markReady(ctx, s.woId))?.status ?? 'ready' };
+    }));
+    await step(`S03: ${s.orderNumber} resumed`, () => asMe((ctx) => svc.orders.resume(ctx, s.orderId, 'Paid')).then(() => ({ summary: 'resumed' })));
+    s.awReverted = true;
+  });
+  // S04-S12 bought, tooled, scheduled, released (S05 its paper received in two GRNs, the second part rejected at QC)
+  const onward = all.filter((k) => !['S01', 'S02', 'S03'].includes(k));
+  // S05: its paper in two GRNs, 10 % of the second rejected at QC: the MR line part held; the shortfall bought again
+  await runFor(['S05'], async () => {
+    const s = S('S05');
+    if (!s?.mrId || s.bought) return;
+    await stockPhaseReviewOnly(s, 'S05');
+    const store = await loc('store');
+    const [line] = await q(`select ml.id, ml.quantity::float8 as q, i.name, i.attributes from mr_lines ml join items i on i.id = ml.item_id where ml.mr_id = $1 and i.item_type = 'paper'`, [s.mrId]);
+    const sup = (await q(`select id, name from suppliers where status = 1 and name ilike '%paper%' order by name limit 2`));
+    const po = await step(`S05: ${line.name} ${line.q} on one PO`, () => asMe(async (ctx, me) => {
+      await svc.mrs.sendForRfq(ctx, me, s.mrId, [line.id]).catch(() => null);
+      const rfq = await svc.rfqs.create(ctx, { plantId, lines: [{ mrLineId: line.id }], suppliers: [sup[0].id], paymentTerms: 'net_30', quoteDeadline: day(3) }, me);
+      await svc.rfqs.send(ctx, rfq.id, me);
+      const full = await svc.rfqs.get(ctx, rfq.id);
+      await svc.rfqs.recordQuote(ctx, rfq.id, { supplierId: sup[0].id, validUntil: day(15), lines: full.lines.map((rl) => ({ rfqLineId: rl.id, rate: 6.5, gstPercent: 12 })) }, me);
+      const review = await svc.reviews.sendRfqForReview(ctx, rfq.id, me);
+      for (const rl of full.lines) await svc.reviews.award(ctx, me, review.id, rl.id, [{ supplierId: sup[0].id }]);
+      const { poIds } = await svc.reviews.sendForPo(ctx, me, review.id);
+      await svc.pos.update(ctx, poIds[0], { deliveryDate: day(2), modeOfTransport: 'road' });
+      const sent = await svc.pos.send(ctx, poIds[0], 'manual', me);
+      return { id: poIds[0], lineId: sent.lines[0].id, qty: sent.lines[0].quantity, summary: sent.number };
+    }));
+    if (!po) return;
+    // Its own PO kept (the challan numbers repeat from run to run)
+    s.shortPoId = po.id; s.shortPoLineId = po.lineId; save();
+    const first = Math.floor(po.qty * 0.6);
+    const g1 = await step(`S05: first GRN ${first} of ${po.qty}, all accepted`, () => asMe(async (ctx, me) => {
+      const grn = await svc.grns.create(ctx, { poId: po.id, storageLocationId: store, receiptDate: day(0), challanNo: 'CH-S05-1', challanDate: day(0), lines: [{ poLineId: po.lineId, quantity: first }] }, me);
+      await svc.grns.sendToQc(ctx, grn.id, me);
+      await svc.grns.recordQc(ctx, me, grn.id, { lines: [{ lineId: grn.lines[0].id, accepted: first }] });
+      const wo = await svc.wos.get(ctx, s.woId);
+      return { summary: `${grn.number}; MR line now ${wo.mr.lines.find((l) => l.id === line.id).status}; WO ready: ${wo.readyWhy.join('; ') || 'yes'}` };
+    }));
+    if (!g1) return;
+    const rest = po.qty - first;
+    const rej = Math.ceil(rest * 0.1);
+    const g2 = await step(`S05: second GRN ${rest}, ${rej} rejected at QC (GSM not matching)`, () => asMe(async (ctx, me) => {
+      const grn = await svc.grns.create(ctx, { poId: po.id, storageLocationId: store, receiptDate: day(0), challanNo: 'CH-S05-2', challanDate: day(0), lines: [{ poLineId: po.lineId, quantity: rest }] }, me);
+      await svc.grns.sendToQc(ctx, grn.id, me);
+      await svc.grns.recordQc(ctx, me, grn.id, { lines: [{ lineId: grn.lines[0].id, accepted: rest - rej, rejected: rej, reason: 'gsm_not_matching' }] });
+      const wo = await svc.wos.get(ctx, s.woId);
+      const p2 = await svc.pos.get(ctx, po.id);
+      return { summary: `${grn.number}; PO ${p2.status} (line ${p2.lines[0].status}); MR line ${wo.mr.lines.find((l) => l.id === line.id).status}` };
+    }));
+    if (!g2) return;
+    // Ready to schedule needs the approved MR only (owner 2026-12-24); each operation's material is checked at its release
+    s.boughtShort = true; save();
+  });
+  await runFor(onward.filter((k) => k !== 'S05'), stockPhase);
+  await runFor(onward, toolsPhase, schedulePhase, replanPhase);
+  return onward;
+};
+
+// ── attacks: on the floor and at the end, each on its own scenario order (S04-S12), every refusal or slip logged ──
+const issueAndStart = async (key, s, seq, ops, shiftId) => {
+  await putOnFloor(key, s, seq, shiftId);
+  const wo = await asMe((ctx) => svc.wos.get(ctx, s.woId));
+  const op = wo.operations.find((o) => o.seq === seq);
+  if (!(op.issueRequests ?? []).some((r) => ['issued', 'partially_returned'].includes(r.status)) && (wo.mr?.lines ?? []).some((l) => !l.atFloor && (l.stepSeq === seq || (!l.stepSeq && seq === wo.operations[0].seq)))) {
+    await asMe(async (ctx, me) => {
+      let slip = (op.issueRequests ?? []).find((r) => r.status === 'draft');
+      if (!slip) slip = (await svc.wos.requestIssue(ctx, s.woId, seq)).operations.find((o) => o.seq === seq).issueRequests.find((r) => r.status === 'draft');
+      await svc.issues.issue(ctx, slip.id, me);
+    });
+  }
+  const c = await consoleOf(s, seq);
+  if (!c.run) await asMe((ctx) => svc.floor.start(ctx, s.woId, seq, startInput(c, ops[op.operation], shiftId, ops.qc)));
+  return consoleOf(s, seq);
+};
+const attacks = async () => {
+  const S = (k) => state.orders[k];
+  const ops = await operators();
+  const [day1] = await q(`select id from shifts where plant_id = $1 and name = 'Day'`, [plantId]);
+  const [second] = await q(`select id from shifts where plant_id = $1 and name = 'Second'`, [plantId]);
+  const rec = (s, seq, input) => asMe((ctx) => svc.floor.record(ctx, s.woId, seq, input));
+  // S04: made urgent after its MR went to procurement
+  if (S('S04')?.released && !S('S04').attacked) {
+    const s = S('S04');
+    await refused(`S04: ${s.woNumber} made urgent once released`, () => asMe((ctx) => svc.wos.update(ctx, s.woId, { priority: 'urgent' })));
+    s.attacked = true; save();
+    // The press runs one job at a time: this one goes through the floor before the next is started
+    await runFor([Object.keys(state.orders).find((k) => state.orders[k] === s)], floorPhase);
+  }
+  // S08: wrong numbers, a double click, a wrong entry cancelled and recorded again
+  if (S('S08')?.released && !S('S08').attacked) {
+    const s = S('S08');
+    const c = await issueAndStart('S08', s, 1, ops, day1.id);
+    const seq = c.op.seq;
+    await refused('S08: record -5 good', () => rec(s, seq, { scanId: 'S08-a', good: -5 }), /whole number/);
+    await refused('S08: record 2.5 good', () => rec(s, seq, { scanId: 'S08-b', good: 2.5 }), /whole number/);
+    await refused('S08: record 999,999,999 good', () => rec(s, seq, { scanId: 'S08-c', good: 999999999 }));
+    await refused('S08: record 0 good 0 waste', () => rec(s, seq, { scanId: 'S08-d', good: 0, waste: 0 }));
+    // Owner 2026-12-25: the waste is worked out (its reason Process waste unless one is chosen): more good than the sheets
+    // run make is what is refused now
+    await refused('S08: record more good than the sheets run make', () => rec(s, seq, { scanId: 'S08-e', good: Math.floor(10 * c.op.outQty / c.op.inQty) + 1, run: 10 }), /is more than/);
+    // A double click: the same scan sent twice at once
+    const both = await Promise.allSettled([rec(s, seq, { scanId: 'S08-dbl', good: 100, waste: 2, wasteReason: 'MAKE_READY' }), rec(s, seq, { scanId: 'S08-dbl', good: 100, waste: 2, wasteReason: 'MAKE_READY' })]);
+    const entries = (await q(`select count(*)::int as n, coalesce(sum(good_qty), 0)::int as good from work_order_outputs where wo_id = $1 and seq = $2 and cancelled_at is null`, [s.woId, seq]))[0];
+    note(entries.n === 1 && entries.good === 100 ? 'ok' : 'gap', 'S08: the same scan sent twice at once posts once', { results: both.map((b) => b.status === 'fulfilled' ? `ok${b.value.repeated ? ` (repeated entry ${b.value.repeated})` : ''}` : `refused: ${String(b.reason?.message).slice(0, 120)}`), entries });
+    await refused('S08: the same scan again with another count', () => rec(s, seq, { scanId: 'S08-dbl', good: 90 }), /another count needs a new scan/);
+    // A wrong entry: 500 typed for 50, cancelled with why, recorded again
+    const wrong = await step('S08: 500 recorded (should have been 50)', () => rec(s, seq, { scanId: 'S08-wrong', good: 500 }).then((x) => ({ summary: `entries ${x.entries.length}` })));
+    if (wrong) {
+      const no = (await consoleOf(s, seq)).entries.at(-1).entryNo;
+      await refused('S08: the wrong entry cancelled with no reason', () => asMe((ctx) => svc.floor.cancelEntry(ctx, s.woId, seq, no, '')));
+      await step(`S08: entry ${no} cancelled, 50 recorded`, () => asMe(async (ctx) => { await svc.floor.cancelEntry(ctx, s.woId, seq, no, 'Typed 500 for 50'); await svc.floor.record(ctx, s.woId, seq, { scanId: 'S08-right', good: 50 }); const c2 = await svc.floor.console(ctx, s.woId, seq); return { summary: `good ${c2.run.good}, waste ${c2.run.waste}, ready ${c2.inputLeft}` }; }));
+      await refused('S08: a cancelled scan used again', () => rec(s, seq, { scanId: 'S08-wrong', good: 50 }));
+    }
+    s.attacked = true; save();
+    // The press runs one job at a time: this one goes through the floor before the next is started
+    await runFor([Object.keys(state.orders).find((k) => state.orders[k] === s)], floorPhase);
+  }
+  // S09: extra material after spoilage, a shift handover with a short count (lost), the unused returned
+  if (S('S09')?.released && !S('S09').attacked) {
+    const s = S('S09');
+    const c = await issueAndStart('S09', s, 1, ops, day1.id);
+    const seq = c.op.seq;
+    const board = c.materials.find((m) => !m.atFloor) ?? c.materials[0];
+    const third = Math.floor(c.inputLeft / 3);
+    await step(`S09: ${third - 40} good, 40 waste (a bad make-ready)`, () => rec(s, seq, { scanId: 'S09-1', good: Math.floor((third - 40) * c.op.outQty / c.op.inQty), waste: Math.floor(40 * c.op.outQty / c.op.inQty), wasteReason: 'MAKE_READY' }).then(() => ({ summary: 'recorded' })));
+    await refused('S09: extra material asked with no reason', () => asMe((ctx) => svc.floorMat.ask(ctx, s.woId, seq, { mrLineId: board.mrLineId, quantity: 40, reason: '', entryNo: 1 })));
+    await refused('S09: extra material of -40', () => asMe((ctx) => svc.floorMat.ask(ctx, s.woId, seq, { mrLineId: board.mrLineId, quantity: -40, reason: 'Spoiled at make-ready', entryNo: 1 })));
+    const asked = await step(`S09: 40 ${board.uom} more ${board.itemName} asked (spoiled at make-ready)`, () => asMe((ctx) => svc.floorMat.ask(ctx, s.woId, seq, { mrLineId: board.mrLineId, quantity: 40, reason: 'Spoiled at make-ready', entryNo: 1 })).then((x) => ({ id: x.material?.extras?.at(-1)?.id, summary: x.material?.extras?.map((e) => `${e.quantity} ${e.status}`).join(', ') })));
+    if (asked?.id) {
+      await refused('S09: approved 60 when 40 were asked', () => asMe((ctx) => svc.floorMat.approve(ctx, s.woId, asked.id, { quantity: 60 })));
+      await step('S09: the extra approved, its slip issued', () => asMe(async (ctx, me) => {
+        await svc.floorMat.approve(ctx, s.woId, asked.id, { quantity: 40, note: 'OK' });
+        const wo = await svc.wos.get(ctx, s.woId);
+        const slip = wo.operations.find((o) => o.seq === seq).issueRequests.find((r) => r.status === 'draft');
+        // The copy's store may have none left after the earlier runs: 40 put in by an opening first (decided, logged)
+        if (slip) await svc.issues.issue(ctx, slip.id, me).catch(async (e) => {
+          if (!/Not enough stock/.test(e.message)) throw e;
+          const [it] = await q('select item_id from mr_lines where id = $1', [board.mrLineId]);
+          await svc.ledger.post(ctx, { postingDate: day(0), reason: 'Opening: the extra sheets for S09 (the copy\'s store has none left)', lines: [{ movementType: 'opening', itemId: it.item_id, storageLocationId: await loc('store'), quantity: 40, rate: 10 }] });
+          note('info', `S09: 40 ${board.itemName} put in the store by an opening (none left on the copy)`);
+          await svc.issues.issue(ctx, slip.id, me);
+        });
+        const line = wo.mr.lines.find((l) => l.id === board.mrLineId);
+        return { summary: `MR line ${line.quantity} (planned ${line.planned}, extra ${line.extra}), slip ${slip?.number ?? 'none'}` };
+      }));
+    }
+    const now = await consoleOf(s, seq);
+    const sys = now.material.unused.find((u) => u.mrLineId === board.mrLineId)?.unused ?? 0;
+    await step(`S09: handover to the second shift, ${board.itemName} counted 5 short of ${sys}`, () => asMe((ctx) => svc.floorMat.handover(ctx, s.woId, seq, { toOperatorId: ops[c.op.operation], toShiftId: second.id, meterReading: '12345', note: 'Shift change', counts: now.material.unused.map((u) => ({ mrLineId: u.mrLineId, counted: u.mrLineId === board.mrLineId ? u.unused - 5 : u.unused })) })).then((x) => ({ summary: `open handover ${x.material.openHandoverId ? 'yes' : 'no'}` })));
+    const h = (await consoleOf(s, seq)).material;
+    if (h.openHandoverId) {
+      await refused('S09: a second handover while the first difference is open', () => asMe((ctx) => svc.floorMat.handover(ctx, s.woId, seq, { toOperatorId: ops[c.op.operation], toShiftId: day1.id, counts: [] })));
+      await step('S09: the difference resolved as lost', () => asMe((ctx) => svc.floorMat.resolve(ctx, s.woId, h.openHandoverId, { resolution: 'lost', note: 'Five sheets torn, not found' })).then(() => ({ summary: 'lost posted' })));
+    }
+    const after = await consoleOf(s, seq);
+    const half = Math.floor(after.inputLeft / 2);
+    await step(`S09: ${half} more recorded`, () => rec(s, seq, { scanId: 'S09-2', good: Math.floor(half * after.op.outQty / after.op.inQty) }).then(() => ({ summary: 'recorded' })));
+    const left = (await consoleOf(s, seq)).material.unused.find((u) => u.mrLineId === board.mrLineId);
+    if (left?.unused > 0) {
+      await refused(`S09: ${left.unused + 1} returned when ${left.unused} are unused`, () => asMe((ctx) => svc.floorMat.returnUnused(ctx, s.woId, seq, { returnDate: day(0), lines: [{ mrLineId: board.mrLineId, quantity: left.unused + 1, returnTo: 'stock', reason: 'Not needed' }] })));
+      const back = Math.floor(left.unused / 2);
+      await step(`S09: ${back} ${board.itemName} returned unused`, () => asMe((ctx) => svc.floorMat.returnUnused(ctx, s.woId, seq, { returnDate: day(0), lines: [{ mrLineId: board.mrLineId, quantity: back, returnTo: 'stock', reason: 'The run needs less' }] })).then(() => ({ summary: 'returned' })));
+    }
+    s.attacked = true; save();
+    // The press runs one job at a time: this one goes through the floor before the next is started
+    await runFor([Object.keys(state.orders).find((k) => state.orders[k] === s)], floorPhase);
+  }
+  // S10: the press breaks down mid-run: downtime, repair, a failed test, repaired, tested, released, resumed
+  if (S('S10')?.released && !S('S10').attacked) {
+    const s = S('S10');
+    const c = await issueAndStart('S10', s, 1, ops, day1.id);
+    const seq = c.op.seq;
+    await step('S10: 30 % recorded', () => rec(s, seq, { scanId: 'S10-1', good: Math.floor(c.inputLeft * 0.3 * c.op.outQty / c.op.inQty) }).then(() => ({ summary: 'recorded' })));
+    const machineId = c.run.machineId;
+    const dt = await step('S10: the press down (breakdown) while running', () => asMe((ctx) => svc.downtime.create(ctx, { machineId, woId: s.woId, seq, reason: 'BREAKDOWN', fault: 'Ink duct roller jammed' })).then((x) => ({ id: x.id, summary: `${x.label}: ${x.statusWord}; op ${(x.op?.state) ?? '-'}` })));
+    if (dt) {
+      await refused('S10: output recorded while the press is down', () => rec(s, seq, { scanId: 'S10-x', good: 10 }));
+      await refused('S10: a second downtime on the same press', () => asMe((ctx) => svc.downtime.create(ctx, { machineId, reason: 'POWER' })));
+      for (const [action, note2] of [['repair', 'Fitter called'], ['test', '20 test sheets'], ['fail', 'Ghosting on the test sheets'], ['test', '50 test sheets fine'], ['release', 'Back in service']]) {
+        await step(`S10: downtime ${action}`, () => asMe((ctx) => svc.downtime.step(ctx, dt.id, action, { note: note2 })).then((x) => ({ summary: x.statusWord })));
+      }
+      await step('S10: resumed', () => asMe((ctx) => svc.floor.resume(ctx, s.woId, seq)).then((x) => ({ summary: x.run?.status })));
+    }
+    s.attacked = true; save();
+    // The press runs one job at a time: this one goes through the floor before the next is started
+    await runFor([Object.keys(state.orders).find((k) => state.orders[k] === s)], floorPhase);
+  }
+  // S11: masters turned off while in use (the machine of a placed card, the operator of a running run, the paper of an open MR)
+  if (S('S11')?.released && !S('S11').attacked) {
+    const s = S('S11');
+    const c = await issueAndStart('S11', s, 1, ops, day1.id);
+    const seq = c.op.seq;
+    const machineId = c.run.machineId;
+    await refused('S11: the running press turned off (Master › Machines)', () => asMe((ctx) => svc.machines.setStatus(ctx, machineId, 0, 'Sold')), /is in use/);
+    await refused('S11: the running operator turned off', () => asMe((ctx, me) => svc.people.setStatus(ctx, me, c.run.operatorId, 0, 'Left the company')), /is running/);
+    // A machine with only cards placed (none running): one placed for a card not started yet, of any work order (S11's
+    // later steps are placed only as their turn comes, owner 2026-12-25)
+    const [later] = await q(`select s.machine_id, m.name from schedule_slots s join machines m on m.id = s.machine_id where s.status = 'assigned' and s.mode = 'machine'
+      and s.machine_id <> $1 and not exists (select 1 from work_order_runs r where r.wo_id = s.wo_id and r.seq = s.seq)
+      and not exists (select 1 from work_order_runs r where r.machine_id = s.machine_id and r.status in ('running', 'paused')) order by s.created_at desc limit 1`, [machineId]);
+    if (later) await refused(`S11: ${later.name} with a card placed turned off`, () => asMe((ctx) => svc.machines.setStatus(ctx, later.machine_id, 0, 'Sold')), /has work placed on it/);
+    s.attacked = true; save();
+    // The press runs one job at a time: this one goes through the floor before the next is started
+    await runFor([Object.keys(state.orders).find((k) => state.orders[k] === s)], floorPhase);
+  }
+};
+
+// ── end attacks: finished goods on S12 (bad numbers, two at once, a cancelled receipt, Final QC that doesn't add up, all rejected) ──
+const endAttacks = async () => {
+  const s = state.orders.S12;
+  if (!s?.ran || s.endAttacked) return;
+  const v = await asMe((ctx) => svc.completion.view(ctx, s.woId));
+  await refused('S12: receive 0 pieces', () => asMe((ctx) => svc.completion.receive(ctx, s.woId, { quantity: 0 })));
+  await refused('S12: receive -10 pieces', () => asMe((ctx) => svc.completion.receive(ctx, s.woId, { quantity: -10 })));
+  await refused(`S12: receive ${v.available + 1} when ${v.available} are ready`, () => asMe((ctx) => svc.completion.receive(ctx, s.woId, { quantity: v.available + 1 })));
+  await refused('S12: complete before receiving', () => asMe((ctx) => svc.completion.complete(ctx, s.woId, { note: 'trying early' })));
+  const half = Math.floor(v.available / 2);
+  const both = await Promise.allSettled([asMe((ctx) => svc.completion.receive(ctx, s.woId, { quantity: half })), asMe((ctx) => svc.completion.receive(ctx, s.woId, { quantity: v.available - half + 1 }))]);
+  const after = await asMe((ctx) => svc.completion.view(ctx, s.woId));
+  note(after.received <= v.available ? 'ok' : 'gap', `S12: two receipts at once (${half} and ${v.available - half + 1} of ${v.available})`, { results: both.map((b) => (b.status === 'fulfilled' ? 'ok' : String(b.reason?.message).slice(0, 120))), received: after.received });
+  const first = after.receipts.find((r) => r.status === 'posted');
+  if (first) {
+    await step(`S12: ${first.number} cancelled (wrong count)`, () => asMe((ctx) => svc.completion.cancelReceipt(ctx, s.woId, first.id, 'Counted the wrong pallet')).then((x) => ({ summary: `received now ${x.received}, available ${x.available}` })));
+    await refused(`S12: ${first.number} cancelled again`, () => asMe((ctx) => svc.completion.cancelReceipt(ctx, s.woId, first.id, 'Counted the wrong pallet')));
+  }
+  const again = await step('S12: what is ready received again', () => asMe((ctx) => svc.completion.receive(ctx, s.woId, {})).then((x) => ({ id: x.receipts.at(-1).id, lines: x.receipts.at(-1).lines, summary: `${x.receipts.at(-1).number} ${x.receipts.at(-1).quantity}` })));
+  if (again) {
+    const l = again.lines[0];
+    await refused('S12: Final QC that does not add up', () => asMe((ctx) => svc.completion.finalQc(ctx, s.woId, again.id, { lines: [{ lineNo: l.lineNo, accepted: l.quantity - 10, rejected: 5, reason: 'smudge' }] })));
+    await refused('S12: rejects with no reason', () => asMe((ctx) => svc.completion.finalQc(ctx, s.woId, again.id, { lines: [{ lineNo: l.lineNo, accepted: l.quantity - 10, rejected: 10 }] })));
+    await refused('S12: close before complete', () => asMe((ctx) => svc.completion.close(ctx, s.woId)));
+    await step('S12: Final QC rejects all (wrong shade)', () => asMe((ctx) => svc.completion.finalQc(ctx, s.woId, again.id, { lines: again.lines.map((x) => ({ lineNo: x.lineNo, accepted: 0, rejected: x.quantity, reason: 'Wrong shade against the approved proof' })) })).then((x) => ({ summary: `accepted ${x.accepted}, rejected ${x.rejected}` })));
+    await refused('S12: cancel a receipt after its Final QC', () => asMe((ctx) => svc.completion.cancelReceipt(ctx, s.woId, again.id, 'Too late to cancel')));
+    const free = (await asMe((ctx) => svc.dispatch.figures(ctx, [s.orderId]))).fg(s.orderId);
+    note(free === 0 ? 'ok' : 'gap', 'S12: nothing free to dispatch when all were rejected', String(free));
+  }
+  s.endAttacked = true; save();
+};
+
+const report = async () => {
+  const keys = Object.keys(state.orders);
+  const reached = (k) => ['sheetId', 'planId', 'woId', 'scheduled', 'released', 'ran', 'received', 'closed', 'dispatched'].filter((f) => state.orders[k][f]).at(-1) ?? 'order';
+  const by = {};
+  for (const k of keys) (by[reached(k)] ??= []).push(k);
+  note('info', 'where each order stands', Object.fromEntries(Object.entries(by).map(([k, v]) => [k, v.length])));
+};
+
+const PHASES = { setup, orders, plans: plansPhase, fix: fixPhase, look, stock: stockPhase, tools: toolsPhase, schedule: schedulePhase, replan: replanPhase, floor: floorPhase, finish: finishPhase, dispatch: dispatchPhase, scenarios, s05: s05Short, checks, attacks, endAttacks, report };
+try {
+  for (const [name, fn] of Object.entries(PHASES)) if (phase === name || phase === 'all') await fn();
+} finally {
+  save();
+  await owner.end();
+  await app.close();
+}

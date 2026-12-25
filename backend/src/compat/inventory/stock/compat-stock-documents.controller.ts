@@ -1,13 +1,13 @@
 import { assertFresh, versionOf } from '../../compat-version';
 import { Body, Delete, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
-import { asc, eq as idEq, inArray } from 'drizzle-orm';
-import { roundTo } from '../../../common/numbers';
+import { and, asc, eq as idEq, inArray } from 'drizzle-orm';
 import { parsePaging } from '../../../common/paging';
 import { assertCan, Principal } from '../../../core/authz/authz';
 import { DomainError } from '../../../core/domain-error';
 import type { Ctx } from '../../../db/db.service';
 import { DbService } from '../../../db/db.service';
-import { departments, documents, materialIssues, materialRequisitions, mrLines, stockTransfers, storageLocations, users } from '../../../db/schema';
+import { departments, documents, machines, materialIssues, materialRequisitions, mrLines, scheduleSlots, shifts, stockTransfers, storageLocations, users, workOrderIssues, workOrderOperations } from '../../../db/schema';
+import { OperationTypesService } from '../../../modules/masters/operation-types.service';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { unitsOf } from '../../../modules/masters/unit-views';
 import { IssueLineInput, MaterialIssueService } from '../../../modules/stock/material-issue.service';
@@ -178,7 +178,7 @@ export class CompatStockTransfersController {
  */
 @CompatController('inventory/material-issue')
 export class CompatMaterialIssueController {
-  constructor(private readonly db: DbService, private readonly issues: MaterialIssueService, private readonly mrs: MrService) {}
+  constructor(private readonly db: DbService, private readonly issues: MaterialIssueService, private readonly mrs: MrService, private readonly opTypes: OperationTypesService) {}
 
   /**
    * What the issues name, read once for a whole list page: their MRs (head, and the lines' asked figures in line order),
@@ -195,7 +195,25 @@ export class CompatMaterialIssueController {
     const jobs = jobIds.length ? await ctx.tx.select({ id: documents.id, number: documents.number }).from(documents).where(inArray(documents.id, jobIds)) : [];
     const deptIds = uniq(list.map((mi) => mi.departmentId));
     const depts = deptIds.length ? await ctx.tx.select({ id: departments.id, name: departments.name }).from(departments).where(inArray(departments.id, deptIds)) : [];
+    // A work order operation's slip (Send for material issue on its Shop Floor card, 0335): its work order, the
+    // operation and where it runs, so the slip says what it is for and nothing more (owner 2026-12-25)
+    const ids = list.map((mi) => mi.id);
+    const ops = ids.length ? await ctx.tx.select({
+      issueId: workOrderIssues.issueId, woId: workOrderIssues.woId, seq: workOrderIssues.seq, woNumber: documents.number, operation: workOrderOperations.operation,
+      mode: scheduleSlots.mode, machine: machines.name, shift: shifts.name, date: scheduleSlots.slotDate, sendDate: scheduleSlots.sendDate,
+    }).from(workOrderIssues).innerJoin(documents, idEq(documents.id, workOrderIssues.woId))
+      .innerJoin(workOrderOperations, and(idEq(workOrderOperations.woId, workOrderIssues.woId), idEq(workOrderOperations.seq, workOrderIssues.seq)))
+      .leftJoin(scheduleSlots, and(idEq(scheduleSlots.woId, workOrderIssues.woId), idEq(scheduleSlots.seq, workOrderIssues.seq), idEq(scheduleSlots.status, 'assigned')))
+      .leftJoin(machines, idEq(machines.id, scheduleSlots.machineId)).leftJoin(shifts, idEq(shifts.id, scheduleSlots.shiftId))
+      .where(inArray(workOrderIssues.issueId, ids)) : [];
+    const kinds = ops.length ? await this.opTypes.catalogue(ctx) : null;
     return {
+      forOperation: new Map(ops.map((o) => [o.issueId, {
+        _id: L(o.woId), number: o.woNumber, seq: o.seq, operation: kinds?.has(o.operation) ? kinds.label(o.operation) : o.operation,
+        // where it runs: the machine and shift, by hand, or sent outside
+        runsOn: o.mode === 'machine' ? o.machine : o.mode === 'outside' ? 'Job work (outside)' : o.mode === 'manual' ? 'By hand' : null,
+        day: o.date ?? o.sendDate ?? null, shift: o.mode === 'machine' ? o.shift : null,
+      }])),
       who: await people(ctx, list.flatMap((mi) => [mi.issuedTo, mi.operatorId, mi.issuedBy, mi.receivedBy, mi.createdBy, ...mi.returns.map((r) => r.returnedBy)])),
       mrs: new Map(heads.map((h) => [h.id, {
         ...h,
@@ -243,7 +261,9 @@ export class CompatMaterialIssueController {
       _id: L(mi.id), id: L(mi.id), issueNumber: mi.number, issueStatus: mi.status, docstatus: mi.status === 'cancelled' ? 2 : draft ? 0 : 1,
       materialRequisition: { _id: L(mr.id), requisitionNo: mr.number, mrStatus: mr.status, jobCard: mr.jobDocId ? L(mr.jobDocId) : null },
       // The MR's Job Card with its number (the page's link and side panel read jobCard.jobCardNo)
-      jobCard: mr.jobDocId ? { _id: L(mr.jobDocId), jobCardNo: jobNo ?? null } : null, issueDate: mi.issueDate, issueType: items.every((l) => l.issuedQty >= l.requestedQty) ? 'full' : 'partial',
+      jobCard: mr.jobDocId ? { _id: L(mr.jobDocId), jobCardNo: jobNo ?? null } : null,
+      // The work order operation it is for (null: an issue of another MR)
+      workOrder: f.forOperation.get(mi.id) ?? null, issueDate: mi.issueDate, issueType: items.every((l) => l.issuedQty >= l.requestedQty) ? 'full' : 'partial',
       issuedTo: person(who, mi.issuedTo), operator: person(who, mi.operatorId), department: dept ? { _id: L(dept.id), name: dept.name } : null,
       items, totalAmount: round2(items.reduce((t, l) => t + (l.amount || 0), 0)), remarks: mi.remarks,
       // Its stock postings (one per lot issued, one per return): the side panel's "Stock movements" links read them

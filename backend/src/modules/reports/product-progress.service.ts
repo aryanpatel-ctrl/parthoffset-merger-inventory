@@ -10,13 +10,11 @@ import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { localToday, DEFAULT_TIME_ZONE } from '../../common/local-dates';
 import { idOf } from '../../common/fields';
-import { JobSheetService } from '../production/job-sheet.service';
-import { ProcessStepsService } from '../process-steps/process-steps.service';
 import { PendingQtyService } from './pending-qty.service';
 import { matchesSearch } from './domain/pending-rules';
 import {
   AT_RISK_DAYS, AT_RISK_SETTING, DEFAULT_ETC_DAYS,
-  daysCounted, DISPATCH_TYPE, paperSpecOf, ProgressStatus, STAGES, stageOf, stageOfInput, stagesOf, StageStep, stepTrackOf, timingOf, Trail, TrailDoc,
+  daysCounted, DISPATCH_TYPE, paperSpecOf, ProgressStatus, STAGES, stageOf, stageOfInput, stagesOf, StageStep, timingOf, Trail, TrailDoc,
 } from './domain/progress-rules';
 import { covers, inScope, DataScope } from '../../core/authz/data-scope';
 
@@ -43,8 +41,7 @@ const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
 /**
  * Product-Wise Progress (the current app's report and its product detail page, owner plan 2026-10-30), read from the
  * document flow: order → SOB (booked_as) → ArtWork (designed_as) → Job Sheet (planned_in) → Job Card (produced_as),
- * each document's own status and dates, and production's still to plan; nothing copied. The Job Card track shows the
- * sheet's process steps (the process steps module's own view) on their workflows.
+ * each document's own status and dates, and production's still to plan; nothing copied.
  */
 /** The latest of these instants, or null */
 const lastOf = (dates: (Date | null)[]): Date | null => dates.reduce<Date | null>((m, d) => (d && (!m || d > m) ? d : m), null);
@@ -54,8 +51,6 @@ export class ProductProgressService {
   constructor(
     private readonly types: DocumentTypeRegistry,
     private readonly pending: PendingQtyService,
-    private readonly sheets: JobSheetService,
-    private readonly steps: ProcessStepsService,
     private readonly settings: SettingsService,
   ) {}
 
@@ -123,8 +118,8 @@ export class ProductProgressService {
     const liveAwIds = [...awOf.values()].filter((a): a is Child => !!a && a.status !== 'cancelled').map((a) => a.id);
     const sheetList = (await this.children(ctx, liveAwIds, 'planned_in', 'JS', 'job_sheets', 'completed_at', sql`, null as designer`)).filter((s) => s.status !== 'cancelled');
     const sheets = byParent(sheetList);
-    const sheetIds = [...new Set(sheetList.map((s) => s.id))];
-    const cards = byParent((await this.children(ctx, sheetIds, 'produced_as', 'JC', 'job_cards', 'completed_at', sql`, null as designer`)).filter((c) => c.status !== 'cancelled'));
+    // The step after the Job Sheet: none yet (the old Job Card was removed on 2026-12-24; the new Work Order comes here)
+    const cards = new Map<string, Child[]>();
     const toPlan = await this.pending.stillToPlan(ctx, ids);
     const dispatchBuilt = this.types.has(DISPATCH_TYPE);
     // The order's dispatches (not cancelled), each with the instant it went
@@ -260,63 +255,5 @@ export class ProductProgressService {
     if (!o || !covers(scope, o.company_id, o.plant_id)) throw new DomainError('Order not found', 404);
     const t = (await this.trails(ctx, [o])).get(o.id) as { trail: Trail; designer: string | null };
     return { ...this.row(o, t.trail, t.designer, await this.timingRules(ctx)), stages: stagesOf(t.trail, localToday(o.time_zone), localDateOf(o.time_zone)) };
-  }
-
-  /**
-   * The Job Card track (the current app's): the five process steps of a Job Card's sheet on their workflows (step n of
-   * its total, its words, the vendor), from the card, the sheet, or the order's latest live Job Card (else its sheet)
-   */
-  async jobCardTrack(ctx: Ctx, query: { jobCardId?: string; jobSheetId?: string; orderId?: string }, scope: DataScope) {
-    let sheetId: string | null = null;
-    let cardId: string | null = null;
-    if (query.jobCardId) {
-      cardId = idOf(query.jobCardId, 'Job Card');
-      const res = await ctx.tx.execute<{ sheet_id: string }>(sql`select sheet_id from job_cards where id = ${cardId}`);
-      if (!res.rows.length) throw new DomainError('Job Card not found', 404);
-      sheetId = res.rows[0].sheet_id;
-    } else if (query.jobSheetId) {
-      sheetId = idOf(query.jobSheetId, 'Job Sheet');
-    } else if (query.orderId) {
-      const [o] = await this.orders(ctx, 'all', {}, [idOf(query.orderId, 'order')]);
-      if (!o) throw new DomainError('Order not found', 404);
-      const t = (await this.trails(ctx, [o])).get(o.id) as { trail: Trail };
-      const card = [...t.trail.cards].reverse()[0];
-      sheetId = card?.sheetId ?? [...t.trail.sheets].reverse()[0]?.id ?? null;
-      cardId = card?.id ?? null;
-      if (!sheetId) return { jobSheetId: null, jobSheetNo: '-', jobCardId: null, jobCardNo: '-', hasJobCard: false, products: [], processes: [], availableJobCards: [] };
-    } else {
-      throw new DomainError('Which Job Card? (jobCardId, jobSheetId or orderId)', 422);
-    }
-    const sheet = await this.sheets.get(ctx, sheetId);
-    if (!covers(scope, sheet.companyId, sheet.plantId)) throw new DomainError('Job Sheet not found', 404);
-    const view = await this.steps.ofSheet(ctx, sheetId);
-    const liveCards = view.jobCards.filter((c: { status: string }) => c.status !== 'cancelled');
-    const card = cardId ? view.jobCards.find((c: { id: string }) => c.id === cardId) : liveCards[liveCards.length - 1];
-    const processes = view.needs.flatMap((need) => {
-      const ofKind = view.steps.filter((s) => s.kind === need.kind);
-      const keys = need.artworks ? [...new Set([...need.artworks.map((a) => a.artworkId), ...ofKind.map((s) => s.artworkId)])] : [null];
-      return keys.map((artworkId) => {
-        const mine = ofKind.filter((s) => (artworkId ? s.artworkId === artworkId : true));
-        const step = [...mine].reverse().find((s) => s.status !== 'cancelled') ?? mine[mine.length - 1] ?? null;
-        const track = stepTrackOf(need.kind, step?.status ?? null);
-        const needed = artworkId ? !!need.artworks?.some((a) => a.artworkId === artworkId) : need.needed;
-        return {
-          key: need.kind, name: need.label, workflowType: track.workflow, isRequired: needed, isMovedToProcess: !!step, step: track.step, totalSteps: track.totalSteps,
-          label: track.label, decision: track.decision, plateStatus: step?.plateStatus ?? null, artworkId, artworkNumber: step?.artworkNumber ?? need.artworks?.find((a) => a.artworkId === artworkId)?.artworkNumber ?? null,
-          processStepId: step?.id ?? null, number: step?.number ?? null, status: step?.status ?? null, vendorName: step?.supplierName ?? null, toolCode: step?.toolCode ?? null,
-          startDate: iso(step?.createdAt), lastUpdate: iso(step?.updatedAt), rounds: step?.currentRound ?? 0,
-        };
-      });
-    });
-    // Only the steps the sheet needs or already has (none of either: all of them), as the current track
-    const shown = processes.filter((p) => p.isRequired || p.isMovedToProcess);
-    return {
-      jobSheetId: sheet.id, jobSheetNo: sheet.number, jobSheetStatus: sheet.status, jobCardId: card?.id ?? null, jobCardNo: card?.number ?? '-', hasJobCard: !!card,
-      products: sheet.rows.map((r) => ({ artworkId: r.artworkId, artworkNumber: r.artworkNumber, sobNo: r.sobNumber, orderNo: r.orderNumber, productName: r.productName, clientName: r.clientName })),
-      productName: [...new Set(sheet.rows.map((r) => r.productName))].join(', '), clientName: [...new Set(sheet.rows.map((r) => r.clientName))].join(', '),
-      sobNo: [...new Set(sheet.rows.map((r) => r.sobNumber))].join(', '),
-      processes: shown.length ? shown : processes,
-      availableJobCards: view.jobCards,
-    };
   }
 }

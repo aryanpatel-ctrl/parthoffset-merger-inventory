@@ -4,7 +4,7 @@ import { boxesOf, challanNoOf, eWayBillOf, grossWeightOf, LINE_STATUSES, transpo
 import { checkLabel } from '../../modules/dispatch/domain/shipping-label-rules';
 import { Doc, dateOf, localDay, refId, text } from '../core';
 import { Move, Step } from '../context';
-import { auditIndex, cancelReasonOf, createdOf, numbered } from './process-steps';
+import { auditIndex, cancelReasonOf, createdOf, numbered } from './shared';
 import { unitName } from './items-suppliers';
 
 /** The platform's dispatch document type, its flow relation order → dispatch, and the shipping label's change documents */

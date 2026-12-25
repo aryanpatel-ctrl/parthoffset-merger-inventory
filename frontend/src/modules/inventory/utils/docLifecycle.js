@@ -30,7 +30,7 @@ export const DOC_TYPES = {
   po: { numberField: "poNumber", route: "/admin/inventory/purchase-order", statusField: "poStatus", docPage: true, formEdit: true },
   quotationReview: { numberField: "csNumber", route: "/admin/inventory/quotation-review", statusField: "status", docPage: true },
   grn: { numberField: "grnNumber", route: "/admin/inventory/grn", statusField: "grnStatus", docPage: true, formEdit: true },
-  issue: { numberField: "issueNumber", route: "/admin/inventory/material-issue", statusField: "issueStatus", docPage: true, formEdit: true },
+  issue: { numberField: "issueNumber", route: "/admin/manufacturing/material-issue", statusField: "issueStatus", docPage: true, formEdit: true },
   adjustment: { numberField: "adjustmentNumber", route: "/admin/inventory/stock-adjustment", statusField: "adjustmentStatus", docPage: true, formEdit: true },
   purchaseReturn: { numberField: "returnNumber", route: "/admin/inventory/purchase-return", statusField: "returnStatus", docPage: true },
   debitNote: { numberField: "debitNoteNumber", route: "/admin/inventory/debit-note", statusField: "debitNoteStatus", docPage: true },

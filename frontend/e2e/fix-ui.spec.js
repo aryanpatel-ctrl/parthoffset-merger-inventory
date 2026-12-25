@@ -131,18 +131,17 @@ test("PO cancelled after its review (owner rule 2026-10-30): its quantity is bac
 
 test("Material Issue: a return is cancelled from its row (reason asked), shown struck through; then the issue can be cancelled", async ({ page, api, apiAs, seed }) => {
   await seed.seedStock({ itemName: "FixUI kraft roll", quantity: 60, rate: 10, unit: "Kg", batchNumber: "FR1" });
-  const jc = await seed.seedJobCard();
-  const mr = await api.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, mrType: "supplementary", supplementaryReason: { category: "wastage", text: "extra for the e2e run" }, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "FixUI kraft roll", quantity: 40, unit: "Kg" }] });
+  // An MR made by hand (any approved MR with items left is issued, 2026-12-24)
+  const mr = await api.post("/inventory/material-requisition", { origin: "advance_purchase", purpose: { category: "safety_stock", text: "for the e2e run" }, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "FixUI kraft roll", quantity: 40, unit: "Kg" }] });
   const mrId = idOf(mr);
   await api.post(`/inventory/material-requisition/${mrId}/submit`);
   await (await apiAs(seed.approver.token)).post(`/inventory/material-requisition/${mrId}/approve`, { comment: "approved for the e2e run" });
-  await seed.jobCardStage(jc.id, "submitted"); // Material goes to a job submitted to production (F3)
   const issue = await api.post("/inventory/material-issue", { issueDate: day(0), issuedTo: seed.user.id, materialRequisition: mrId, items: [{ itemType: "other", itemName: "FixUI kraft roll", issuedQty: 30, unit: "Kg", mrItemIndex: 0 }] });
   const issueId = idOf(issue);
   await api.post(`/inventory/material-issue/${issueId}/issue`);
   await api.post(`/inventory/material-issue/${issueId}/return`, { itemIndex: 0, returnedQty: 5, reason: "left over after the run" });
 
-  await page.goto(`/admin/inventory/material-issue/${issueId}`);
+  await page.goto(`/admin/manufacturing/material-issue/${issueId}`);
   await page.getByRole("button", { name: "Cancel return 1" }).click();
   const dialog = page.getByRole("alertdialog", { name: /Cancel return 1 of/ });
   await dialog.getByRole("textbox").fill("keyed against the wrong issue");

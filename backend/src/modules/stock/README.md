@@ -135,5 +135,4 @@ Hooks this module registers elsewhere:
 `s5b-stock-documents`, `batches`, `batch-trace`, `mr`, `mr-back-steps`, `own-lots`, `reorder`, `planning-policy`,
 `storage-policy`, `net-requirement`, `inventory-lists`, `scheduler-stock`, `compat-stock`, `compat-mr` (all
 `*.test.ts`). `LotHoldService` is tested in `test/production.suite.ts`. Rules: `test/unit/stock-rules`, `mr-rules`,
-`batch-rules`, `adjustment-rules`, `reorder-rules`, `reservation-status`, `lot-claims`, `storage-policy-rules`,
 `planning-policy-rules`.

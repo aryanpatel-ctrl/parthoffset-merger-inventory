@@ -1,4 +1,3 @@
-import type { JobCardProcess, JobCardRow } from '../../../db/schema/production';
 import type { PrintSide } from '../../../db/schema/sales';
 import { oldCode } from '../../compat-shapes';
 import { recordStatus } from '../orders-shared';
@@ -7,9 +6,8 @@ import { sizeText } from './production-lookups';
 import { versionOf } from '../../compat-version';
 
 /**
- * The current app's Job Sheet (JobSheetPreparation) and Job Card (JobCardGenerate) documents, from the platform's (pure:
- * no database). Field names as main:backend/modules/production/models/jobSheetPreparation.model.js and
- * main:backend/modules/process_approval/models/jobCardGenerate.model.js; ids stay platform UUIDs here and become legacy ids
+ * The current app's Job Sheet (JobSheetPreparation) document, from the platform's (pure: no database). Field names as
+ * main:backend/modules/production/models/jobSheetPreparation.model.js; ids stay platform UUIDs here and become legacy ids
  * when the controller wraps the answer in mongoIds. Where the platform keeps a thing elsewhere (a sheet's category and
  * paper type are its orders', its colours its SOBs'), it is read from there; what it does not keep is left out.
  */
@@ -70,17 +68,6 @@ const processOfSob = (sob: SobProcess | undefined, options?: Map<string, string>
   };
 };
 
-/** Both sides' colours of several SOBs together (the current Job Card's printingFrontSide / printingBackSide) */
-const together = (sides: (PrintSide | null | undefined)[]) => {
-  const out = side(null);
-  for (const s of sides) {
-    const one = side(s);
-    (['c', 'm', 'y', 'k', 'pantone'] as const).forEach((k) => { out.colors[k] = out.colors[k] || one.colors[k]; });
-    out.pantoneInkCodes = [...new Set([...out.pantoneInkCodes, ...one.pantoneInkCodes])];
-  }
-  return out;
-};
-
 /** The current app's category / paperType / paperTypes of a document, from its orders (first order first) */
 const mastersOf = (orderIds: string[], orders?: Map<string, OrderNames>) => {
   const list = orderIds.map((o) => orders?.get(o)).filter((x): x is OrderNames => !!x);
@@ -100,15 +87,17 @@ const paperOf = (paper: PaperFacts | null | undefined) => ({
 /**
  * The current app's Job Sheet. Its "Job Card No" (jobCardNo, typed on the form) is the sheet's own number, kept as typed
  * (261030-A: what the job's PDF prints; owner 2026-11-04), and its Job Card takes it. jobSheetStatus pending / complete (a cancelled sheet:
- * status 3, as the current list's Cancel); jobCardFlag 'done' once a Job Card (not cancelled) is made from it.
- * `steps`: the process step kinds already made from the sheet (isPrintingPlateSent …).
+ * status 3, as the current list's Cancel).
+ * `stepKinds`: the process step kinds already made from the sheet (isPrintingPlateSent …).
  */
 export const oldJobSheet = (s: PlatformSheet, x: ShapeExtras & {
-  liveCard?: { id: string; number: string } | null; stepKinds?: string[];
+  stepKinds?: string[];
+  // Who made it, by name (the form's Created By; a bare id shows as "-")
+  createdBy?: { _id: string; name: string } | null;
   processSteps?: { kind: string; label: string; steps: { id: string; number: string | null; status: string }[] }[];
 } = {}) => {
-  const masters = mastersOf(s.rows.map((r) => r.orderId), x.orders);
   const kinds = new Set(x.stepKinds ?? []);
+  const masters = mastersOf(s.rows.map((r) => r.orderId), x.orders);
   return {
     id: s.id,
     jobCardNo: s.number,
@@ -154,8 +143,6 @@ export const oldJobSheet = (s: PlatformSheet, x: ShapeExtras & {
     sheetQuantity: s.sheetQuantity,
     totalSheet: s.paperSheets,
     jobSheetStatus: s.status === 'complete' ? 'complete' : 'pending',
-    jobCardFlag: x.liveCard ? 'done' : 'pending',
-    jobCard: x.liveCard ? { _id: x.liveCard.id, id: x.liveCard.id, jobCardNo: x.liveCard.number } : null,
     processSteps: (x.processSteps ?? []).map((p) => ({ ...p, steps: p.steps.map((st) => ({ _id: st.id, id: st.id, number: st.number, status: st.status })) })),
     isPrintingPlateSent: kinds.has('printing_plate'), isCoatingPlateSent: kinds.has('coating_plate'), isDieDrawingSent: kinds.has('die_drawing'),
     isFoilsSent: kinds.has('foils'), isEmbossSent: kinds.has('emboss'),
@@ -168,7 +155,7 @@ export const oldJobSheet = (s: PlatformSheet, x: ShapeExtras & {
     // ERPNext's Posting Date and the revision it is on (Reopen moves it)
     postingDate: s.postingDate ?? null,
     revision: s.revision,
-    createdBy: s.createdBy,
+    createdBy: x.createdBy ?? s.createdBy,
     createdAt: s.createdAt,
     updatedAt: s.updatedAt,
     // Its version (the current app's __v), sent back by the form on save
@@ -186,7 +173,7 @@ export interface SheetRowFacts {
  * and their orders' category, paper type and GSM when the page read them (`lines`, `orders`), as the lists show them
  */
 export const oldJobSheetRow = (
-  r: { id: string; number: string | null; status: string; paperName: string; sheetQuantity: number; wastage: number; paperCut: number; machineName: string | null; paperSheets: number; artworkNumbers: string[]; sobNumbers: string[]; jobCardFlag: string; createdAt: Date },
+  r: { id: string; number: string | null; status: string; paperName: string; sheetQuantity: number; wastage: number; paperCut: number; machineName: string | null; paperSheets: number; artworkNumbers: string[]; sobNumbers: string[]; createdAt: Date },
   lines: SheetRowFacts[] = [], orders?: Map<string, OrderNames>,
 ) => ({
   id: r.id, jobCardNo: r.number, jobSheetNo: r.number, number: r.number, paperName: r.paperName, sheetQuantity: r.sheetQuantity, jobSheetQuantity: String(r.sheetQuantity),
@@ -202,108 +189,5 @@ export const oldJobSheetRow = (
       };
     })
     : r.artworkNumbers.map((n, i) => ({ artWorkNo: n, sobNo: r.sobNumbers[i] ?? r.sobNumbers[0] ?? null })),
-  jobSheetStatus: r.status === 'complete' ? 'complete' : 'pending', jobCardFlag: r.jobCardFlag === 'Done' ? 'done' : 'pending', status: recordStatus(r.status), createdAt: r.createdAt,
+  jobSheetStatus: r.status === 'complete' ? 'complete' : 'pending', status: recordStatus(r.status), createdAt: r.createdAt,
 });
-
-/** The Job Card as the platform's JobCardService.get gives it */
-export interface PlatformCard {
-  id: string; number: string; status: string; companyId: string; plantId: string; sheetId: string; sheetNumber: string; sheetRevision: number; typedNumber: boolean;
-  paperItemId: string; paperName: string; jobSize: string | null; machineId?: string | null; machineName: string | null; sheetQuantity: number; wastage: number; paperCut: number; paperSheets: number;
-  rows: JobCardRow[]; process: JobCardProcess; notes: string | null; completedAt: Date | null; cancelReason: string | null; createdBy: string | null; createdAt: Date; updatedAt: Date;
-  increases: unknown[];
-}
-
-/** A card's MRs (oldest first) and its demand's step, as its page and its list row read them */
-type CardMaterialExtras = { mrs?: { id: string; number: string; status: string; mrType: string }[]; demandStatus?: string | null };
-
-/**
- * A Job Card list row (Production Planning, the pending list, a dropdown): the card as its page reads it but the SOBs'
- * process (each row's colours, coatings, finishing), the colours together and its increases, which no list shows. Made
- * from the card's head and rows read for the whole page at once (JobCardService.getMany), with its orders' names and its
- * paper read once for the page too; oldJobCard adds the rest for the card's own page
- */
-export const oldJobCardRow = (c: Omit<PlatformCard, 'process' | 'increases'>, x: Pick<ShapeExtras, 'paper' | 'orders'> & CardMaterialExtras = {}) => {
-  const masters = mastersOf(c.rows.map((r) => r.orderId), x.orders);
-  const details = c.rows.map((r) => {
-    const o = x.orders?.get(r.orderId);
-    return {
-      artWorkId: r.artworkId, sobNo: r.sobNumber, artWorkNo: r.artworkNumber, artWorkNumber: o?.artworkNumber || r.artworkNumber, orderNo: r.orderNumber, artWork: o?.artworkKind ?? 'new', jobType: o?.artworkKind ?? 'new',
-      clientName: r.clientName, poNo: o?.poNo ?? null, productName: r.productName, paper: o?.paperTypeName ?? null, gsm: o?.gsm ?? null, ups: r.ups,
-      orderQuantity: r.orderQuantity, productionQty: r.productionQty,
-      artWorkBatches: r.batches.map((b) => ({ batchId: b.batchId, batchName: b.name, orderQty: b.orderQuantity, ups: b.ups, productionQty: b.productionQty })),
-    };
-  });
-  const live = (x.mrs ?? []).filter((m) => m.status !== 'cancelled');
-  const main = live.find((m) => m.mrType === 'job') ?? live[0] ?? null;
-  return {
-    id: c.id,
-    // Its Job Sheet as the form reads it: the sheet's paper size is the form's Sheet Size when the card has no job size
-    jobCardNo: { _id: c.sheetId, id: c.sheetId, jobCardNo: c.number, jobSheetNo: c.sheetNumber, jobPaperSize: sizeText(x.paper), jobSize: c.jobSize, artWorkDetails: details },
-    jobCardNumber: c.number,
-    number: c.number,
-    jobSheetId: c.sheetId,
-    jobSheetNo: c.sheetNumber,
-    date: c.createdAt,
-    ...masters,
-    ...paperOf(x.paper),
-    paperItemId: c.paperItemId,
-    paperName: c.paperName,
-    sheetSize: sizeText(x.paper),
-    jobSize: c.jobSize,
-    machineName: c.machineName,
-    // The press it prints on, for the form's Press field
-    pressId: c.machineId ?? null,
-    jobSheetQuantity: c.sheetQuantity,
-    sheetQuantity: c.sheetQuantity,
-    wastage: c.wastage,
-    paperCut: c.paperCut,
-    totalSheet: c.paperSheets,
-    paperSheetQty: c.paperSheets,
-    totalJobSheetQty: c.sheetQuantity + c.wastage,
-    artWorkDetails: details,
-    // The stored stock check (as the current app keeps its Verify Stock result): open cards show its result
-    jobCardStatus: c.status,
-    mrCreated: !!main,
-    materialRequisitionId: main?.id ?? null,
-    // Its material's step: draft (its MR not made yet: Create MR), then its MR's status
-    demandStatus: x.demandStatus ?? null,
-    extraNotes: c.notes,
-    status: recordStatus(c.status),
-    cancelReason: c.cancelReason,
-    completedAt: c.completedAt,
-    createdBy: c.createdBy,
-    createdAt: c.createdAt,
-    updatedAt: c.updatedAt,
-    __v: versionOf(c.updatedAt as Date | string | null),
-  };
-};
-
-/**
- * The current app's Job Card. jobCardNo is its Job Sheet, populated (the current model's ref), carrying the card's
- * number in its jobCardNo as the current list reads it (row.jobCardNo.jobCardNo); the card's own number is jobCardNumber
- * too. jobCardStatus is its status in the flow (open, complete), set by the flow alone; a
- * cancelled card is status 3. mrCreated: an MR made from it that is not cancelled. Its list row (oldJobCardRow) with
- * each row's SOB process, both sides' colours together and its increases
- */
-export const oldJobCard = (c: PlatformCard, x: ShapeExtras & CardMaterialExtras = {}) => {
-  const row = oldJobCardRow(c, x);
-  const sobOf = new Map(c.process.sobs.map((s) => [s.sobId, s]));
-  const details = row.artWorkDetails.map((d, i) => {
-    const s = sobOf.get(c.rows[i].sobId);
-    const sob: SobProcess | undefined = s ? {
-      id: s.sobId, processSide: s.processSide, boxStyle: s.boxStyle, sizeInMm: s.sizeInMm, front: s.front, back: s.back,
-      dieCut: !!s.finishing.dieCut, emboss: !!s.finishing.emboss, dieCutEmboss: !!s.finishing.dieCutEmboss, cutting: !!s.finishing.cutting, folding: !!s.finishing.folding,
-      bindingId: (s.finishing.bindingId as string | null) ?? null, pestingId: (s.finishing.pestingId as string | null) ?? null,
-      backToBackPesting: !!s.finishing.backToBackPesting, windowPesting: !!s.finishing.windowPesting, comment: (s.finishing.comment as string | null) ?? null,
-    } : undefined;
-    return { ...d, ...processOfSob(sob, x.options) };
-  });
-  return {
-    ...row,
-    jobCardNo: { ...row.jobCardNo, artWorkDetails: details },
-    printingFrontSide: together(c.process.sobs.map((s) => s.front)),
-    printingBackSide: together(c.process.sobs.map((s) => s.back)),
-    artWorkDetails: details,
-    increases: c.increases,
-  };
-};

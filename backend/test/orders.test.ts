@@ -261,25 +261,12 @@ describe('orders received', () => {
     expect((await owner.query('select count(*)::int as n from sales_order_bookings')).rows[0].n).toBe(2);
   });
 
-  test('client, product and plant are fixed once the order is complete; nothing is edited once a Job Card is made for it, open or completed (its quantity still follows Update Quantity)', async () => {
+  test('client, product and plant are fixed once the order is complete; its quantity still follows Update Quantity', async () => {
     const o = await one();
     const { sob } = await complete(o.id);
     expect(await refusal(inT((ctx) => flow().updateOrder(ctx, o.id, { productId: t.boxProduct2 })))).toBe('OR-1 is complete: its product can\'t change (cancel it and take a new order)');
     expect((await inT((ctx) => flow().updateOrder(ctx, o.id, { poNo: 'SUN/PO/772', reason: 'client re-issued the PO' }))).poNo).toBe('SUN/PO/772');
-    const jc = await inT((ctx) => app.get(DocumentService).register(ctx, { id: randomUUID(), docType: 'JC', companyId: t.companyId, plantId: t.plant, from: { id: sob.id, relation: 'produced_by' } }));
-    const locked = `Order Received cannot be edited after Job Card is generated (OR-1: Job Card ${jc.label})`;
-    expect(await refusal(inT((ctx) => flow().updateOrder(ctx, o.id, { poNo: 'X' })))).toBe(locked);
-    // As TEAM's: a completed Job Card still locks it (the order list and form read the same, jobCardsOf)
-    const was = (await owner.query(`select status from documents where id = $1`, [jc.id])).rows[0].status;
-    await owner.query(`update documents set status = 'completed' where id = $1`, [jc.id]);
-    expect(await refusal(inT((ctx) => flow().updateOrder(ctx, o.id, { poNo: 'X' })))).toBe(locked);
-    expect((await inT((ctx) => orders().jobCardsOf(ctx, [o.id]))).get(o.id)).toEqual([jc.label]);
-    // Only a cancelled Job Card leaves it editable
-    await owner.query(`update documents set status = 'cancelled' where id = $1`, [jc.id]);
-    expect((await inT((ctx) => orders().jobCardsOf(ctx, [o.id]))).get(o.id)).toBeUndefined();
-    expect((await inT((ctx) => flow().updateOrder(ctx, o.id, { extraNotes: 'card cancelled', reason: 'notes' }))).extraNotes).toBe('card cancelled');
-    await owner.query(`update documents set status = $2 where id = $1`, [jc.id, was]);
-    // The SOB's process may still be edited (an open Job Card follows it, owner decision 2026-10-30)
+    // The SOB's process may still be edited (owner decision 2026-10-30)
     expect((await inT((ctx) => sobs().update(ctx, sob.id, { sizeInMm: '125x60x70' }))).sizeInMm).toBe('125x60x70');
     const updated = await inT((ctx) => flow().updateQuantity(ctx, sob.id, { quantity: 16000, reason: 'client increased the order' }));
     expect(updated.order.quantity).toBe(16000);

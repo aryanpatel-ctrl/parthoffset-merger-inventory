@@ -116,6 +116,8 @@ export class MaterialIssueService {
       if (job.status === 'stopped') throw new DomainError(`Transaction not allowed against stopped Work Order ${job.label}: ${mr.number} can't be issued, open it again first`, 409);
     }
     if (mr.status !== 'approved') throw new DomainError(`${mr.number} is ${mr.status.replace(/_/g, ' ')}: stock is issued to an approved MR`, 409);
+    // The job decides when its material may go out (a work order: only once released): refused at the draft, not first at Issue
+    if (mr.jobDocId) await this.jobHooks.issuing(ctx, (await this.docs.get(ctx, mr.jobDocId)).docType, { mrNumber: mr.number as string, jobDocId: mr.jobDocId, mrLineIds: Array.isArray(input.lines) ? input.lines.map((l) => l.mrLineId).filter((x): x is string => typeof x === 'string') : [] });
     if (!input.issuedTo) throw new DomainError('Who takes the goods? (issued to)', 422);
     const [person] = await ctx.tx.select({ id: users.id }).from(users).where(eq(users.id, input.issuedTo)).limit(1);
     if (!person) throw new DomainError('The person the goods are issued to was not found', 404);
@@ -222,6 +224,16 @@ export class MaterialIssueService {
     const ordered = issueOrderOf(out, { askedLocationId: line.storageLocationId, askedBatch: line.batch, issueLocationId });
     if (line.batch !== null || ordered.length < 2) return ordered;
     return claimOrderOf(ordered, await this.reservations.claimsFor(ctx, line.itemId, plantId, line.mrLineId ?? null));
+  }
+
+  /**
+   * The store lots an MR line would be taken from now, in the order Issue takes them (expiry, oldest first; its own goods
+   * first, another job's after the free ones): for store material that goes straight to a job worker on a job work
+   * challan (owner 2026-12-25), with no issue slip
+   */
+  async storeLotsOf(ctx: Ctx, h: { companyId: string; plantId: string; onDate: string }, line: { mrLineId: string; itemId: string; itemName: string; itemType: string }) {
+    const lots = await this.lotsFor(ctx, h.companyId, h.plantId, { ...line, storageLocationId: null, batch: null }, h.onDate);
+    return lots.map((l) => ({ storageLocationId: l.storageLocationId, locationName: l.locationName, batch: l.batch, quantity: l.quantity ?? 0 }));
   }
 
   /** Where a draft's line will be taken from as stock stands now (what Issue would do), and what it is short of */
@@ -414,10 +426,16 @@ export class MaterialIssueService {
       let left = quantity;
       const legs = [];
       const quarantine = to === 'quarantine' ? await this.quarantineOf(ctx, mi.plantId) : null;
+      // What of each batch the job still has in work in process: its steps (or a job worker's challan) take the oldest
+      // batch first, so a lot issued last may be gone already while an earlier one is still there (the 50-order run
+      // 2026-12-25: a film's last Kg sat in another batch than the one tried)
+      const inWip = await this.inWipOf(ctx, jobDocId, line);
       for (const lot of [...line.lots].reverse()) {
         if (left <= 0) break;
-        const room = q3(lot.quantity - lot.returned);
+        const key = `${lot.wipLocationId}|${lot.batch}`;
+        const room = lot.wipLocationId ? q3(Math.min(lot.quantity - lot.returned, inWip.get(key) ?? 0)) : q3(lot.quantity - lot.returned);
         if (room <= 0) continue;
+        if (lot.wipLocationId) inWip.set(key, q3((inWip.get(key) ?? 0) - Math.min(left, room)));
         const take = Math.min(left, room);
         // Out of the job's work in process (SAP 312; ERPNext: a return of components), its value with it; else back
         // from the floor at the value per unit it left with (SAP 262)
@@ -429,6 +447,11 @@ export class MaterialIssueService {
           quantity: q3(take), uom: line.stockUom, rate: lot.quantity > 0 ? lot.value / lot.quantity : 0,
         });
         left = q3(left - take);
+      }
+      // Its lots' batches used up in the job's work in process (its steps take the oldest batch first): said, not an empty posting
+      if (left > 0) {
+        const can = q3(quantity - left);
+        throw new DomainError(`"${line.itemName}": ${can > 0 ? `only ${can} ${line.stockUom} of what ${mi.number} issued is` : `nothing ${mi.number} issued is`} still in the job's work in process (its steps used those batches first): ${quantity} can't go back on it`, 422);
       }
       // Out of the job's work in process: never sheets its steps already took (printed or wasted there)
       const fromWip = q3(legs.filter((l) => l.movementType === 'return_from_job').reduce((t, l) => t + l.quantity, 0));
@@ -442,6 +465,38 @@ export class MaterialIssueService {
     }
     await this.followReturns(ctx, id);
     return this.get(ctx, id);
+  }
+
+  /** What of each batch (location|batch) the job still has in its work in process, for a slip line's lots */
+  private async inWipOf(ctx: Ctx, jobDocId: string | null | undefined, line: { itemId: string; lots: { wipLocationId?: string | null }[] }) {
+    const inWip = new Map<string, number>();
+    if (jobDocId && line.lots.some((l) => l.wipLocationId)) {
+      const rows = await ctx.tx.select({ locationId: stockBalances.storageLocationId, batch: stockBalances.batch, quantity: stockBalances.quantity }).from(stockBalances)
+        .where(and(eq(stockBalances.itemId, line.itemId), eq(stockBalances.specialStock, 'job'), eq(stockBalances.specialRef, jobDocId), eq(stockBalances.stockType, 'unrestricted')));
+      for (const b of rows) inWip.set(`${b.locationId}|${b.batch}`, q3(Number(b.quantity)));
+    }
+    return inWip;
+  }
+
+  /**
+   * How much of a slip line can still come back (in its stock unit): what is out on its lots, a lot into the job's work in
+   * process only as much as its batch still has there (2026-12-25: an extra issued from a newer batch may be used first)
+   */
+  async canComeBack(ctx: Ctx, id: string, lineId: string) {
+    const mi = await this.get(ctx, id);
+    const line = mi.lines.find((l) => l.id === lineId);
+    if (!line) return 0;
+    const { jobDocId } = await this.mrs.get(ctx, mi.mrId);
+    const inWip = await this.inWipOf(ctx, jobDocId, line);
+    let total = 0;
+    for (const lot of [...line.lots].reverse()) {
+      const key = `${lot.wipLocationId}|${lot.batch}`;
+      const room = lot.wipLocationId ? q3(Math.min(lot.quantity - lot.returned, inWip.get(key) ?? 0)) : q3(lot.quantity - lot.returned);
+      if (room <= 0) continue;
+      if (lot.wipLocationId) inWip.set(key, q3((inWip.get(key) ?? 0) - room));
+      total = q3(total + room);
+    }
+    return Math.min(total, line.outQty);
   }
 
   /** One line's return posted (its legs, one material document) and recorded on the slip; the MR line needs it again */

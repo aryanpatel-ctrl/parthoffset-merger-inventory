@@ -9,7 +9,7 @@ import { CustomButton, CustomFormLabel, CustomSelect } from "../../../../shared/
 import apiClient from "../../../../api/client";
 import { useCustomToast } from "../../../../hooks/useCustomToast";
 import { usePermission } from "../../../../hooks/usePermission";
-import { StatusBadge, StatusTabs } from "../../../manufacturing/components/JobSheetParts";
+import { StatusBadge, StatusTabs } from "../../../../shared/list/StatusParts";
 import FloorPersonView from "./FloorPersonView";
 import { EMOJI } from "../../../../utils/partyValidation";
 import CustomAlertDialog from "../../../../Admin/components/CustomAlertDialog";

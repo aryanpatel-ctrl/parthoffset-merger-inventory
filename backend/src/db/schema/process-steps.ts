@@ -6,12 +6,17 @@ import { documents } from './documents';
 import { suppliers } from './masters';
 import { plants } from './org';
 import { jobSheets } from './production';
+import { processOptions } from './order-masters';
 import { machines, tools } from './production-masters';
 import { ordersReceived, salesOrderBookings } from './sales';
 
 export type PlateColour = 'c' | 'm' | 'y' | 'k' | 'pantone';
 /** One extra printing plate: on which side, for which colour, what about it and why (the current app's extraPlateEntries) */
-export interface ExtraPlate { date: string; designerId: string | null; side: 'front' | 'back'; colour: PlateColour; detail: string | null; reason: string }
+/**
+ * One extra printing plate line: on which side, for which colour, how many (the old team's typed quantity per colour, 1
+ * when none; a Pantone line counts its inks), the Pantone inks chosen, what about it and why (extraPlateEntries)
+ */
+export interface ExtraPlate { date: string; designerId: string | null; side: 'front' | 'back'; colour: PlateColour; qty?: number; inkIds?: string[]; detail: string | null; reason: string }
 /** Extra coating plates made on a day, and why */
 /** One coating's plates on a Coating Plate step */
 export interface CoatingPlateLine { id: string; name: string; plates: number }
@@ -22,7 +27,7 @@ export interface ExtraCoatingPlates { date: string; designerId: string | null; c
  */
 export type StepMode = 'new' | 'repeat';
 /** A die drawing's type, as the current app's die drawing (its Type): auto or manual (owner decision 2026-10-31) */
-export type DrawingType = 'auto' | 'manual';
+export type DrawingType = 'auto' | 'manual' | 'repeat';
 export interface FoilSide { on: boolean; colours: string[]; description: string | null; mode: StepMode }
 
 /**
@@ -34,9 +39,11 @@ export type StepDetails =
   // coatings: each coating of the sheet that needs its own plate (Master › Process Options: Drip Off, UV Matte …) and its
   // plates (1-9, asked on Move to Process); plates: their sum. Steps made before 2026-12-21 have none (plates alone)
   | { kind: 'coating_plate'; plates: number; colourCode: string | null; extras: ExtraCoatingPlates[]; coatings?: CoatingPlateLine[] }
+  // drawingType repeat: the die of an earlier job (its reference) is used again, nothing is sent (the old team's Repeat)
   | { kind: 'die_drawing'; reference: string | null; revisions: CorrectionRevision[]; drawingType: DrawingType }
-  | { kind: 'foils'; front: FoilSide; back: FoilSide }
-  | { kind: 'emboss'; description: string | null; mode: StepMode; types?: string[] };
+  // reference: the earlier job a repeat block is from (the old team's Reference, e.g. 250610-B)
+  | { kind: 'foils'; front: FoilSide; back: FoilSide; reference?: string | null }
+  | { kind: 'emboss'; description: string | null; mode: StepMode; types?: string[]; reference?: string | null };
 
 /**
  * Process steps (doc type PS, PS-{YYYY}-{####}): the five preparations a Job Sheet may need before it is printed, in
@@ -58,6 +65,10 @@ export const processSteps = pgTable('process_steps', {
   artworkId: uuid('artwork_id'),
   sobId: uuid('sob_id'),
   orderId: uuid('order_id'),
+  // One foils / emboss entry of several sheets' steps (0329): its main step (the main's own is its id); null: on its own
+  groupId: uuid('group_id'),
+  // A coating plate step's coating (one step per coating that needs a plate, 0329); older steps have none
+  coatingId: uuid('coating_id'),
   // The vendor it goes to (the last one sent), the machine a plate is for, the designer
   supplierId: uuid('supplier_id'),
   machineId: uuid('machine_id'),
@@ -83,6 +94,12 @@ export const processSteps = pgTable('process_steps', {
   check('process_steps_kind', sql`${t.kind} in ('printing_plate', 'coating_plate', 'die_drawing', 'foils', 'emboss')`),
   check('process_steps_artwork', sql`(${t.kind} in ('foils', 'emboss')) = (${t.artworkId} is not null)`),
   check('process_steps_round', sql`${t.currentRound} >= 0`),
+  check('process_steps_group_kinds', sql`${t.groupId} is null or ${t.kind} in ('foils', 'emboss')`),
+  check('process_steps_coating_kind', sql`${t.coatingId} is null or ${t.kind} = 'coating_plate'`),
+  index('process_steps_group_fk_idx').on(t.tenantId, t.groupId),
+  index('process_steps_coating_fk_idx').on(t.tenantId, t.coatingId),
+  foreignKey({ name: 'process_steps_group_fk', columns: [t.tenantId, t.groupId], foreignColumns: [t.tenantId, t.id] }),
+  foreignKey({ name: 'process_steps_coating_fk', columns: [t.tenantId, t.coatingId], foreignColumns: [processOptions.tenantId, processOptions.id] }),
   foreignKey({ name: 'process_steps_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'process_steps_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
   foreignKey({ name: 'process_steps_sheet_fk', columns: [t.tenantId, t.sheetId], foreignColumns: [jobSheets.tenantId, jobSheets.id] }),
@@ -200,7 +217,8 @@ export const processStepReviews = pgTable('process_step_reviews', {
   decidedAt: timestamp('decided_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('process_step_reviews_tenant_id').on(t.tenantId, t.id),
-  uniqueIndex('process_step_reviews_one_per_round').on(t.roundId),
+  // A decision changed later on the same round is a new row (0329): the latest counts
+  index('process_step_reviews_round').on(t.roundId),
   check('process_step_reviews_decision', sql`${t.decision} in ('approved', 'correction_required', 'rejected')`),
   foreignKey({ name: 'process_step_reviews_step_fk', columns: [t.tenantId, t.stepId], foreignColumns: [processSteps.tenantId, processSteps.id] }),
   foreignKey({ name: 'process_step_reviews_round_fk', columns: [t.tenantId, t.roundId], foreignColumns: [processStepRounds.tenantId, processStepRounds.id] }),

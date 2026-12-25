@@ -23,6 +23,7 @@ import { required, maxLength, noEmoji } from "../../../../utils/validationRules"
 import CreatedInfoFields from "../../../../shared/components/forms/CreatedInfoFields";
 import useOptionNames from "../../../../hooks/useOptionNames";
 import ProductItemPrices from "./ProductItemPrices";
+import { ItemPick } from "../CoatingLamination/CoatingLamination";
  
  
 /**
@@ -291,6 +292,14 @@ export default function ProductUpdateForm({ id: propId, isReadOnly = false, onCl
           return Number.isInteger(n) && n >= 1 && n <= 500 ? null : "Usual UPS is a whole number from 1 to 500.";
         },
       ],
+      piecesPerPack: [
+        (val) => {
+          const text = String(val ?? "").trim();
+          if (!text) return null;
+          const n = Number(text);
+          return Number.isInteger(n) && n >= 1 && n <= 100000 ? null : "Pieces in one pack is a whole number from 1 to 100,000.";
+        },
+      ],
     },
     data: product,
   });
@@ -512,6 +521,8 @@ export default function ProductUpdateForm({ id: propId, isReadOnly = false, onCl
       const own = [
         [/ already has .* in .*: use that product/i, "productName"],
         [/usual UPS/i, "ups"],
+        [/pieces in one pack/i, "piecesPerPack"],
+        [/packing item/i, "packingItemId"],
         [/^A size is |sizes are L x B/i, "size"],
         [/^Rate /i, "rate"],
         [/^GSM is /i, "gsm"],
@@ -805,6 +816,28 @@ export default function ProductUpdateForm({ id: propId, isReadOnly = false, onCl
                 style={{ height: "1.5rem", fontSize: "0.75rem" }} />
               {mergedErrors.ups && (
                 <FormErrorMessage>{mergedErrors.ups}</FormErrorMessage>
+              )}
+            </FormControl>
+            {/* Its packing (Rev3: packing by pack size): the shipper carton, and the pieces usually in one pack (a Job Sheet row may say its own) */}
+            <FormControl data-testid="product-packing-item">
+              <CustomFormLabel>Packing Item</CustomFormLabel>
+              {isReadOnly
+                ? <CustomInput aria-label="Packing Item" isReadOnly value={product.packingItemName || ""} style={{ height: "1.5rem", fontSize: "0.75rem" }} />
+                : <ItemPick value={product.packingItemId || ""} name={product.packingItemName} label="Packing Item"
+                    onChange={(v, nm) => setProduct((prev) => ({ ...prev, packingItemId: v || null, packingItemName: nm }))} />}
+            </FormControl>
+            <FormControl isInvalid={mergedErrors.piecesPerPack}>
+              <CustomFormLabel>Pieces in One Pack</CustomFormLabel>
+              <CustomInput placeholder="e.g. 500" type="text" aria-label="Pieces in One Pack" isReadOnly={isReadOnly}
+                value={product.piecesPerPack === null || product.piecesPerPack === undefined ? "" : String(product.piecesPerPack)}
+                onChange={(e) => {
+                  const val = e.target.value.replace(/[^0-9]/g, "").slice(0, 6);
+                  setProduct((prev) => ({ ...prev, piecesPerPack: val }));
+                  clearField("piecesPerPack");
+                }}
+                style={{ height: "1.5rem", fontSize: "0.75rem" }} />
+              {mergedErrors.piecesPerPack && (
+                <FormErrorMessage>{mergedErrors.piecesPerPack}</FormErrorMessage>
               )}
             </FormControl>
             {id && (

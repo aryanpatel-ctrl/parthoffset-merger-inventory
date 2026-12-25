@@ -46,11 +46,6 @@ const DERIVED: Record<string, string[]> = {
   'compat/orders/masters/compat-master-check.controller.ts: right': ['item_update', 'product_update', 'coating_update', 'lamination_update'],
   // The reasons a form offers (owner 2026-11-21): the master's readers, or anyone choosing from it (reason_pick)
   "compat/inventory/stock/compat-floor-masters.controller.ts: ['reason_read', 'reason_pick']": ['reason_read', 'reason_pick'],
-  // A job worker's return QC (owner 2026-12-15, the QC Inspector): the production planner's right or the QC person's
-  'compat/orders/production/compat-job-work.controller.ts: [SEND, QC]': ['jobcardgenerate_update', 'processQc_decide'],
-  'compat/orders/production/compat-job-work.controller.ts: can(who, SEND) ? SEND : QC': ['jobcardgenerate_update', 'processQc_decide'],
-  // Finished Goods Stock (owner 2026-11-22): read by the store's readers or production's
-  "compat/orders/production/compat-fg-stock.controller.ts: ['stock_read', 'jobcardgenerate_read']": ['stock_read', 'jobcardgenerate_read'],
   // The job PDF's reader: either planning right
   'compat/orders/production/compat-production.controller.ts: [`${SHEET}_create`, `${SHEET}_update`]': ['jobSheetPreparation_create', 'jobSheetPreparation_update'],
   // A right of a production option kind: coating_create, lamination_read …
@@ -64,6 +59,7 @@ const DERIVED: Record<string, string[]> = {
   'compat/inventory/stock/compat-tools.controller.ts: toolRight(kind, action)': toolRights,
   // A new paper type's code: for whoever adds or changes paper types
   "compat/orders/masters/compat-masters.controller.ts: ['paperType_create', 'paperType_update']": ['paperType_create', 'paperType_update'],
+  "compat/orders/masters/compat-masters.controller.ts: ['coating_read', 'lamination_read', 'pesting_read', 'product_read']": ['coating_read', 'lamination_read', 'pesting_read', 'product_read'],
   // A right of a process step kind: printingPlate_update, dieDrawing_delete …
   'modules/process-steps/process-steps.controller.ts: stepRight(kind, action)': stepRights,
   'modules/process-steps/process-steps.controller.ts: stepRight(kind, \'create\')': stepRights,
@@ -122,9 +118,6 @@ const DERIVED: Record<string, string[]> = {
   "compat/inventory/masters/compat-item-masters.controller.ts: ['priceList_read', 'itemPrice_read', 'client_read', 'supplier_read', 'itemGroup_read']": ['priceList_read', 'itemPrice_read', 'client_read', 'supplier_read', 'itemGroup_read'],
   // A selling rate from the Item Prices (0219): their readers, the product's, or whoever takes customer POs
   "compat/inventory/masters/compat-item-masters.controller.ts: ['itemPrice_read', 'product_read', 'orderreceivedreport_create', 'orderreceivedreport_update']": ['itemPrice_read', 'product_read', 'orderreceivedreport_create', 'orderreceivedreport_update'],
-  // A Production Job's or Production Receipt's action, checked against the page's version: entering production (the
-  // job card's update right), or closing short / re-opening a closed job (its own right)
-  'compat/orders/production/compat-production-jobs.controller.ts: right': ['jobcardgenerate_update', 'productionJob_close'],
   // The floor confirms a Material Issue (owner 2026-12-13): the store's posting right or production's
   "compat/inventory/stock/compat-stock-documents.controller.ts: [POST, 'jobcardgenerate_update']": ['stock_post', 'jobcardgenerate_update'],
   // S5b: the QC route reached by the inspector or the receiver (told why his own receipt is refused)

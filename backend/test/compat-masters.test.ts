@@ -566,7 +566,7 @@ describe('master data rules (owner 2026-12-12: "master data is the main role, ch
 });
 
 describe('one Supplier screen (owner 2026-12-13: Supplier, Vendor and Job Workers merged)', () => {
-  test('what a supplier supplies is ticked on its form; the list shows a kind or all; a job worker with its processes and open orders; at least one kind', async () => {
+  test('what a supplier supplies is ticked on its form; the list shows a kind or all; a job worker with its processes; at least one kind', async () => {
     const made = (await as(admin).post('/supplier', { supplierName: 'Shree Dies And Lamination', roles: ['tooling', 'job_work'], gstRegistrationType: 'unregistered', status: 1 })).body.data;
     expect(made.roles).toEqual(['tooling', 'job_work']);
     const names = async (role?: string) => (await as(admin).get(`/supplier?status=1&limit=1000${role ? `&role=${role}` : ''}`)).body.data.data.map((r: { supplierName: string }) => r.supplierName);
@@ -576,7 +576,8 @@ describe('one Supplier screen (owner 2026-12-13: Supplier, Vendor and Job Worker
     expect(await names('tooling')).toContain('Shree Dies And Lamination');
     expect(await names('all')).toEqual(expect.arrayContaining(['Shree Dies And Lamination', 'Undo Traders']));
     const worker = (await as(admin).get('/supplier?status=1&limit=1000&role=job_work')).body.data.data.find((r: { _id: string }) => r._id === made._id);
-    expect(worker).toMatchObject({ processes: [], openOrders: 0 });
+    expect(worker).toMatchObject({ processes: [] });
+    expect(worker.openOrders).toBeUndefined();
     // The same one in the Vendor and Job Workers routes the other screens read
     expect((await as(admin).get('/vendor/dropdown')).body.data.map((v: { _id: string }) => v._id)).toContain(made._id);
     expect((await as(admin).get('/job-worker')).body.data.data.map((v: { _id: string }) => v._id)).toContain(made._id);

@@ -1,16 +1,18 @@
 import { OperationCatalogue, OperationKind } from '../../masters/domain/operations';
 import { TOOL_KINDS, ToolKind } from '../../masters/domain/production-masters';
-import { STEP_KINDS } from '../../process-steps/domain/process-step-rules';
+
+/** The tool each preparation step makes (die drawing: the offset die; foils and emboss: their blocks; plates: per job) */
+const STEP_TOOLS: Record<string, ToolKind> = { printing_plate: 'printing_plate', coating_plate: 'coating_plate', die_drawing: 'offset_die', foils: 'foils_block', emboss: 'emboss_block' };
 
 /**
  * The reusable tools a job's steps need (blueprint: tooling is a production resource, checked for readiness, never a
  * material quantity and never bought by MRP). Read from the steps that make each tool, so there is one link to keep: an
- * operation names its process steps (OPERATION_KINDS.tools), and a step names the tool it makes (STEP_KINDS.tool):
+ * operation names its process steps (OPERATION_KINDS.tools), and a step names the tool it makes (STEP_TOOLS):
  * Die-cut → Die Drawing → offset die, Emboss → emboss block, Foil stamping → foils block. Plates are made per job and
  * have no tool master
  */
 export const toolKindsOf = (operation: OperationKind, kinds: OperationCatalogue): ToolKind[] => [...new Set(kinds.def(operation).tools
-  .map((step): ToolKind | null => (step in STEP_KINDS ? STEP_KINDS[step as keyof typeof STEP_KINDS].tool : step in TOOL_KINDS ? step as ToolKind : null))
+  .map((step): ToolKind | null => (step in STEP_TOOLS ? STEP_TOOLS[step] : step in TOOL_KINDS ? step as ToolKind : null))
   .filter((t): t is ToolKind => t !== null))];
 
 /** A tool in the master, as the Job Sheet shows it */

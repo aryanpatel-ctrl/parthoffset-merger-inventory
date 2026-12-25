@@ -1,12 +1,13 @@
 import { Body, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
-import { inArray } from 'drizzle-orm';
+import { and, inArray, ne, sql } from 'drizzle-orm';
 import { assertCan, Principal } from '../../../core/authz/authz';
 import { Ctx, DbService } from '../../../db/db.service';
 import { clients, documents, products, suppliers, tools } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { TOOL_KINDS, ToolAction, ToolKind, toolKindOf, toolRight } from '../../../modules/masters/domain/production-masters';
 import { TOOL_OF_PATH } from '../../orders/masters/master-shapes';
-import { ToolInput, ToolsService } from '../../../modules/masters/tools.service';
+import { ToolInput, ToolMoveInput, ToolsService } from '../../../modules/masters/tools.service';
+import { DomainError } from '../../../core/domain-error';
 import { CompatController, oldOk } from '../../compat-http';
 import { platformId } from '../../compat-ids';
 import { collectPages, mongoIds } from '../../compat-shapes';
@@ -47,6 +48,8 @@ export class CompatToolsController {
       dieTypeId: body?.dieTypeId === '' ? null : body?.dieTypeId as string | null | undefined,
       reference: body?.reference as string | null | undefined,
       remark: body?.remark as string | null | undefined,
+      revision: body?.revision as string | null | undefined,
+      location: body?.location as string | null | undefined,
       reason: body?.reason as string | undefined,
     };
   };
@@ -112,6 +115,46 @@ export class CompatToolsController {
   @RequirePermission('machine_update')
   async update(@Auth() who: Principal, @Param('id') id: string, @Body() body: Record<string, unknown>) {
     return oldOk('Tool saved', await run(this.db, who, async (ctx) => mongoIds(await this.toolsSvc.update(ctx, await this.owned(ctx, who, id), await this.values(ctx, body || {})))));
+  }
+
+  /**
+   * A move of the tool cycle (0330): { action: issue | return | inspect_ok | inspect_damaged | repaired | retire |
+   * reinstate, issuedTo (the operation, in words), docNumber or docId (its job), supplierId (issued to a vendor), uses
+   * (a return), note (why: damaged, repaired, retired) }
+   */
+  @Post(':id/move')
+  @HttpCode(200)
+  @RequirePermission('machine_update')
+  async move(@Auth() who: Principal, @Param('id') id: string, @Body() body: Record<string, unknown>) {
+    const b = body || {};
+    return oldOk('Tool moved', await run(this.db, who, async (ctx) => {
+      const toolId = await this.owned(ctx, who, id);
+      const input: ToolMoveInput = {
+        issuedTo: (b.issuedTo as string | null | undefined) ?? null,
+        docId: await this.docOf(ctx, b),
+        supplierId: await optionalIdIn(ctx.tx, suppliers, b.supplierId ?? b.vendorId, 'Vendor not found'),
+        uses: b.uses, note: (b.note ?? b.reason ?? null) as string | null,
+      };
+      return mongoIds(await this.toolsSvc.move(ctx, toolId, b.action, input));
+    }));
+  }
+
+  /** The job a tool is issued to: its document id (old style too), or its number as the screens show it (a Job Sheet's 261213-B) */
+  private async docOf(ctx: Ctx, b: Record<string, unknown>): Promise<string | null> {
+    if (b.docId) return optionalIdIn(ctx.tx, documents, b.docId, 'Document not found');
+    const number = String(b.docNumber ?? '').trim();
+    if (!number) return null;
+    const found = await ctx.tx.select({ id: documents.id }).from(documents).where(and(sql`lower(${documents.number}) = lower(${number})`, ne(documents.status, 'cancelled'))).limit(2);
+    if (!found.length) throw new DomainError(`No document is numbered ${number}`, 404);
+    if (found.length > 1) throw new DomainError(`Several documents are numbered ${number}: choose the job from its own page`, 409);
+    return found[0].id;
+  }
+
+  /** The tool's cycle so far, newest first */
+  @Get(':id/moves')
+  @RequirePermission('machine_read')
+  async moves(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Tool moves', await read(this.db, who, async (ctx) => mongoIds(await this.toolsSvc.moves(ctx, await platformId(ctx.tx, tools, id, NOT_FOUND)))));
   }
 
   @Post(':id/status')

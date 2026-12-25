@@ -31,7 +31,7 @@ import apiClient from "../../../api/client";
 import { usePermission } from "../../../hooks/usePermission";
 import { ReasonDialog } from "../../../shared/doc";
 import { messageOf, useDocAction } from "../../../shared/doc/useFlowDoc";
-import FieldsDialog from "../../manufacturing/components/FieldsDialog";
+import FieldsDialog from "../../../shared/erp/FieldsDialog";
 import ErpDialog from "../../../shared/erp/ErpDialog";
 import DeliveryDialog from "../components/DeliveryDialog";
 import Pagination from "../../../Admin/components/Pagination";

@@ -15,6 +15,8 @@ const close = (page) => dialog(page).getByRole("button", { name: "Close" }).clic
 const pick = async (page, scope, showing, option) => {
   await scope.getByRole("button", { name: showing, exact: true }).click();
   await page.locator(".chakra-menu__menuitem:visible").getByText(option, { exact: true }).click();
+  // The list closed (it gives focus back to its box as it closes: a box clicked before then loses its own list)
+  await expect(page.locator(".chakra-menu__menuitem:visible")).toHaveCount(0);
 };
 /** The row's Actions ⋮, then one of its buttons (View, Edit) */
 const menu = async (page, row) => {
@@ -141,8 +143,11 @@ test("Reasons: added, refused twice, changed, filtered by kind, deactivated, see
 });
 
 test("Employees (was Floor People): added with department, role, mobile, login and machines they run, changed, searched, filtered, deactivated and back; a work centre gone inactive; a reader only reads", async ({ page, seed, pageAs }) => {
-  await seed.seedFloorJob();
   const back = compat(page, seed.token);
+  // The work centres a person runs (were made by the floor job's seed, removed with manufacturing 2026-12-24)
+  await back.post("/machine", { machineName: "Heidelberg E2E", machineType: "Printing", operationKinds: ["printing"], maxColours: 6 });
+  await back.post("/machine", { machineName: "Komori E2E", machineType: "Printing", operationKinds: ["printing"], maxColours: 6 });
+  await back.post("/machine", { machineName: "Finishing Bench E2E", machineType: "Finishing", operationKinds: ["guillotine", "pasting", "folding", "packing"] });
   await back.post("/department", { name: "E2E Press Room" });
   await back.post("/department", { name: "E2E Finishing" });
   await secondPlant(back);

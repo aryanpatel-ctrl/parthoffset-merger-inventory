@@ -45,7 +45,6 @@ export {
 export {
   artWorkService,
   jobSheetService,
-  jobCardService,
 } from './production.service';
 
 // Re-export individual services from inventory.service.js

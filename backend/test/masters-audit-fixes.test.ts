@@ -6,7 +6,7 @@
  * product edit's reason, the category list's order count and one set of stage words.
  */
 import type { INestApplication } from '@nestjs/common';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest';
 import { legacyId } from '../src/compat/compat-ids';
 import { Principal } from '../src/core/authz/authz';
@@ -226,5 +226,18 @@ describe('choice lists from the server (MASTERS-15)', () => {
     expect(enums.buyingTypes.map((o: { label: string }) => o.label)).toEqual(['Job-specific', 'Common stock', 'Replenishment']);
     expect(enums.lotSizings.map((o: { value: string }) => o.value)).toEqual(['fixed_quantity', 'lot_for_lot', 'min_max']);
     expect(enums.reviewMethods).toEqual([{ value: 'continuous', label: 'Continuous' }, { value: 'periodic', label: 'Periodic' }]);
+  });
+});
+
+describe('a supplier edit checks what it changes (2026-12-25)', () => {
+  test('an imported phone the old app took does not block adding an item type; a phone typed now is still checked', async () => {
+    const svc = () => app.get(SuppliersService);
+    const s = await inT((ctx) => svc().create(ctx, { name: 'Old Paper Mart', gstRegistrationType: 'unregistered', itemTypes: ['other'] }));
+    // As the factory export brought it: two numbers in one field
+    await inT((ctx) => ctx.tx.execute(sql`update suppliers set phone = ${'079-22171011, 9825012345 / 9909912345'} where id = ${s.id}`));
+    const after = await inT((ctx) => svc().update(ctx, s.id, { itemTypes: ['other', 'paper'] }));
+    expect(after.itemTypes).toEqual(['other', 'paper']);
+    expect(after.phone).toBe('079-22171011, 9825012345 / 9909912345');
+    await expect(inT((ctx) => svc().update(ctx, s.id, { phone: 'call me' }))).rejects.toThrow('Not a valid phone: call me');
   });
 });

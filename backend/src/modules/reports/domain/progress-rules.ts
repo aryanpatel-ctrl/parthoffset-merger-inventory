@@ -147,34 +147,6 @@ export const stagesOf = (t: Trail, today: string, localDate: (d: Date) => string
   });
 };
 
-/** Process step kinds as the Job Card track shows them: the current app's steps per workflow */
-const TRACK = {
-  plate: { total: 4, steps: { pending: [1, 'Ready to Send'], sent: [2, 'Sent to Vendor'], viewed: [3, 'Seen by Vendor'], responded: [3, 'Vendor Response Received'], done: [4, 'Complete'], reused: [4, 'Reused'] } },
-  die: {
-    total: 5,
-    steps: {
-      pending: [1, 'Ready to Send'], sent: [2, 'Sent to Vendor'], viewed: [3, 'Viewed'], responded: [4, 'Vendor Response Received'], approved: [5, 'Approved'],
-      correction_required: [5, 'Need Corrections'], rejected: [5, 'Rejected'], done: [5, 'Done'], reused: [5, 'Reused'],
-    },
-  },
-  block: { total: 3, steps: { pending: [1, 'Ready to Send'], draft: [1, 'Draft'], sent: [2, 'Sent to Vendor'], viewed: [2, 'Viewed'], responded: [2, 'Vendor Response Received'], done: [3, 'Complete'], reused: [3, 'Reused'] } },
-} as const satisfies Record<string, { total: number; steps: Record<string, readonly [number, string]> }>;
-
-const workflowOf = (kind: string): keyof typeof TRACK => (kind === 'die_drawing' ? 'die' : kind === 'foils' || kind === 'emboss' ? 'block' : 'plate');
-
-/**
- * Where a process step is on its workflow (the current app's Job Card track): step n of its total and its words;
- * none made yet: step 0, "Not Sent for Process Yet"; cancelled: step 0; a die drawing's designer decision is said
- */
-export const stepTrackOf = (kind: string, status: string | null) => {
-  const flow = TRACK[workflowOf(kind)];
-  if (status === null) return { workflow: workflowOf(kind), step: 0, totalSteps: flow.total, label: 'Not Sent for Process Yet', decision: null };
-  const hit = (flow.steps as Record<string, readonly [number, string]>)[status];
-  if (!hit) return { workflow: workflowOf(kind), step: 0, totalSteps: flow.total, label: status === 'cancelled' ? 'Cancelled' : status.replace(/_/g, ' '), decision: null };
-  const decision = kind === 'die_drawing' && ['approved', 'correction_required', 'rejected'].includes(status) ? hit[1] : null;
-  return { workflow: workflowOf(kind), step: hit[0], totalSteps: flow.total, label: hit[1], decision };
-};
-
 /** "300 GSM Art Card", or what there is of it (the current app's paper spec) */
 export const paperSpecOf = (paperType: string | null, gsm: number | null): string | null => {
   const pt = paperType?.trim() || null;

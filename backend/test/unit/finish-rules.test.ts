@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { checkCoatingFigures, checkFilmFigures, CoatingStandard, FilmStandard, FinishJob, FinishPass, finishOf, glossOf } from '../../src/modules/production/domain/finish-rules';
+import { checkCoatingFigures, checkFilmFigures, CoatingStandard, DEFAULT_FILM_ROLL, FilmStandard, FinishJob, FinishPass, finishOf, glossOf, rollFor, rollWidthsOf } from '../../src/modules/production/domain/finish-rules';
 
 // The owner's coating and lamination document (2026-12-12, "everything from the PDF"): its master rows
 const GLOSS_UV: CoatingStandard = { id: 'c1', name: 'Full Gloss UV Coating', covers: 'full', coatedGsm: 4.5, uncoatedGsm: 7.5, wastagePct: 5, deadLoadKg: 3, itemId: 'varnish' };
@@ -86,15 +86,80 @@ describe('what can\'t be worked out is said', () => {
 
 describe('the masters\' figures', () => {
   test('each column checked as sent', () => {
-    expect(checkCoatingFigures({ coatedGsm: '4.5', uncoatedGsm: 7.5, wastagePct: '', deadLoadKg: 3 })).toEqual({ covers: 'full', coatedGsm: 4.5, uncoatedGsm: 7.5, wastagePct: 0, deadLoadKg: 3 });
+    expect(checkCoatingFigures({ coatedGsm: '4.5', uncoatedGsm: 7.5, wastagePct: '', deadLoadKg: 3 })).toEqual({ covers: 'full', coatedGsm: 4.5, uncoatedGsm: 7.5, wastagePct: 0, deadLoadKg: 3, drainRecoveryPct: 0 });
+    expect(checkCoatingFigures({ coatedGsm: 4.5, uncoatedGsm: 7.5, drainRecoveryPct: '80' }).drainRecoveryPct).toBe(80);
+    expect(() => checkCoatingFigures({ coatedGsm: 4.5, uncoatedGsm: 7.5, drainRecoveryPct: 120 })).toThrow('Drain recovery % is a number from 0 up to 100');
     expect(() => checkCoatingFigures({ coatedGsm: 0, uncoatedGsm: 7.5 })).toThrow('g/m² on coated board is a number above 0 up to 200');
     expect(() => checkCoatingFigures({ coatedGsm: 4, uncoatedGsm: 7, covers: 'half' })).toThrow('Covers is the whole sheet or the sheet less its gloss');
-    expect(checkFilmFigures({ microns: 24, density: '0.96', setupKg: 1.5 })).toEqual({ microns: 24, density: 0.96, spoilagePct: 0, setupKg: 1.5, wetGlueGsm: 0 });
+    expect(checkFilmFigures({ microns: 24, density: '0.96', setupKg: 1.5 })).toEqual({ microns: 24, density: 0.96, spoilagePct: 0, setupKg: 1.5, wetGlueGsm: 0, rollWidthsMm: [] });
     expect(() => checkFilmFigures({ microns: 24, density: 9 })).toThrow('Density (g/cm³) is a number above 0 up to 5');
   });
 
   test('the gloss of a PDF: its largest varnish, UV or gloss plate', () => {
     expect(glossOf([{ name: 'Cyan', kind: 'process', inkedSqm: 0.3 }, { name: 'Spot UV', kind: 'technical', inkedSqm: 0.05 }, { name: 'Gloss varnish', kind: 'technical', inkedSqm: 0.08 }])).toBe(0.08);
     expect(glossOf([{ name: 'Cyan', kind: 'process', inkedSqm: 0.3 }, { name: 'Die line', kind: 'technical', inkedSqm: 0.01 }])).toBeNull();
+  });
+});
+
+describe('film by roll width (the PDF\'s roll-width rule)', () => {
+  test('the roll: the narrowest stocked roll at least 10 mm wider than the feeding (shorter) side, best within 20 mm', () => {
+    // The PDF's example: a 720 mm sheet side takes the 735 mm roll (+15)
+    expect(rollFor({ widthIn: 720 / 25.4, lengthIn: 40 }, [700, 735, 760], DEFAULT_FILM_ROLL)).toMatchObject({ rollMm: 735, within: true });
+    // A 23 × 18 in sheet: 457.2 mm across, rolls 530 / 635 / 740 → 530, more than 20 mm over (the nearest wider)
+    const burger = rollFor({ widthIn: 23, lengthIn: 18 }, [740, 530, 635], DEFAULT_FILM_ROLL);
+    expect(burger).toMatchObject({ rollMm: 530, within: false });
+    expect(burger.acrossMm).toBeCloseTo(457.2, 6);
+    expect(burger.alongMm).toBeCloseTo(584.2, 6);
+    // 5 mm over is too tight: none wide enough
+    expect(rollFor({ widthIn: 20, lengthIn: 30 }, [513], DEFAULT_FILM_ROLL).rollMm).toBeNull();
+    // Fed by the longer side, when the setting says so
+    expect(rollFor({ widthIn: 20, lengthIn: 30 }, [530, 780], { ...DEFAULT_FILM_ROLL, across: 'longer' })).toMatchObject({ rollMm: 780, within: true });
+  });
+
+  test('roll widths as typed: a list or "530, 635, 740", whole mm 50–3000, each once, sorted', () => {
+    expect(rollWidthsOf('740, 530 635;530')).toEqual([530, 635, 740]);
+    expect(rollWidthsOf([635, 530])).toEqual([530, 635]);
+    expect(rollWidthsOf('')).toEqual([]);
+    expect(() => rollWidthsOf('530, 63.5')).toThrow('A roll width is whole mm from 50 to 3000');
+    expect(() => rollWidthsOf('20')).toThrow('A roll width is whole mm from 50 to 3000');
+  });
+
+  const rolled = (p: Partial<FinishJob>, film: FilmStandard = { ...THERMAL, rollWidthsMm: [520, 530, 635] }) =>
+    finishOf(job({ roll: { rule: DEFAULT_FILM_ROLL, sheet: { widthIn: 20, lengthIn: 30 } }, passes: [pass({ kind: 'lamination', option: 'Thermal Matte', films: [film] })], ...p }));
+
+  test('the film is the roll\'s width × the sheet\'s other side, and the row says which roll', () => {
+    // 20 × 30 in: 508 mm across → 520 mm roll (+12) × 762 mm = 0.39624 m²; 1,000 × 0.39624 × 24 × 0.96 × 1.03 = 9,403.25 g → 9.404, + 1.5
+    const done = rolled({});
+    expect(done.lines[0]).toMatchObject({ itemId: 'thermal', quantity: 10.904 });
+    expect(done.lines[0].specification).toContain('1,000 sheets × 520 mm roll × 762 mm × 24 µm');
+    expect(done.rows[0]).toMatchObject({ why: null, note: '520 mm roll: the sheet\'s 508 mm side + 12 mm' });
+    expect(done.notes).toEqual([]);
+    // Only wider rolls than the window: the nearest wider, and the row says so
+    expect(rolled({}, { ...THERMAL, rollWidthsMm: [635] }).rows[0].note).toBe('635 mm roll: the sheet\'s 508 mm side + 127 mm (none stocked within 10–20 mm wider: the nearest wider)');
+  });
+
+  test('no widths, no sheet size, no roll wide enough: worked out on the area, and said', () => {
+    const none = rolled({}, THERMAL);
+    expect(none.lines[0].quantity).toBe(finishOf(job({ passes: [pass({ kind: 'lamination', option: 'Thermal Matte', films: [THERMAL] })] })).lines[0].quantity);
+    expect(none.rows[0].why).toBe('24 Mic Thermal Matte BOPP (Thermal Matte, front): no roll widths stocked (Master › Coating & Lamination), so its film is worked out on the sheet\'s area');
+    const unknown = rolled({ cut: 2, roll: { rule: DEFAULT_FILM_ROLL, sheet: null } });
+    expect(unknown.rows[0].why).toContain('the printing sheet\'s size isn\'t known (the paper cut in 2, no PDF read)');
+    const narrow = rolled({}, { ...THERMAL, rollWidthsMm: [400, 510] });
+    expect(narrow.rows[0].why).toContain('no stocked roll is 10 mm wider than the sheet\'s 508 mm side (rolls: 400, 510 mm)');
+  });
+});
+
+describe('the drip-off coating: drain-back and its own plate', () => {
+  test('the dead-load says how much is expected back; the coating plate is named', () => {
+    const done = finishOf(job({ passes: [pass({ option: 'Dripoff', needsPlate: true, glossSqm: 0.1, coats: [{ ...PRIMER, drainRecoveryPct: 0 }, { ...TOPCOAT, drainRecoveryPct: 80 }] })] }));
+    const top = done.lines.find((l) => l.itemId === 'varnish');
+    expect(top?.specification).toContain('+ 3 Kg dead-load (pan or duct), once for the job (about 2.4 Kg expected back, 80% drain-back)');
+    expect(done.lines.find((l) => l.itemId === 'primer')?.specification).not.toContain('expected back');
+    expect(done.rows.find((r) => r.itemId === 'varnish')?.note).toBe('dead-load 3 Kg once, about 2.4 Kg expected back (80% drain-back); its own coating plate (Process Approval › Coating Plate)');
+    expect(done.rows.find((r) => r.itemId === 'primer')?.note).toBe('dead-load 1.25 Kg once; its own coating plate (Process Approval › Coating Plate)');
+    // A running job's more sheets: no dead-load, no drain-back
+    const more = finishOf(job({ withFixed: false, passes: [pass({ coats: [{ ...GLOSS_UV, drainRecoveryPct: 80 }] })] }));
+    expect(more.lines[0].specification).not.toContain('drain-back');
+    expect(more.rows[0].note).toBeNull();
   });
 });

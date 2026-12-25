@@ -35,17 +35,14 @@ beforeEach(async () => {
   s = await buyingSetup(app, owner, http);
 });
 
-/** A job's MR as the Job Card makes it, approved with the review off */
-const jobMr = async (itemId: string, quantity: number, uom: string) => s.inT(async (ctx) => {
-  const job = randomUUID();
-  await app.get(DocumentService).register(ctx, { id: job, docType: 'TJOB', companyId: s.t.companyId, plantId: s.t.ahd });
-  const id = randomUUID();
-  await app.get(DocumentService).register(ctx, { id, docType: 'JMD', companyId: s.t.companyId, plantId: s.t.ahd, number: `JMD-${id.slice(0, 6)}`, from: { id: job, relation: 'material_demand' } });
-  await mrs().syncDemand(ctx, { id, companyId: s.t.companyId, plantId: s.t.ahd, jobDocId: job, requiredBy: inDays(14), lines: [{ itemId, quantity, uom, specification: 'Test job' }] });
-  await app.get(DocumentService).transition(ctx, { id, action: 'request' });
-  await app.get(DocumentService).transition(ctx, { id, action: 'approve' });
-  return mrs().get(ctx, id);
-});
+/** A job's MR (mrType job, on a test job), submitted and approved line by line in its review */
+const jobMr = async (itemId: string, quantity: number, uom: string) => {
+  const job = await s.inT(async (ctx) => { const id = randomUUID(); await app.get(DocumentService).register(ctx, { id, docType: 'TJOB', companyId: s.t.companyId, plantId: s.t.ahd }); return id; });
+  const mr = await s.inT((ctx) => mrs().create(ctx, { mrType: 'job', plantId: s.t.ahd, jobDocId: job, lines: [{ itemId, quantity, uom }] }), 'ravi');
+  await s.inT((ctx) => mrs().submit(ctx, mr.id), 'ravi');
+  await s.inT(async (ctx) => mrs().review(ctx, await s.who('meena'), mr.id, mr.lines.map((l) => ({ lineId: l.id, decision: 'approve' as const }))), 'meena');
+  return s.inT((ctx) => mrs().get(ctx, mr.id));
+};
 const figuresOf = async (mrId: string) => (await s.inT((ctx) => mrs().figures(ctx, mrId)))[0].figures;
 const policy = (itemId: string, buyingType: string) => s.inT(async (ctx) => app.get(PlanningPolicyService).save(ctx, undefined, { companyId: s.t.companyId, itemId, buyingType, effectiveFrom: inDays(0) } as never));
 const floor = (itemId: string) => owner.query(`update items set stock_section = 'floor' where id = $1`, [itemId]);

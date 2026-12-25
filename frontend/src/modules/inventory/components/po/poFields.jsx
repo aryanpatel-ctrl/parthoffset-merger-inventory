@@ -3,13 +3,12 @@
  * edit, so the page does not move when it switches. Read lists every field ("—" when empty, FieldGrid
  * emptyText); edit makes the fields the PO allows editable (usePoEditor flags) and keeps the others as text.
  */
-import { Link, Select, Text } from "@chakra-ui/react";
+import { Link, Text } from "@chakra-ui/react";
 import { Link as RouterLink } from "react-router-dom";
 import CustomSelect from "../../../../shared/components/forms/CustomSelect";
 import { formatDate } from "../../../../shared/doc";
 import { getTodayForInput } from "../../../../utils/dateHelpers";
 import { amendedFromOf, docUrlOf, viewUrlOf } from "../../utils/docLifecycle";
-import { jobCardNoOf } from "./poForm";
 import PoSupplierSelect from "./PoSupplierSelect";
 
 const idOf = (v) => String((v && typeof v === "object" ? v._id : v) || "");
@@ -35,37 +34,25 @@ export function poFieldColumns({ po, editor, labelOf, options, onAddSupplier }) 
 
   const mr = po.materialRequisition && typeof po.materialRequisition === "object" ? po.materialRequisition : null;
   const amendedFrom = amendedFromOf(po, "po");
-  const picked = editor?.jobCard?.pickedMr;
-  const jobCardNo = picked?.jobCardNo || jobCardNoOf(mr?.jobCard);
+  const picked = editor?.mrPick?.pickedMr;
   const mrId = idOf(po.materialRequisition);
 
-  // Job Card: read-only once the PO has an MR or an RFQ; a direct PO may pick one (its MR's lines are loaded)
-  const jobCardField = editor?.flags?.canPickJobCard && !picked
-    ? {
-      name: "jobCard", label: "Job Card No", type: "custom",
-      render: () => (
-        <CustomSelect
-          placeholder={editor.jobCard.loading ? "Loading…" : editor.jobCard.list.length ? "Select Job Card" : "No Job Card with items to buy"}
-          value={editor.jobCard.picked}
-          onChange={(e) => e.target.value && editor.jobCard.pickJobCard(e.target.value)}
-          isSearchable
-          isLoading={editor.jobCard.loading}
-        >
-          {editor.jobCard.list.map((jc) => <option key={jc._id} value={jc._id}>{jc.jobCardNo}</option>)}
-        </CustomSelect>
-      ),
-    }
-    : { name: "jobCard", label: "Job Card No", editable: false, value: jobCardNo };
-  // Several MRs on the Job Card picked: the MR to order against
-  const mrField = editing && editor.jobCard.picked && !picked && editor.jobCard.mrs.length > 1
+  // Material Requisition: read-only once the PO has an MR or an RFQ; a direct PO may pick an approved MR (its lines are loaded)
+  const mrField = editor?.flags?.canPickMr && !picked
     ? {
       name: "materialRequisition", label: "Material Requisition", type: "custom",
       render: () => (
-        <Select aria-label="Material Requisition" placeholder="Select MR" value="" onChange={(e) => e.target.value && editor.jobCard.pickMr(e.target.value)}>
-          {editor.jobCard.mrs.map((m) => (
+        <CustomSelect
+          placeholder={editor.mrPick.loading ? "Loading…" : editor.mrPick.list.length ? "Select MR" : "No MR with items to buy"}
+          value=""
+          onChange={(e) => e.target.value && editor.mrPick.pickMr(e.target.value)}
+          isSearchable
+          isLoading={editor.mrPick.loading}
+        >
+          {editor.mrPick.list.map((m) => (
             <option key={m._id} value={m._id}>{m.requisitionNo || m.mrNumber}{m.requiredDate ? ` · needed ${formatDate(m.requiredDate)}` : ""}</option>
           ))}
-        </Select>
+        </CustomSelect>
       ),
     }
     : {
@@ -93,7 +80,7 @@ export function poFieldColumns({ po, editor, labelOf, options, onAddSupplier }) 
   // payment terms; the rest shows only when it has something (the supplier's promise, a revision, the supplier's
   // reference, the PO it was amended from, why it needs approval). The supplier's GSTIN / address / contact come from
   // the supplier (kept on the PO and its print), the MR, RFQ and Quotation Review are linked in the head; while editing
-  // a PO made by hand, its Job Card (and MR) can still be picked
+  // a PO made by hand, its MR can still be picked
   const header = [
     [
       {
@@ -107,7 +94,6 @@ export function poFieldColumns({ po, editor, labelOf, options, onAddSupplier }) 
       },
       // The supplier's promise (from its confirmation), only once there is one
       { name: "confirmedDeliveryDate", label: "Promised by supplier", editable: false, hideEmpty: true, value: formatDate(po.confirmedDeliveryDate) },
-      editing && editor?.flags?.canPickJobCard ? jobCardField : null,
       editing && mrField.type === "custom" ? mrField : null,
     ].filter(Boolean),
     [

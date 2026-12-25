@@ -1,4 +1,4 @@
-import { StatusTabs } from "../../modules/manufacturing/components/JobSheetParts";
+import { StatusTabs } from "../../shared/list/StatusParts";
 
 /**
  * The Active | Inactive tabs of a master list (the same tabs as Machine): Active the records in use, Inactive the ones

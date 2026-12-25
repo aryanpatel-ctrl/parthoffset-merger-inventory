@@ -1,7 +1,6 @@
 import { CLIENT_MAX_FACTORIES, MAX_FACTORIES } from './domain/parties';
 import { DEFAULT_TIME_ZONE } from '../../common/local-dates';
 import { Module, OnModuleInit } from '@nestjs/common';
-import { jobCardMaterials } from '../../db/schema';
 import { z } from 'zod';
 import { DocumentTypeRegistry } from '../../core/documents/document-types';
 import { SettingsService } from '../../core/settings/settings.service';
@@ -18,10 +17,11 @@ import { MachinesService, PRESS_NEEDS_COLOURS } from './machines.service';
 import { MachineTypesService } from './machine-types.service';
 import { HolidayListsService } from './holiday-lists.service';
 import { ProcessMasterService } from './process-master.service';
+import { QcCheckListService } from './qc-check-list.service';
 import { MasterCodesService } from './master-codes.service';
 import { ManufacturingBaselineService } from './manufacturing-baseline.service';
 import { AddressUsageHooks } from './address-usage-hooks';
-import { ItemUsageHooks, rowsNaming } from './item-usage-hooks';
+import { ItemUsageHooks } from './item-usage-hooks';
 import { OperationStandardsService } from './operation-standards.service';
 import { MastersController } from './masters.controller';
 import { OrderMastersController } from './order-masters.controller';
@@ -39,7 +39,7 @@ import { RoutingsService } from './routings.service';
 import { ShiftsService } from './shifts.service';
 import { SuppliersService } from './suppliers.service';
 import { ToolingMastersController } from './tooling-masters.controller';
-import { ToolsService } from './tools.service';
+import { TOOL_RECEIVED_INSPECTION, ToolsService } from './tools.service';
 import { UnitsService } from './units.service';
 import { UnitConversionsService } from './unit-conversions.service';
 import { ItemAttributesService } from './item-attributes.service';
@@ -59,7 +59,7 @@ const ITEM_MASTERS = [ItemAttributesService, ItemVariantsService, ItemTaxTemplat
 // The parties' own masters (report 2026-12-01 items 12, 13, as ERPNext): Payment Term and Payment Terms Template; Address & Contacts
 const PARTY_MASTERS = [PaymentTermsService, AddressContactsService];
 const PRODUCTION_MASTERS = [MachinesService, MachineTypesService, HolidayListsService, ToolsService, RoutingsService, OperationTypesService, ReasonsService, ShiftsService, FloorPeopleService, OperationStandardsService,
-  ManufacturingBaselineService];
+  ManufacturingBaselineService, QcCheckListService];
 
 /**
  * Masters: the item master (every type) and suppliers (with their roles: material, tooling, job work); the order flow's
@@ -78,11 +78,9 @@ export class MastersModule implements OnModuleInit {
     private readonly types: DocumentTypeRegistry,
     private readonly tools: ToolsService,
     private readonly options: ProcessOptionsService,
-    private readonly usage: ItemUsageHooks,
   ) {}
 
   onModuleInit(): void {
-    this.usage.provide('Job Card materials', rowsNaming(jobCardMaterials, jobCardMaterials.itemId));
     // A master's readers see its change history (owner decision 2026-10-31): each master's own read right, held
     // anywhere, as its screen (GET /admin/documents/:id/changes); by the doc_type its change documents carry
     this.types.registerRecord({ type: 'ITEM', label: 'Item', readRights: ['item_read'] });
@@ -128,6 +126,8 @@ export class MastersModule implements OnModuleInit {
     // Authorised operator (owner 2026-12-21, plan.txt step 15): Start, Hand over and Production Planning take an operator
     // only for a machine they run and a process they hold a skill for that has not run out
     this.settings.define({ key: OPERATOR_CHECK, label: 'An operator runs only the machines and processes they are authorised for (their machines and skills, on Employees): refuse anyone else, or off', schema: z.enum(['refuse', 'off']), default: 'refuse', scopes: ['tenant', 'company', 'plant'] });
+    // The tool cycle (0330, the PDF: Inspect > Ready > Issued > Returned > Inspect): a new die, block or plate set is inspected before its first issue
+    this.settings.define({ key: TOOL_RECEIVED_INSPECTION, label: 'Tools (dies, blocks, plates) are inspected after they come in and after each job: on, or off (Ready at once)', schema: z.boolean(), default: false, scopes: ['tenant'] });
     this.settings.define({ key: CLIENT_MAX_FACTORIES, label: 'How many factory addresses a client may have (the main factory and its other units)', schema: z.number().int().min(1).max(20), default: MAX_FACTORIES, scopes: ['tenant'] });
     this.settings.define({ key: FINISHED_GOODS_HSN, label: 'HSN of the finished goods (a product\'s item is made with it; 481920: folding cartons)', schema: z.string().regex(/^\d{4}(\d{2}(\d{2})?)?$/).nullable(), default: '481920', scopes: ['tenant', 'company'] });
     this.settings.define({ key: CATEGORY_CODE_PREFIX, label: 'Category codes: the prefix the screens show them with (PARC-BO)', schema: z.string().regex(CODE_PREFIX, 'up to 10 letters, digits and dashes'), default: 'PARC-', scopes: ['tenant'] });

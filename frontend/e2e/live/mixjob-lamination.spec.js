@@ -1,7 +1,7 @@
 /**
  * The owner's real sheet (261030-F mix job on Ultima 300, 3000 copies; owner 2026-12-14: "test with this"): one product
- * of it booked again with Matte Thermal lamination, its Job Sheet given the real PDF, then its Job Card and MR, on the
- * screens; what the Job Sheet's ink, the Job Card's material list and the MR say is written to MIX_REPORT.
+ * of it booked again with Matte Thermal lamination, its Job Sheet given the real PDF, on the screens; what the Job
+ * Sheet's ink says is written to MIX_REPORT. (Its Job Card and MR went with production after the Job Sheet, 2026-12-24.)
  *
  * The sheet itself is a mix job of 5 products; since 2026-12-02 a Job Sheet is one product, so the one product here
  * stands for the sheet (ink and film per sheet do not change with how many products are on it).
@@ -36,6 +36,8 @@ test.describe.serial("The owner's mix-job sheet with lamination", () => {
     paperType: "Ultima", paper: { code: E.MIX_PAPER_CODE || "PAPM00376", name: "" }, cut: Number(E.MIX_CUT || 2),
     press: "KOMORI LITHRONE 640", boxStyle: "Crash Lock Bottom", pasting: "Side+Bottom", lamination: LAMINATION,
     poNo: `MIX/${TAG}`, artworkNo: `MIX-${TAG}`, sheetRef: `MX${TAG}`,
+    // The owner's sheet as the ArtWork's approved image (MIX_PNG: the PDF's page as a PNG under 2 MB)
+    artworkPng: E.MIX_PNG ? readFileSync(E.MIX_PNG) : undefined,
   };
   test.beforeAll(async () => {
     token = await signIn();
@@ -47,7 +49,7 @@ test.describe.serial("The owner's mix-job sheet with lamination", () => {
   });
   test.beforeEach(async ({ page }) => { await page.addInitScript((t) => window.localStorage.setItem("admin_accessToken", t), token); });
 
-  test("film linked, then order to MR on the screens", async ({ page }) => {
+  test("film linked, then order to Job Sheet on the screens", async ({ page }) => {
     test.setTimeout(30 * 60_000);
     expect(PDF, "MIX_PDF: the owner's PDF").toBeTruthy();
 
@@ -56,7 +58,7 @@ test.describe.serial("The owner's mix-job sheet with lamination", () => {
     const films = [...rowsOf(await api.get("/lamination-film", { status: 1, limit: 500 })), ...rowsOf(await api.get("/lamination-film", { status: "deleted", limit: 500 }).catch(() => []))];
     const film = films.find((f) => f.name === FILM);
     const option = rowsOf(await api.get("/lamination", { status: 1, limit: 500 })).find((o) => o.name === LAMINATION);
-    const item = rowsOf(await api.get("/job-card-generate/material-options", { search: FILM_ITEM })).find((i) => (i.itemName ?? i.name) === FILM_ITEM);
+    const item = rowsOf(await api.get("/master-items/material-options", { search: FILM_ITEM })).find((i) => (i.itemName ?? i.name) === FILM_ITEM);
     if (film.status !== 1) await api.put(`/lamination-film/${idOf(film)}`, { status: 1 });
     await api.put(`/lamination-film/${idOf(film)}`, {
       name: film.name, microns: film.microns, density: film.density, spoilagePct: film.spoilagePct, setupKg: film.setupKg, wetGlueGsm: film.wetGlueGsm,
@@ -70,6 +72,16 @@ test.describe.serial("The owner's mix-job sheet with lamination", () => {
     await page.screenshot({ path: `${SHOTS}/mix-1-film.png` });
     }
 
+    // MIX_RESUME_SOB: the order, SOB and approved ArtWork made by an earlier run: from its Lock on
+    const resume = E.MIX_RESUME_SOB ? rowsOf(await api.get("/sales-order-booking", { search: E.MIX_RESUME_SOB, limit: 5 })).find((s) => s.sobNo === E.MIX_RESUME_SOB) : null;
+    if (E.MIX_RESUME_SOB) {
+      expect(resume, `SOB ${E.MIX_RESUME_SOB}`).toBeTruthy();
+      Object.assign(job, { sobId: idOf(resume), sobNo: resume.sobNo });
+      const aw = await api.get(`/art-work/by-sob/${job.sobId}`);
+      Object.assign(job, { artworkId: idOf(rowsOf(aw)[0] || aw), artworkNoDoc: (rowsOf(aw)[0] || aw).artWorkNo });
+      out(`## Resumed from ${job.sobNo}, ${job.artworkNoDoc}`);
+      say(page, "3 ArtWork Lock");
+    } else {
     say(page, `1 Order Received: ${job.product.name}, ${job.quantity}`);
     out(`\n## Order\n${await S.createOrder(page, api, job)}`);
     say(page, `2 Sales Order Booking, ${[LAMINATION, COATING].filter(Boolean).join(" and ") || "no finish"} on the front`);
@@ -84,6 +96,7 @@ test.describe.serial("The owner's mix-job sheet with lamination", () => {
     out(`SOB front lamination: ${JSON.stringify(sob.frontLamination)}; front coating: ${JSON.stringify(sob.frontCoating)}`);
     say(page, "3 ArtWork");
     out(await S.approveArtwork(page, api, job));
+    }
 
     // 4 Job Sheet: as the live run, with the real PDF and the cut typed
     say(page, "4 Job Sheet with the real PDF");
@@ -127,20 +140,8 @@ test.describe.serial("The owner's mix-job sheet with lamination", () => {
     await expect.poll(async () => (await api.get(`/job-sheet-preparation/${job.sheetId}`)).jobSheetStatus, { timeout: 60_000 }).toBe("complete");
     const done = await api.get(`/job-sheet-preparation/${job.sheetId}`);
     out(`Job Sheet ${job.sheetRef}: ${done.jobSheetQuantity} sheets, cut ${done.paperCut}, size ${done.jobSize}`);
-
-    say(page, "5 Job Card and MR");
-    out(`\n## Job Card and MR\n${await S.makeJobCard(page, api, job)}`);
-    await page.goto(`/admin/manufacturing/production-planning/edit/${job.cardId}`);
+    await page.reload();
     await page.waitForLoadState("networkidle");
-    await page.waitForTimeout(2000);
-    await page.screenshot({ path: `${SHOTS}/mix-3-plan.png`, fullPage: true });
-    const mr = await api.get(`/inventory/material-requisition/${job.mrId}`);
-    out(`\n## MR ${job.mrNo} lines`);
-    for (const l of mr.items ?? []) out(`- ${l.itemName}: ${l.quantity ?? l.requestedQty} ${l.unit ?? ""}${l.note || l.remarks ? ` (${l.note || l.remarks})` : ""}`);
-    await page.goto(`/admin/inventory/material-requisition/${job.mrId}`);
-    await page.waitForLoadState("networkidle");
-    await page.waitForTimeout(2000);
-    await page.screenshot({ path: `${SHOTS}/mix-4-mr.png`, fullPage: true });
-    out(`\nJob Card id ${job.cardId}, MR id ${job.mrId}`);
+    await page.screenshot({ path: `${SHOTS}/mix-3-jobsheet-complete.png`, fullPage: true });
   });
 });

@@ -76,27 +76,6 @@ test("a side takes only a PDF; the result shows beside the images, stays after a
   await expect(box).toHaveCount(0);
 });
 
-test("the Job Card shows the same ink as its Job Sheet", async ({ page, seed, api }) => {
-  const m = await seed.seedOrderMasters();
-  const sheet = await pendingSheet(api, m);
-  await page.goto(`/admin/job-sheet-preparation/update/${idOf(sheet)}`);
-  await page.locator("#front").setInputFiles({ name: "job.pdf", mimeType: "application/pdf", buffer: jobPdf() });
-  await expect(page.getByTestId("ink-total")).toBeVisible({ timeout: 30000 });
-  const total = await page.getByTestId("ink-total").innerText();
-
-  const doc = await api.get(`/job-sheet-preparation/${idOf(sheet)}`);
-  const artWork = doc.artWorkDetails[0].artWorkId;
-  await api.patch(`/art-work/${artWork}`, {
-    nvz: ["No"], artworkImage: "https://res.cloudinary.com/demo/image/upload/final-artwork.jpg", artWorkStatus: "complete",
-    sendForApproval: { status: "no" }, correctionInformation: { correctionRequire: "no", markAsFinalRevision: true },
-  });
-  await api.patch(`/job-sheet-preparation/${idOf(sheet)}`, { jobSheetStatus: "complete", withoutPdfReason: "No imposed PDF in this test" });
-  const made = await api.post(`/job-sheet-preparation/create-job-card/${idOf(sheet)}`, {});
-  await page.goto(`/admin/job-card-generate/view/${idOf(made.jobCard)}`);
-  await expect(page.getByTestId("job-card-ink")).toContainText("PANTONE 289 C", { timeout: 20000 });
-  await expect(page.getByTestId("job-card-ink").getByTestId("ink-total")).toHaveText(total);
-});
-
 test("a new Job Sheet can't be made without its Front PDF", async ({ page }) => {
   await page.goto("/admin/job-sheet-preparation/create");
   await expect(page.getByTestId("ink-calculator")).toHaveCount(0);

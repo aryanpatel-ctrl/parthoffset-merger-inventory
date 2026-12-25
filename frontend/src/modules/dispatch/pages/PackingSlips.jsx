@@ -5,7 +5,7 @@ import { Text } from "@chakra-ui/react";
 import ListingLayout from "../../../Admin/layouts/ListingLayout";
 import { usePermission } from "../../../hooks/usePermission";
 import { formatNumber } from "../../../shared/doc/format.js";
-import { StatusBadge, StatusTabs } from "../../manufacturing/components/JobSheetParts";
+import { StatusBadge, StatusTabs } from "../../../shared/list/StatusParts";
 
 /** One tab per status (the tabs a Packing Slip needs, no status dropdown) */
 const TABS = {

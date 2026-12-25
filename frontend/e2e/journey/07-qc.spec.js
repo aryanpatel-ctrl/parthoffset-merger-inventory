@@ -198,7 +198,8 @@ test("Reset QC before posting: the inspector's result is undone (Pending QC agai
 // Post pressed twice at the same moment: no screen in it; Complete QC posts at once, and two at once are one posting in
 // backend/test/grn-qc.test.ts ("two receipts at once … two QCs at once: one is recorded"), 2026-12-22
 
-test("Ream receipt rejected in part: 2 Ream received, ½ Ream rejected → 750 Sheets usable, 250 Sheets in quarantine, return ½ Ream at ₹4,750", async ({ team, admin, seed }) => {
+// needs the rebuilt production step (2026-12-24): the Sheets MR is a Job Card's paper
+test.skip("Ream receipt rejected in part: 2 Ream received, ½ Ream rejected → 750 Sheets usable, 250 Sheets in quarantine, return ½ Ream at ₹4,750", async ({ team, admin, seed }) => {
   test.info().annotations.push({ type: "proves", description: "Quantities bought in Ream are inspected in Ream and land in stock and quarantine in Sheets through the paper master." });
   const p = { requester: await team.api("requester"), approver: await team.api("approver"), buyer: await team.api("buyer") };
   const jc = await seed.seedJobCard({ sheets: 1000 });

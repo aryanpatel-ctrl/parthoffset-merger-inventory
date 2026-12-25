@@ -48,10 +48,7 @@ export class CompatJobWorkerController {
     const list = (await ctx.tx.execute<Record<string, unknown> & { id: string; ops: string[] | null }>(sql`
       select s.id, s.code, s.name, s.phone, s.contact_name as "contactName", s.gst_registration_type as "gstRegistrationType", s.gstin, s.address, s.city, s.state,
         s.pincode, s.email, s.status,
-        (select array(select distinct x from (
-          select unnest(m.operation_kinds) as x from machines m where m.supplier_id = s.id and m.outside
-          union select c.operation from operation_cards c where c.supplier_id = s.id) u)) as ops,
-        (select count(*)::int from subcontracting_orders o join documents d on d.id = o.id where o.supplier_id = s.id and d.status not in ('cancelled', 'closed', 'completed')) as "openOrders"
+        (select array(select distinct x from (select unnest(m.operation_kinds) as x from machines m where m.supplier_id = s.id and m.outside) u)) as ops
       from suppliers s where ${where} order by s.name limit ${paging.limit} offset ${paging.offset}`)).rows;
     const [{ total }] = (await ctx.tx.execute<{ total: number }>(sql`select count(*)::int as total from suppliers s where ${where}`)).rows;
     const kinds = await this.opTypes.catalogue(ctx);

@@ -1,7 +1,21 @@
 {
   "note": "Lifecycle actions of document types that no test takes yet (scripts/test-parallel.mjs). Only shrinks: a new action comes with its test.",
   "actions": [
-    "JMD.ask_more",
-    "PO.reopen_received"
-  ]
+    "PO.reopen_received",
+    "PRQ.approve",
+    "PRQ.cancel",
+    "PRQ.close",
+    "PRQ.fulfil",
+    "PRQ.hold",
+    "PRQ.reject",
+    "PRQ.reopen",
+    "PRQ.submit",
+    "PRQ.unfulfil",
+    "PRQ.withdraw",
+    "PRQ.withdraw_approval"
+  ],
+  "why": {
+    "PO.reopen_received": "unreachable (report 2026-12-22 \u00a712.4)",
+    "PRQ.*": "unreachable since 0325 (2026-12-24): a Purchase Requisition was made only by the old planning (MRP), removed with the old manufacturing; the type stays so old PRQs still open"
+  }
 }

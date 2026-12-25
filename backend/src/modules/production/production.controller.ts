@@ -9,12 +9,10 @@ import { Ctx, DbService } from '../../db/db.service';
 import { sendListExport } from '../../integration/excel/list-export';
 import { Auth, RequirePermission } from '../auth/auth.guard';
 import { scopeOfAny } from '../../core/authz/data-scope';
-import { JobCardInput, JobCardListQuery, JobCardService } from './job-card.service';
 import { JobSheetInput, JobSheetListQuery, JobSheetService } from './job-sheet.service';
 
-/** The current app's rights: jobSheetPreparation_* for Job Sheets, jobcardgenerate_* for Job Cards; cancel is the _delete right */
+/** The current app's rights: jobSheetPreparation_* for Job Sheets; cancel is the _delete right */
 const SHEET = 'jobSheetPreparation';
-const CARD = 'jobcardgenerate';
 
 class Base {
   constructor(protected readonly db: DbService, protected readonly docs: DocumentService) {}
@@ -114,93 +112,5 @@ export class JobSheetController extends Base {
   @RequirePermission(`${SHEET}_delete`)
   async cancel(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
     return ok('Job Sheet cancelled', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${SHEET}_delete`); return this.sheets.cancel(ctx, id, body?.reason || ''); }));
-  }
-}
-
-/** Job Cards: made from a complete Job Sheet, edited, completed, cancelled, revoked; their MR and their material */
-@Controller('admin/job-cards')
-export class JobCardController extends Base {
-  constructor(db: DbService, docs: DocumentService, private readonly cards: JobCardService) {
-    super(db, docs);
-  }
-
-  @Post()
-  @RequirePermission(`${CARD}_create`)
-  async create(@Auth() who: Principal, @Body() body: { jobSheetId?: string; number?: string | null; notes?: string | null }) {
-    return ok('Job Card made', await this.run(who, async (ctx) => {
-      if (body?.jobSheetId) await this.owned(ctx, who, body.jobSheetId, `${CARD}_create`);
-      return this.cards.generate(ctx, body || {});
-    }));
-  }
-
-  /**
-   * ?q, status (cancelled: the current app's Cancelled Records), fromDate / toDate (made on), paperItemId, plantId,
-   * jobSheetId; the plants where the caller may read Job Cards
-   */
-  @Get()
-  @RequirePermission(`${CARD}_read`)
-  async list(@Auth() who: Principal, @Query() query: JobCardListQuery) {
-    return ok('Job Cards', await readFor(this.db, who, (ctx) => this.cards.list(ctx, query, scopeOfAny(who, [`${CARD}_read`]), pagingOf(query))));
-  }
-
-  /** The list as the current app's Job Card download (JobCardReport.xlsx): the same query, every row */
-  @Get('export')
-  @RequirePermission(`${CARD}_read`)
-  async export(@Auth() who: Principal, @Query() query: JobCardListQuery, @Res() res: Response) {
-    const page = await readFor(this.db, who, (ctx) => this.cards.list(ctx, query, scopeOfAny(who, [`${CARD}_read`]), EXPORT_PAGING));
-    await sendListExport(res, 'jobCard', page.data);
-  }
-
-  /** The list's tab counts (the current app's /counts): the same query, plant scope and right; each tab as the list gives it */
-  @Get('counts')
-  @RequirePermission(`${CARD}_read`)
-  async counts(@Auth() who: Principal, @Query() query: JobCardListQuery) {
-    return ok('Job Card counts', await readFor(this.db, who, (ctx) => this.cards.counts(ctx, query || {}, scopeOfAny(who, [`${CARD}_read`]))));
-  }
-
-  @Get(':id')
-  @RequirePermission(`${CARD}_read`)
-  async get(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
-    return ok('Job Card', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${CARD}_read`); return this.cards.get(ctx, id); }));
-  }
-
-  @Get(':id/flow')
-  @RequirePermission(`${CARD}_read`)
-  async flowOf(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
-    return ok('Document flow', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${CARD}_read`); return this.docs.flow(ctx, id); }));
-  }
-
-  /** The material it needs, live: needed, asked, issued, on hand, reserved (for it, for others), free, short */
-  @Get(':id/materials')
-  @RequirePermission(`${CARD}_read`)
-  async materials(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {
-    return ok('Material for the Job Card', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${CARD}_read`); return this.cards.materials(ctx, id); }));
-  }
-
-
-  @Patch(':id')
-  @RequirePermission(`${CARD}_update`)
-  async update(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: JobCardInput) {
-    return ok('Job Card updated', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${CARD}_update`); return this.cards.update(ctx, id, body || {}); }));
-  }
-
-  @Post(':id/cancel')
-  @RequirePermission(`${CARD}_delete`)
-  async cancel(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
-    return ok('Job Card cancelled', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${CARD}_delete`); return this.cards.cancel(ctx, id, body?.reason || ''); }));
-  }
-
-  /** A cancelled card back to open (the one who may cancel may take it back) */
-  @Post(':id/revoke')
-  @RequirePermission(`${CARD}_delete`)
-  async revoke(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { reason?: string }) {
-    return ok('Job Card revoked', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${CARD}_delete`); return this.cards.revoke(ctx, id, body?.reason); }));
-  }
-
-  /** The order increase: the card and its demand grow with its order */
-  @Post(':id/order-increase')
-  @RequirePermission(`${CARD}_update`)
-  async orderIncrease(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string, @Body() body: { orderId?: string }) {
-    return ok('Job Card grown with its order', await this.run(who, async (ctx) => { await this.owned(ctx, who, id, `${CARD}_update`); return this.cards.orderIncrease(ctx, who, id, body || {}); }));
   }
 }

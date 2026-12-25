@@ -5,7 +5,7 @@ import { Ctx, DbService } from '../../../db/db.service';
 import { debitNotes, gateEntries, grns, purchaseReturns } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { PurchaseReturnService } from '../../../modules/receiving/purchase-return.service';
-import { CompatController, CompatError, oldOk } from '../../compat-http';
+import { CompatController, oldOk } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
 import { idIn, people, run } from '../shared';
 import { oldActivity } from './old-receiving';

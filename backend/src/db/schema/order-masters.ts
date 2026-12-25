@@ -144,6 +144,10 @@ export const products = pgTable('products', {
   boxStyleId: uuid('box_style_id'),
   boardDirection: text('board_direction'),
   ups: integer('ups'),
+  // Its packing (0319, Rev3 packing by pack size): the packing item (its shipper carton) and the pieces usually in one
+  // pack. The item's foreign key (tenant, item) is in 0319 only: items' schema file imports this one
+  packingItemId: uuid('packing_item_id'),
+  piecesPerPack: integer('pieces_per_pack'),
   // The agreed rate per piece, and the last change of it (why, from when, made where)
   // Up to 4 decimals: per-piece rates such as ₹0.185 (owner decision 2026-11-03)
   rate: numeric('rate', { precision: 18, scale: 4 }),
@@ -164,11 +168,14 @@ export const products = pgTable('products', {
   check('products_status', sql`${t.status} in (0, 1)`),
   uniqueIndex('products_tenant_code').on(t.tenantId, t.code),
   check('products_ups', sql`${t.ups} is null or ${t.ups} between 1 and 500`),
+  check('products_pieces_per_pack', sql`${t.piecesPerPack} is null or ${t.piecesPerPack} between 1 and 100000`),
   foreignKey({ name: 'products_category_fk', columns: [t.tenantId, t.categoryId], foreignColumns: [categories.tenantId, categories.id] }),
   foreignKey({ name: 'products_client_fk', columns: [t.tenantId, t.clientId], foreignColumns: [clients.tenantId, clients.id] }),
   foreignKey({ name: 'products_box_style_fk', columns: [t.tenantId, t.boxStyleId], foreignColumns: [processOptions.tenantId, processOptions.id] }),
   index('products_tenant_client').on(t.tenantId, t.clientId),
   index('products_tenant_category').on(t.tenantId, t.categoryId),
+  // The packing item's key (its FK is in 0319, items are not imported here)
+  index('products_packing_item_id_fk_idx').on(t.tenantId, t.packingItemId),
   // One active product per name, category and client
   uniqueIndex('products_tenant_active_name').on(t.tenantId, sql`lower(${t.name})`, t.categoryId, t.clientId).where(sql`status = 1`),
 ]);
@@ -188,6 +195,13 @@ export const processOptions = pgTable('process_options', {
   needsPlate: boolean('needs_plate').notNull().default(false),
   /** A lamination that is a base (Silver) or a finish laid over one (Thermal, Velvet); none: on its own */
   role: text('role'),
+  /**
+   * A pasting option's glue as so many side seams (Side 1, Side + Bottom 2.2: a crash-lock), and its glue item (owner's
+   * master-table PDF, 0318). Null: not set. The item's foreign key (tenant, item) is in 0318 only: items' schema file
+   * imports this one
+   */
+  glueFactor: numeric('glue_factor', { precision: 5, scale: 2 }),
+  glueItemId: uuid('glue_item_id'),
   /** The categories it is offered for (none: every category) */
   categoryIds: uuid('category_ids').array().notNull().default(sql`'{}'::uuid[]`),
   status: integer('status').notNull().default(1),
@@ -199,5 +213,8 @@ export const processOptions = pgTable('process_options', {
   check('process_options_status', sql`${t.status} in (0, 1)`),
   uniqueIndex('process_options_tenant_kind_name').on(t.tenantId, t.kind, sql`lower(${t.name})`),
   uniqueIndex('process_options_tenant_kind_code').on(t.tenantId, t.kind, t.code).where(sql`${t.code} is not null`),
+  check('process_options_glue_only_pasting', sql`(${t.glueFactor} is null and ${t.glueItemId} is null) or (${t.kind} = 'pesting' and (${t.glueFactor} is null or (${t.glueFactor} >= 0 and ${t.glueFactor} <= 10)))`),
+  // The glue item's key (its FK is in 0318)
+  index('process_options_glue_item_id_fk_idx').on(t.tenantId, t.glueItemId),
   check('process_options_role', sql`${t.role} is null or (${t.kind} = 'lamination' and ${t.role} in ('base', 'finish'))`),
 ]);

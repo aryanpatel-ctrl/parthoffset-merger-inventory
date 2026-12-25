@@ -63,6 +63,7 @@ const useClickLock = () => {
  * @param {{label,onClick,isLoading?,isDisabled?,tooltip?,shortcut?}} primaryAction
  * @param {{label,onClick,isLoading?,isDisabled?,tooltip?,danger?}} secondaryAction  (danger: red, e.g. Reject next to Approve)
  * @param {Array<{label,onClick,danger?,hidden?}>} extraActions - more plain buttons before the secondary one (no menu)
+ * Each action may carry testId (its button's data-testid)
  * @param {Array<{label,onClick,danger?,hidden?}>} actionsMenu - workflow transitions (Approve…, Reject…)
  * @param {Array<{label, items: Array<{label,onClick,hidden?}>, isPrimary?}>} groups - "Create ▾" and similar
  * @param {Array<{label,onClick,shortcut?,danger?,divider?,hidden?}>} menu - the ⋯ menu
@@ -224,6 +225,7 @@ export default function DocHeader({
             isLoading={item.isLoading}
             isDisabled={busy || item.isDisabled}
             title={item.isDisabled ? item.tooltip : undefined}
+            data-testid={item.testId}
           >
             {item.label}
           </Button>
@@ -239,6 +241,7 @@ export default function DocHeader({
             isLoading={secondaryAction.isLoading}
             isDisabled={busy || secondaryAction.isDisabled}
             title={secondaryAction.isDisabled ? secondaryAction.tooltip : undefined}
+            data-testid={secondaryAction.testId}
           >
             {secondaryAction.label}
           </Button>
@@ -275,6 +278,7 @@ export default function DocHeader({
                 onClick={lock("primary", primaryAction.onClick)}
                 isLoading={primaryAction.isLoading}
                 isDisabled={primaryAction.isDisabled || (busy && !primaryAction.isLoading)}
+                data-testid={primaryAction.testId}
               >
                 {primaryAction.label}
               </Button>

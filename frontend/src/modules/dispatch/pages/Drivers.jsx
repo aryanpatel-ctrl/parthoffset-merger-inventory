@@ -7,7 +7,7 @@ import { usePermission } from "../../../hooks/usePermission";
 import { useDocAction } from "../../../shared/doc/useFlowDoc";
 import { formatDate } from "../../../shared/doc/format.js";
 import ErpDialog from "../../../shared/erp/ErpDialog";
-import { StatusBadge, StatusTabs } from "../../manufacturing/components/JobSheetParts";
+import { StatusBadge, StatusTabs } from "../../../shared/list/StatusParts";
 import { Field } from "./Vehicles";
 
 /** ERPNext's Driver Status */

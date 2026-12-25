@@ -248,7 +248,7 @@ export class DocumentService {
    * required and missing, or (for actions like cancel) while a document made from it is still open. `payload`: more
    * for its event '<type>.<action>' (how a PO was sent and to whom it is copied, for the mailer)
    */
-  async transition(ctx: Ctx, { id, action, reason, payload }: { id: string; action: string; reason?: string; payload?: Record<string, unknown> }) {
+  async transition(ctx: Ctx, { id, action, reason, payload, ignoreOpen }: { id: string; action: string; reason?: string; payload?: Record<string, unknown>; ignoreOpen?: string[] }) {
     const res = await ctx.tx.execute<{ doc_type: string; number: string | null; status: string; company_id: string }>(sql`select doc_type, number, status, company_id from documents where id = ${id} for update`);
     const doc = res.rows[0];
     if (!doc) throw new DomainError('Document not found', 404);
@@ -256,7 +256,8 @@ export class DocumentService {
     const label = this.labelOf(doc.doc_type, doc.number);
     const to = nextStatus(def.lifecycle, doc.status, action, label, reason);
     if (def.lifecycle.actions[action].requiresNoOpenSuccessors) {
-      const open = await this.openSuccessors(ctx, id);
+      // `ignoreOpen`: document types below it that do not hold this action (an MR closes with a Purchase Return open)
+      const open = (await this.openSuccessors(ctx, id)).filter((o) => !ignoreOpen?.includes(o.docType));
       if (open.length) {
         const what = def.lifecycle.actions[action].label || action;
         throw new DomainError(`Can't ${what} ${label}: ${open.map((o) => `${o.label} (${o.status.replace(/_/g, ' ')})`).join(', ')} ${open.length > 1 ? 'are' : 'is'} still open. Deal with ${open.length > 1 ? 'them' : 'it'} first.`, 409);

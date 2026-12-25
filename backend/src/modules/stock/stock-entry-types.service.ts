@@ -73,8 +73,7 @@ export class StockEntryTypesService {
       createdAt: stockEntryTypes.createdAt, updatedAt: stockEntryTypes.updatedAt,
       // (the outer row named in full: a column alone would be read as the subquery's own)
       documents: sql<number>`(
-        (select count(*) from stock_entries x where x.stock_entry_type_id = "stock_entry_types"."id") + (select count(*) from stock_transfers x where x.stock_entry_type_id = "stock_entry_types"."id")
-        + (select count(*) from job_work_challans x where x.stock_entry_type_id = "stock_entry_types"."id") + (select count(*) from production_receipts x where x.stock_entry_type_id = "stock_entry_types"."id"))::int`,
+        (select count(*) from stock_entries x where x.stock_entry_type_id = "stock_entry_types"."id") + (select count(*) from stock_transfers x where x.stock_entry_type_id = "stock_entry_types"."id"))::int`,
     }).from(stockEntryTypes).where(ids ? inArray(stockEntryTypes.id, ids) : undefined)
       .orderBy(sql`${stockEntryTypes.isStandard} desc`, asc(sql`lower(${stockEntryTypes.name})`));
     return found.map((r) => ({ ...r, purposeLabel: PURPOSE_WORDS[r.purpose as StockEntryPurpose] ?? r.purpose, postedBy: PURPOSE_POSTED_BY[r.purpose as StockEntryPurpose] ?? null }));

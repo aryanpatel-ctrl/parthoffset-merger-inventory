@@ -50,6 +50,15 @@ export const artworks = pgTable('artworks', {
   approvedVersionId: uuid('approved_version_id'),
   approvedFiles: jsonb('approved_files').$type<{ ref: string; sha256: string }[]>().notNull().default(sql`'[]'::jsonb`),
   approvedLinks: text('approved_links').array().notNull().default(sql`'{}'::text[]`),
+  // Locked for production (Rev3 §01 step 05, 2026-12-24): the approved version checked with its evidence by the
+  // prepress lead; a new approval, a revert or an SOB change takes it off. No locked_by: locked at the cut-over (0316)
+  lockedAt: timestamp('locked_at', { withTimezone: true }),
+  lockedBy: uuid('locked_by'),
+  // A link to the evidence (the client's email or signed copy); required when we approved it, not the client's link
+  lockEvidence: text('lock_evidence'),
+  lockNote: text('lock_note'),
+  // A repeat order's ArtWork confirmed as the earlier one's approved, locked design (Rev3 §01 repeat order, 0321)
+  repeatOfId: uuid('repeat_of_id'),
   cancelReason: text('cancel_reason'),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -67,6 +76,12 @@ export const artworks = pgTable('artworks', {
   foreignKey({ name: 'artworks_sob_fk', columns: [t.tenantId, t.sobId], foreignColumns: [salesOrderBookings.tenantId, salesOrderBookings.id] }),
   foreignKey({ name: 'artworks_order_fk', columns: [t.tenantId, t.orderId], foreignColumns: [ordersReceived.tenantId, ordersReceived.id] }),
   foreignKey({ name: 'artworks_designer_fk', columns: [t.tenantId, t.designerId], foreignColumns: [users.tenantId, users.id] }),
+  foreignKey({ name: 'artworks_locked_by_fk', columns: [t.tenantId, t.lockedBy], foreignColumns: [users.tenantId, users.id] }),
+  index('artworks_locked_by_fk_idx').on(t.tenantId, t.lockedBy),
+  index('artworks_repeat_of_fk_idx').on(t.tenantId, t.repeatOfId),
+  foreignKey({ name: 'artworks_repeat_of_fk', columns: [t.tenantId, t.repeatOfId], foreignColumns: [t.tenantId, t.id] }),
+  check('artworks_repeat_not_self', sql`${t.repeatOfId} is null or ${t.repeatOfId} <> ${t.id}`),
+  check('artworks_lock_only_locked', sql`${t.lockedAt} is not null or (${t.lockedBy} is null and ${t.lockEvidence} is null and ${t.lockNote} is null)`),
 ]);
 
 /**
@@ -187,4 +202,60 @@ export const artworkReminders = pgTable('artwork_reminders', {
   check('artwork_reminders_no_range', sql`${t.reminderNo} between 1 and 10`),
   foreignKey({ name: 'artwork_reminders_artwork_fk', columns: [t.tenantId, t.artworkId], foreignColumns: [artworks.tenantId, artworks.id] }),
   foreignKey({ name: 'artwork_reminders_version_fk', columns: [t.tenantId, t.versionId], foreignColumns: [artworkVersions.tenantId, artworkVersions.id] }),
+]);
+
+/** A change request's cause: the client's change, our own correction, a spec change */
+export type ArtworkChangeCause = 'client' | 'ours' | 'spec';
+/** One document made from the ArtWork, as it stood when the change was raised */
+export interface ArtworkChangeImpact { docType: string; label: string; status: string; open: boolean }
+
+/**
+ * A change asked after an ArtWork is locked (Rev3 §01 step 05, §10 and exception 02; 0323): raised, it holds the
+ * order (held_order: the hold is this request's, taken off with it); approved, the ArtWork goes back for its new
+ * version; rejected, the locked version stays and the hold comes off; verified once the new version is approved and
+ * locked, with what happens to the old output (disposition). One open per ArtWork; numbered 1, 2 … on it
+ */
+export const artworkChanges = pgTable('artwork_changes', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  artworkId: uuid('artwork_id').notNull(),
+  orderId: uuid('order_id').notNull(),
+  number: integer('number').notNull(),
+  // raised / approved / rejected / verified
+  status: text('status').notNull().default('raised'),
+  cause: text('cause').$type<ArtworkChangeCause>().notNull(),
+  reason: text('reason').notNull(),
+  newFile: text('new_file'),
+  fromVersion: integer('from_version').notNull(),
+  impact: jsonb('impact').$type<ArtworkChangeImpact[]>().notNull().default(sql`'[]'::jsonb`),
+  heldOrder: boolean('held_order').notNull().default(false),
+  raisedBy: uuid('raised_by'),
+  raisedAt: timestamp('raised_at', { withTimezone: true }).notNull().defaultNow(),
+  decidedBy: uuid('decided_by'),
+  decidedAt: timestamp('decided_at', { withTimezone: true }),
+  decisionNote: text('decision_note'),
+  verifiedBy: uuid('verified_by'),
+  verifiedAt: timestamp('verified_at', { withTimezone: true }),
+  toVersion: integer('to_version'),
+  disposition: text('disposition'),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('artwork_changes_tenant_id').on(t.tenantId, t.id),
+  unique('artwork_changes_number').on(t.artworkId, t.number),
+  check('artwork_changes_status', sql`${t.status} in ('raised', 'approved', 'rejected', 'verified')`),
+  check('artwork_changes_cause', sql`${t.cause} in ('client', 'ours', 'spec')`),
+  check('artwork_changes_number_positive', sql`${t.number} > 0`),
+  check('artwork_changes_decided', sql`(${t.status} = 'raised') = (${t.decidedAt} is null)`),
+  check('artwork_changes_verified', sql`(${t.status} = 'verified') = (${t.verifiedAt} is not null and ${t.disposition} is not null)`),
+  uniqueIndex('artwork_changes_one_open').on(t.artworkId).where(sql`${t.status} in ('raised', 'approved')`),
+  foreignKey({ name: 'artwork_changes_artwork_fk', columns: [t.tenantId, t.artworkId], foreignColumns: [artworks.tenantId, artworks.id] }),
+  foreignKey({ name: 'artwork_changes_order_fk', columns: [t.tenantId, t.orderId], foreignColumns: [ordersReceived.tenantId, ordersReceived.id] }),
+  foreignKey({ name: 'artwork_changes_raised_by_fk', columns: [t.tenantId, t.raisedBy], foreignColumns: [users.tenantId, users.id] }),
+  foreignKey({ name: 'artwork_changes_decided_by_fk', columns: [t.tenantId, t.decidedBy], foreignColumns: [users.tenantId, users.id] }),
+  foreignKey({ name: 'artwork_changes_verified_by_fk', columns: [t.tenantId, t.verifiedBy], foreignColumns: [users.tenantId, users.id] }),
+  index('artwork_changes_artwork_fk_idx').on(t.tenantId, t.artworkId),
+  index('artwork_changes_order_fk_idx').on(t.tenantId, t.orderId),
+  index('artwork_changes_raised_by_fk_idx').on(t.tenantId, t.raisedBy),
+  index('artwork_changes_decided_by_fk_idx').on(t.tenantId, t.decidedBy),
+  index('artwork_changes_verified_by_fk_idx').on(t.tenantId, t.verifiedBy),
 ]);

@@ -90,7 +90,6 @@ export default function Breadcumb() {
     if (!crumb) return "";
     // Custom display names for specific routes
     const displayNameMap = {
-      "job-card-generate": "Job Card Scheduling",
       "cancelled-records": "Cancelled Records",
       "orderReceivedreport": "Order Received Report",
       "salesorderbookingreport": "Sales Order Booking Report",
@@ -98,7 +97,6 @@ export default function Breadcumb() {
       "pendingqtyreport": "Pending Qty Report",
       "detailedproductwiseprogressreport": "Detailed Product-Wise Progress Report",
       "jobSheetpreparationreport": "Job Sheet Preparation Report",
-      "jobcardschedullingreport": "Job Card Scheduling Report",
       "foilsreport": "Foils Report",
       "embossreport": "Emboss Report",
       "diedrawingreport": "Die Drawing Report",
@@ -136,7 +134,6 @@ export default function Breadcumb() {
       coupons: "Coupon",
       roles: "Role",
       permissions: "Permission",
-      "job-card-generate": "Job Card Scheduling",
       "cancelled-records": "Cancelled Records",
     };
 
@@ -156,7 +153,7 @@ export default function Breadcumb() {
       "vendor-rfq": "inventory/vendor-rfq",
       "purchase-order": "inventory/purchase-order",
       grn: "inventory/grn",
-      "material-issue": "inventory/material-issue",
+      "material-issue": "manufacturing/material-issue",
       stock: "manufacturing/tracking",
       "stock-reconcile": "inventory/stock-reconcile",
       "stock-adjustment": "inventory/stock-adjustment",

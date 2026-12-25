@@ -6,7 +6,12 @@ import { ItemsService } from '../masters/items.service';
 import { sidesOf } from '../masters/domain/operations';
 import { FinishStandardsService } from '../masters/finish-standards.service';
 import { ProcessOptionsService } from '../masters/process-options.service';
-import { FinishPass, finishOf, glossOf, SeparatedStack } from './domain/finish-rules';
+import { SettingsService } from '../../core/settings/settings.service';
+import { DEFAULT_FILM_ROLL, FilmRollRule, FinishPass, finishOf, glossOf, SeparatedStack } from './domain/finish-rules';
+import { printingSheetOf } from './domain/sheet-checks';
+
+/** Film by roll width (the owner's master-table PDF): the margin over the sheet's feeding side, and which side feeds */
+export const FILM_ROLL = 'production.film_roll';
 import { INK_SIDES, InkSide } from './domain/ink-rules';
 import { InkCalculatorService } from './ink-calculator.service';
 
@@ -40,6 +45,7 @@ export class FinishCalculatorService {
     private readonly standards: FinishStandardsService,
     private readonly ink: InkCalculatorService,
     private readonly itemsService: ItemsService,
+    private readonly settings: SettingsService,
   ) {}
 
   async plan(ctx: Ctx, input: FinishInput) {
@@ -89,7 +95,7 @@ export class FinishCalculatorService {
             if (!stacks.length) continue;
           }
           const glossSqm = forIt.coats.some((c) => c.covers === 'outside_gloss') ? await glossOfSide(side) : null;
-          passes.push({ side, kind, option: option.name, ...forIt, glossSqm, stacks });
+          passes.push({ side, kind, option: option.name, ...forIt, glossSqm, stacks, needsPlate: kind === 'coating' && option.needsPlate });
         }
       }
     }
@@ -104,7 +110,16 @@ export class FinishCalculatorService {
     };
     const uncoated = await this.ink.paperUncoated(ctx, input.plantId, input.paperItemId, a.quality);
     const cut = Math.max(1, input.cut);
-    const done = finishOf({ sheets: input.sheets, paper: { widthIn, lengthIn }, cut, uncoated, withFixed: input.withFixed, passes, itemOf });
+    // The printing sheet's own size: the paper uncut, else the page of its read PDF (a cut sheet's sides aren't otherwise known)
+    let page: { widthIn: number; lengthIn: number } | null = null;
+    for (const side of INK_SIDES) {
+      if (page) break;
+      const read: { pageWidthIn: number | null; pageLengthIn: number | null } | null = await this.ink.reading(ctx, input.readings[side]);
+      if (read && Number(read.pageWidthIn) > 0 && Number(read.pageLengthIn) > 0) page = { widthIn: Number(read.pageWidthIn), lengthIn: Number(read.pageLengthIn) };
+    }
+    const sheet = printingSheetOf({ widthIn, lengthIn }, cut, page)?.size ?? null;
+    const rule = (await this.settings.get<FilmRollRule>(ctx, FILM_ROLL, { plantId: input.plantId ?? undefined })).value ?? DEFAULT_FILM_ROLL;
+    const done = finishOf({ sheets: input.sheets, paper: { widthIn, lengthIn }, cut, uncoated, withFixed: input.withFixed, passes, itemOf, roll: { rule, sheet } });
     return { rows: done.rows, lines: done.lines, notes: [...new Set([...notes, ...done.notes])], uncoated, sheetSqm: Math.round((widthIn * lengthIn * 0.00064516 / cut) * 10000) / 10000 };
   }
 }

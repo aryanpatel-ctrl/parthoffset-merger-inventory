@@ -4,28 +4,31 @@
  * reasons. Correct behaviour: refused with a message before saving, or saved exactly as typed; never a silent
  * change of the figure, never a crash.
  */
-import { test, expect, pillOf, day, ddmmyyyy, idOf, rowsOf, headBtn, toast, toastTexts, sentPo, CONTROL, settle } from "../journey/support";
+import { test, expect, pillOf, day, ddmmyyyy, idOf, rowsOf, headBtn, toast, toastTexts, sentPo, settle } from "../journey/support";
 import { draftMr, pendingMr, pendingQcGrn, supplierOf, approvedMr } from "./helpers";
 
 test.use({ actionTimeout: 15_000 });
-// The MRs a form saved: the one MR list holds the Job Card's own MR too (owner 2026-11-11), left out here
+// The MRs a form saved (a system-made demand, if any, left out)
 const mrsOf = async (client) => rowsOf(await client.get("/inventory/material-requisition", { limit: 200 })).filter((m) => !m.systemDemand);
 
+/** The new MR form for stock, filled up to its first line (purpose, department, date, item type Other, item name) */
 const openAdvanceForm = async (page, date = ddmmyyyy(10)) => {
-  // The form opened from a Job Card is its extra material request: its line is the Job Card's own paper, where the
-  // extra quantity is typed
-  const jc = await (await page.request.post(`${CONTROL}/seed-job-card`, { data: {} })).json();
-  await page.goto(`/admin/inventory/material-requisition/new?jobCardId=${jc.id}`);
-  await expect(page.getByText("From Job Card · enter the extra quantity")).toBeVisible({ timeout: 15_000 });
-  await page.getByRole("button", { name: "Select reason" }).click();
-  await page.getByRole("menuitem", { name: /Wastage/ }).click();
-  await page.getByPlaceholder("e.g. 300 sheets spoiled in make-ready on the press").fill("Spoilt in make-ready");
+  await page.goto("/admin/inventory/material-requisition/new");
+  await page.getByRole("button", { name: "Why buy in advance?" }).click();
+  await page.getByRole("menuitem", { name: "Safety stock" }).click();
+  await page.getByRole("textbox", { name: "Purpose note" }).fill("Two weeks of buffer");
   await page.getByRole("button", { name: "Select Department" }).click();
   await page.getByRole("menuitem", { name: "Printing" }).click();
+  // The department list must be closed before the item-type list opens (both have an "Other" entry)
   await expect(page.getByRole("menuitem", { name: "Printing" })).toBeHidden();
   await page.getByRole("textbox", { name: "Required Date" }).fill(date);
   await page.keyboard.press("Tab");
-  return page.getByRole("tabpanel").getByRole("row").nth(1);
+  await page.locator(".chakra-form-control", { hasText: "Item Type" }).locator("[aria-haspopup]").click({ force: true }); // the shared multi-select draws its label over the box
+  await page.getByRole("menuitem", { name: "Other" }).click();
+  await page.keyboard.press("Escape");
+  const row = page.getByRole("tabpanel").getByRole("row").nth(1);
+  await row.getByRole("textbox", { name: "Enter item name" }).fill("Break glue");
+  return row;
 };
 const saveDraft = async (page) => {
   await page.getByRole("button", { name: "Save as Draft" }).click();
@@ -34,27 +37,29 @@ const saveDraft = async (page) => {
 
 test("MR form: letters typed in Qty are not taken as a number; nothing odd is saved", async ({ page, admin }) => {
   const row = await openAdvanceForm(page);
-  const qty = row.getByPlaceholder("Qty");
+  const qty = row.getByRole("spinbutton", { name: "Qty" });
   await qty.click();
   await page.keyboard.type("abc");
   await saveDraft(page);
   const mrs = await mrsOf(admin);
   // Either refused (no MR), or the MR has no quantity that came from nowhere
   if (mrs.length) expect(mrs[0].items?.[0]?.quantity ?? null, "letters must not turn into a quantity").not.toBeGreaterThan(0);
-  else await expect(page).toHaveURL(/\/material-requisition\/new\?jobCardId=/);
+  else await expect(page).toHaveURL(/\/material-requisition\/new$/);
 });
 
 test("MR form: a 25-digit quantity is refused or kept exactly (never rounded to 1e+24)", async ({ page, admin }) => {
   const row = await openAdvanceForm(page);
-  await row.getByPlaceholder("Qty").fill("9999999999999999999999999");
+  await row.getByRole("spinbutton", { name: "Qty" }).fill("9999999999999999999999999");
   await saveDraft(page);
   const mrs = await mrsOf(admin);
   if (mrs.length) {
     const mr = await admin.get(`/inventory/material-requisition/${idOf(mrs[0])}`);
     expect(String(mr.items[0].quantity), "a quantity no person can mean was saved").toBe("9999999999999999999999999");
   } else {
-    const msgs = await toastTexts(page);
+    // Refused in a toast, or under the box itself ("Qty can't be more than 1,00,00,000")
+    const msgs = [...(await toastTexts(page)), await row.innerText()];
     expect(msgs.join(" "), "a refusal names the quantity").toMatch(/quantity|qty|large|maximum|sheets/i);
+    expect(msgs.join(" ")).toMatch(/can't be more than|large|maximum/i);
   }
 });
 
@@ -92,7 +97,7 @@ test("MR page: every line removed, then Save → refused ('at least one item'), 
 
 test("MR form: a required date in the past is refused with a message", async ({ page, admin }) => {
   const row = await openAdvanceForm(page, ddmmyyyy(-30));
-  await row.getByPlaceholder("Qty").fill("3");
+  await row.getByRole("spinbutton", { name: "Qty" }).fill("3");
   await saveDraft(page);
   const mrs = await mrsOf(admin);
   expect(mrs.length, `an MR needed 30 days ago was saved (required ${mrs[0]?.requiredDate})`).toBe(0);
@@ -101,7 +106,7 @@ test("MR form: a required date in the past is refused with a message", async ({ 
 test("MR form: an impossible date (31/02) is not silently turned into another day", async ({ page, admin }) => {
   const y = Number(day(0).slice(0, 4)) + 1;
   const row = await openAdvanceForm(page, `31/02/${y}`);
-  await row.getByPlaceholder("Qty").fill("3");
+  await row.getByRole("spinbutton", { name: "Qty" }).fill("3");
   await saveDraft(page);
   const mrs = await mrsOf(admin);
   if (mrs.length) {
@@ -218,15 +223,11 @@ test("Cancel reasons: a reason of only spaces is refused (MR cancel dialog)", as
 
 test("Material Issue: 0 and -5 cannot be issued (Confirm held or refused)", async ({ page, admin, apiAs, seed }) => {
   await seed.seedStock({ itemName: "Zero issue kraft", quantity: 50, rate: 10, unit: "Kg", batchNumber: "ZI1" });
-  const jc = await seed.seedJobCard();
-  const mrId = idOf(await admin.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, mrType: "supplementary", supplementaryReason: { category: "wastage", text: "extra for the e2e run" }, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "Zero issue kraft", quantity: 20, unit: "Kg" }] }));
+  const mrId = idOf(await admin.post("/inventory/material-requisition", { origin: "advance_purchase", purpose: { category: "safety_stock", text: "for the e2e run" }, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "Zero issue kraft", quantity: 20, unit: "Kg" }] }));
   await admin.post(`/inventory/material-requisition/${mrId}/submit`);
   await (await apiAs(seed.approver.token)).post(`/inventory/material-requisition/${mrId}/approve`, { comment: "approved zero test" });
-  await seed.jobCardStage(jc.id, "submitted"); // Material goes to a job submitted to production (F3)
-  await page.goto("/admin/inventory/material-issue/new");
-  await page.getByRole("button", { name: "Select Job Card", exact: true }).click();
-  await page.getByRole("menuitem", { name: jc.jobCardNo }).click();
-  // The job has its Job Material Demand too: the extra request is picked
+  await page.goto("/admin/manufacturing/material-issue/new");
+  // Every approved MR with items left is offered (the Job Card picker went with the Job Card, 2026-12-24)
   await page.getByRole("button", { name: "Select MR" }).click();
   await page.getByRole("menuitem", { name: /^MR-/ }).click();
   await page.getByRole("button", { name: "Select Person" }).click();

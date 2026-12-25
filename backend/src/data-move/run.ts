@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { MongoClient } from 'mongodb';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { BSON, MongoClient } from 'mongodb';
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import { Pool } from 'pg';
 import { Doc, MoveStopped, Plan, plain, Source } from './core';
@@ -12,7 +14,9 @@ import { Written, writePlans } from './writer';
 import { startPlatform } from './platform';
 
 export interface MoveOptions {
-  mongoUri: string;
+  mongoUri?: string;
+  /** Instead of MongoDB: a folder of its JSON export (readSourceFromJson) */
+  jsonDir?: string;
   mongoDb: string;
   confirmSource: string;
   apply: boolean;
@@ -39,6 +43,41 @@ export const checkConfirm = (mongoDb: string, confirmSource: string): void => {
     throw new Error(`Refused: --mongo-db (${mongoDb || 'not given'}) must be the same as --confirm-source (${confirmSource || 'not given'})`);
   }
 };
+
+/**
+ * The same, from a folder of the current app's export (mongoexport --jsonArray, extended JSON: one file per
+ * collection, "<db>.<collection>.json"): read as MongoDB would give it ($oid → ObjectId, $date → Date). A collection
+ * with no file is empty, as one missing in MongoDB
+ */
+export const readSourceFromJson = (dir: string, dbName: string): Source => {
+  if (!existsSync(dir)) throw new Error(`Refused: no folder ${dir}`);
+  const collections = new Map<string, Doc[]>();
+  let found = 0;
+  for (const name of SOURCE_COLLECTIONS) {
+    const file = join(dir, `${dbName}.${name}.json`);
+    if (!existsSync(file)) { collections.set(name, []); continue; }
+    const text = readFileSync(file, 'utf8');
+    let docs: unknown;
+    try {
+      docs = BSON.EJSON.parse(text, { relaxed: true });
+    } catch (e) {
+      // An export cut just after a whole record (no closing "]"): its whole records are read, and that is said
+      const trimmed = text.trimEnd();
+      if (!(trimmed.startsWith('[') && trimmed.endsWith('}'))) throw new Error(`Refused: ${file} is not valid JSON (${(e as Error).message})`);
+      docs = BSON.EJSON.parse(`${trimmed}]`, { relaxed: true });
+      console.warn(`${dbName}.${name}.json ends without its closing "]" (the export was cut): its ${(docs as unknown[]).length} whole records are read`);
+    }
+    if (!Array.isArray(docs)) throw new Error(`Refused: ${file} is not a JSON array of documents`);
+    collections.set(name, docs.map(plain));
+    found += 1;
+  }
+  if (!found) throw new Error(`Refused: ${dir} has no ${dbName}.<collection>.json file (is it the right folder and name?)`);
+  return new Source(dbName, collections);
+};
+
+/** The source: the export folder when one is given, else MongoDB */
+export const sourceOf = (o: { mongoUri?: string; mongoDb: string; jsonDir?: string }): Promise<Source> =>
+  (o.jsonDir ? Promise.resolve(readSourceFromJson(o.jsonDir, o.mongoDb)) : readSource(String(o.mongoUri), o.mongoDb));
 
 /** Every collection the move reads, as plain objects (ObjectIds as hex strings) */
 export const readSource = async (uri: string, dbName: string): Promise<Source> => {
@@ -124,7 +163,7 @@ const rowsOf = (p: Plan) => {
  */
 export const runMove = async (o: MoveOptions): Promise<MoveReport> => {
   checkConfirm(o.mongoDb, o.confirmSource);
-  const src = await readSource(o.mongoUri, o.mongoDb);
+  const src = await sourceOf(o);
   const pool = new Pool({ connectionString: o.databaseUrl, max: 2 });
   try {
     const { state, foreign } = await readTarget(pool, o.config);

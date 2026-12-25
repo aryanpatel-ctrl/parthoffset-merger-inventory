@@ -114,7 +114,7 @@ export default function StoragePolicy() {
               {mayChange && <CustomButton style={main} onClick={() => setForm(blank(plants[0]?._id || ""))}>Add storage policy</CustomButton>}
             </HStack>
             {floorShort.length > 0 && (
-              <Box w="100%" borderWidth="1px" borderColor="orange.300" bg="orange.50" borderRadius="md" p={3}>
+              <Box w="100%">
                 <HStack justify="space-between" mb={2}>
                   <Text fontSize="sm" fontWeight="semibold">Floor below its Min</Text>
                   {mayAsk && [...new Set(floorShort.filter((f) => f.toMove > 0).map((f) => f.plantId))].map((plantId) => (
@@ -128,8 +128,8 @@ export default function StoragePolicy() {
                   <Tbody>
                     {floorShort.map((f) => (
                       <Tr key={`${f.plantId}-${f.itemId}`}>
-                        <Td>{f.itemName}</Td><Td>{`${f.onFloor} ${f.uom}`}</Td><Td>{f.floorMin}</Td><Td>{f.floorMax}</Td><Td>{f.coming || ""}</Td>
-                        <Td>{f.toMove > 0 ? `${f.toMove} ${f.uom}` : "None in the store: buy it"}</Td><Td>{f.sourceLocationName || ""}</Td>
+                        <Td>{f.itemName}</Td><Td>{`${f.onFloor} ${f.uom}`}</Td><Td>{f.floorMin}</Td><Td>{f.floorMax}</Td><Td>{f.coming ? `${f.coming} ${f.uom}` : ""}</Td>
+                        <Td>{f.toMove > 0 ? `${f.toMove} ${f.uom}` : f.coming ? "None more in the store: buy it" : "None in the store: buy it"}</Td><Td>{f.sourceLocationName || ""}</Td>
                       </Tr>
                     ))}
                   </Tbody>

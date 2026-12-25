@@ -24,7 +24,6 @@ import { RfqService } from '../src/modules/purchasing/rfq.service';
 import { StockLedgerService } from '../src/modules/stock/stock-ledger.service';
 import { ItemsService } from '../src/modules/masters/items.service';
 import { buyingSetup, inDays, refusal, registerTestJob } from './fixtures/purchasing';
-import { PlanningService } from '../src/modules/planning/planning.service';
 import { startApp } from './helpers';
 
 let app: INestApplication;
@@ -224,21 +223,13 @@ describe('low stock', () => {
     expect((await api('get', `/projected?itemId=${s.t.paper}`, 'lata')).status).toBe(403);
   });
 
-  test('the Buying List\'s Create MR is gone: the route is not there; Material Planning proposes the level\'s quantity, ordered now and needed in its lead time, and its requisition asks it once', async () => {
+  test('the Buying List\'s Create MR is gone: the route is not there', async () => {
     const paper = await setRule(s.t.paper, 1000, 3000, 10);
     await stock(s.t.paper, 600);
     expect((await api('post', '/create-mr', 'ravi', { plantId: s.t.ahd, lines: [{ ruleId: paper.id }] })).status).toBe(404);
-    const run = () => s.inT((ctx) => app.get(PlanningService).run(ctx, { companyId: s.t.companyId }), 'nita');
-    const [buy] = (await run()).proposals.filter((p) => p.itemId === s.t.paper);
-    expect([buy.action, buy.quantity, buy.requiredBy, buy.orderBy]).toEqual(['buy', 3000, inDays(10), inDays(0)]);
-    const prq = await s.inT(async (ctx) => app.get(PlanningService).requisition(ctx, await s.who('ravi'), [buy.id]), 'ravi');
-    expect(prq.number).toMatch(/^PRQ-/);
-    expect(prq.lines.map((l) => l.quantity)).toEqual([3000]);
-    // Asked: not low any more, nothing proposed twice
-    expect((await run()).proposals.filter((p) => p.itemId === s.t.paper && p.action === 'buy')).toEqual([]);
   });
 
-  test('a reorder level of another company is planned in that company only', async () => {
+  test('a reorder level of another company counts that company\'s stock only', async () => {
     const other = await s.inT(async (ctx) => {
       const org = app.get(OrgService);
       const c = await org.createCompany(ctx, { code: 'BETA', name: 'Beta Labels' });
@@ -247,9 +238,5 @@ describe('low stock', () => {
     });
     // Its own company's figures: nothing of Acme's counts for Beta
     expect(other.rule).toMatchObject({ isLow: true, projected: { onHand: 0, projected: 0 } });
-    const acme = await s.inT((ctx) => app.get(PlanningService).run(ctx, { companyId: s.t.companyId }), 'nita');
-    expect(acme.proposals.filter((p) => p.itemId === s.t.ink)).toEqual([]);
-    const beta = await s.inT((ctx) => app.get(PlanningService).run(ctx, { companyId: other.companyId }), 'nita');
-    expect(beta.proposals.filter((p) => p.itemId === s.t.ink).map((p) => [p.action, p.quantity])).toEqual([['buy', 20]]);
   });
 });

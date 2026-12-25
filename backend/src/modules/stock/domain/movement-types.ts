@@ -176,7 +176,7 @@ export const specialOf = (kind: string | undefined, ref: string | undefined | nu
     if (ref && ref !== NIL_REF) throw new DomainError('Free stock names no owner', 422);
     return { specialStock: '', specialRef: NIL_REF };
   }
-  if (!ref || !UUID.test(ref) || ref === NIL_REF) throw new DomainError(`${k} stock names its owner (the ${k === 'job' ? 'Job Card' : k === 'vendor' ? 'supplier' : 'order'})`, 422);
+  if (!ref || !UUID.test(ref) || ref === NIL_REF) throw new DomainError(`${k} stock names its owner (the ${k === 'job' ? 'job' : k === 'vendor' ? 'supplier' : 'order'})`, 422);
   return { specialStock: k, specialRef: ref.toLowerCase() };
 };
 

@@ -1,7 +1,7 @@
 /**
  * The old team's screens (their production branch, 2026-12-21 decisions): the first tab is Dashboard with their
- * dashboard on top; an ArtWork version's View opens the signed-in preview with the job's details; the Coating Plate
- * list has their Plate Type. On the owner's dev app; reads only.
+ * dashboard on top; an ArtWork version's View opens the signed-in preview with the job's details (the Coating Plate
+ * checks went with the process steps, 2026-12-24). On the owner's dev app; reads only.
  *
  *   LIVE_TOKEN=… npx playwright test -c playwright.live.config.js team-ui
  */
@@ -49,13 +49,6 @@ test("ArtWork View opens the preview with the job's details", async ({ page }) =
   await page.screenshot({ path: `${shots}/2-artwork-preview.png`, fullPage: false });
 });
 
-test("Coating Plate list has the Plate Type", async ({ page }) => {
-  await page.goto("/admin/coating-plate");
-  await expect(page.locator("thead")).toContainText("Plate Type");
-  // Dev has no coating plate steps yet: the column only (the plates per coating are checked by the API tests)
-  await page.screenshot({ path: `${shots}/3-coating-plate-list.png`, fullPage: false });
-});
-
 test("Order Received form: their ETC label; the Product list shows on open without typing (the Comment is on edit, as theirs)", async ({ page }) => {
   await page.goto("/admin/order-received/create?jobType=new");
   await expect(page.getByText("ETC (Estimated Time of Completion)")).toBeVisible({ timeout: 20000 });
@@ -79,15 +72,4 @@ test("Job Sheet report finds and shows the design's Art Work number; its Downloa
   await page.getByRole("button", { name: "Download" }).click();
   const url = new URL((await asked).url());
   expect(url.searchParams.get("search")).toBe(design);
-});
-
-test("Coating Plate form has the Plate Type box", async ({ page }) => {
-  const api = await apiClient(token);
-  const list = await api.get("/coating-plate", { limit: 1 });
-  const step = (list.data ?? list)[0];
-  test.skip(!step, "no coating plate step on dev");
-  await page.goto(`/admin/coating-plate/update/${step._id}`);
-  await expect(page.getByText("Plate Type", { exact: true })).toBeVisible({ timeout: 20000 });
-  await expect(page.getByPlaceholder("Plate Type")).toHaveValue(/Coating Plate/);
-  await page.screenshot({ path: `${shots}/6-coating-plate-form.png`, fullPage: false });
 });

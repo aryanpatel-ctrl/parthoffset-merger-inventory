@@ -5,7 +5,7 @@ import { Text } from "@chakra-ui/react";
 import ListingLayout from "../../../Admin/layouts/ListingLayout";
 import { usePermission } from "../../../hooks/usePermission";
 import { formatDateTime, formatNumber } from "../../../shared/doc/format.js";
-import { StatusBadge, StatusTabs } from "../../manufacturing/components/JobSheetParts";
+import { StatusBadge, StatusTabs } from "../../../shared/list/StatusParts";
 
 /** One tab per status, ERPNext's words and colours (delivery_trip_list.js) */
 const TABS = {

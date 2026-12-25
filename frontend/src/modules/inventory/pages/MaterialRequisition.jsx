@@ -224,7 +224,7 @@ export default function MaterialRequisition() {
             <CustomIconButton
               designType={1}
               icon={<FiPackage color="#319795" />}
-              onClick={() => navigate(`/admin/inventory/material-issue/create?mrId=${row._id}`)}
+              onClick={() => navigate(`/admin/manufacturing/material-issue/create?mrId=${row._id}`)}
               size="xs"
               aria-label="Create material issue"
             />
@@ -285,11 +285,6 @@ export default function MaterialRequisition() {
       name: "MR number",
       value: "requisitionNo",
       render: (row) => row.requisitionNo || row.mrNumber || "-",
-    },
-    {
-      name: "Job Card",
-      value: ["jobCard", "jobCardNo", "jobCardNo"],
-      render: (row) => row.jobCard?.jobCardNo?.jobCardNo || "-",
     },
     {
       name: "SOB No.",

@@ -4,7 +4,7 @@
  * order, tokens kept only as hashes.
  */
 import { describe, expect, test } from 'vitest';
-import { checkDesign, checkFeedback, checkMarkedPages, MAX_MARKED_PAGES, checkNvz, NVZ_AREAS, nvzSaid, nvzWords, checkOpen, checkReminder, checkRevisions, decisionOf, deviceKindOf, linkExpiry, mailWords, nextVersion, recipientsOf, whyNotDecide } from '../../src/modules/artwork/domain/artwork-rules';
+import { checkDesign, checkFeedback, checkMarkedPages, MAX_MARKED_PAGES, checkNvz, NVZ_AREAS, nvzSaid, nvzWords, checkOpen, checkReminder, checkRevisions, decisionOf, deviceKindOf, linkExpiry, mailWords, nextVersion, recipientsOf, repeatChanges, RepeatSpec, whyNotDecide } from '../../src/modules/artwork/domain/artwork-rules';
 import { hashOf, isSecret, linkPathOf, newSecret, sameDevice } from '../../src/modules/artwork/domain/tokens';
 
 const DRIVE = 'https://drive.google.com/file/d/1AbC_def/view';
@@ -163,5 +163,28 @@ describe('the client\'s marked pages', () => {
     expect(() => checkMarkedPages(Array(MAX_MARKED_PAGES + 1).fill(jpeg), 1)).toThrow(`At most ${MAX_MARKED_PAGES} marked pages`);
     const big = 'data:image/jpeg;base64,' + Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.alloc(1024 * 1024)]).toString('base64');
     expect(() => checkMarkedPages([big], 1)).toThrow('Marked page 1 is larger than 1 MB');
+  });
+});
+
+describe('a repeat order\'s changes since the approved design (Rev3 §01)', () => {
+  const side = { colors: { c: true, m: true, y: true, k: true, pantone: false }, pantoneInkIds: [], coatingIds: ['uv'], laminationIds: [], foils: false, foilsDetails: [], spotUv: false, pages: null };
+  const spec: RepeatSpec = {
+    sizeInMm: '101 x 101 x 76.2', boxStyleId: 'cl', boardDirection: 'long', processSide: 'front', front: side, back: { ...side, colors: { c: false, m: false, y: false, k: false, pantone: false }, coatingIds: [] },
+    dieCut: true, emboss: false, embossTypeIds: [], dieCutEmboss: false, windowPesting: false,
+    cutting: false, folding: false, bindingIds: [], pestingId: 'sb', backToBackPesting: false, otherOperations: [], paperTypeId: 'ultima', gsm: 300,
+  };
+  const names: Record<string, string> = { uv: 'Uv-GLOSS', matt: 'Uv-Matte', cl: 'Crash Lock', sb: 'Side+Bottom', side: 'Side', ultima: 'Ultima' };
+  const nameOf = (id: string | null) => (id ? names[id] ?? id : 'none');
+
+  test('the same spec: nothing changed (order of lists and case of words aside)', () => {
+    expect(repeatChanges(spec, { ...spec, sizeInMm: '101 X 101 X 76.2 ', front: { ...side, coatingIds: ['uv'] } }, nameOf)).toEqual({ design: [], other: [] });
+  });
+
+  test('what the design depends on, and the rest, each in words with the masters\' names', () => {
+    const now: RepeatSpec = { ...spec, front: { ...side, coatingIds: ['matt'], colors: { ...side.colors, pantone: true } }, dieCut: false, pestingId: 'side', gsm: 350, otherOperations: ['Window'] };
+    expect(repeatChanges(spec, now, nameOf)).toEqual({
+      design: ['Front colours: CMYK → CMYKPantone', 'Front coatings: Uv-GLOSS → Uv-Matte', 'Die cut: yes → no'],
+      other: ['GSM: 300 → 350', 'Pasting: Side+Bottom → Side', 'Other operations: none → Window'],
+    });
   });
 });

@@ -512,7 +512,7 @@ export default function InventoryDashboard() {
                   leftIcon={<FiPackage size={10} />}
                   colorScheme="orange"
                   variant="outline"
-                  onClick={() => navigate("/admin/inventory/material-issue/create")}
+                  onClick={() => navigate("/admin/manufacturing/material-issue/create")}
                   fontSize="xs"
                 >
                   Issue

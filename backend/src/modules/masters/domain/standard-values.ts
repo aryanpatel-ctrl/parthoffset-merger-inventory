@@ -135,6 +135,8 @@ export const BASELINE_WORK_AREAS: { name: string; operations: OperationKind[] }[
 
 /** The starting reasons (the floor renames or adds its own; "Other" needs a note) */
 export const BASELINE_REASONS: { kind: ReasonKind; code: string; label: string; needsNote: boolean }[] = [
+  // Waste worked out from the sheets run less the good (owner 2026-12-25: nobody types the waste) takes this one unless another is chosen
+  { kind: 'waste', code: 'PROCESS', label: 'Process waste', needsNote: false },
   { kind: 'waste', code: 'MAKE_READY', label: 'Make-ready spoilage', needsNote: false },
   { kind: 'waste', code: 'COLOUR', label: 'Colour variation', needsNote: false },
   { kind: 'waste', code: 'REGISTER', label: 'Out of register', needsNote: false },

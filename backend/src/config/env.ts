@@ -16,12 +16,6 @@ const schema = z.object({
   TEST_MODE: z.enum(['true', 'false']).default('false'),
   // Business events are processed every second in the background; tests turn it off and process them on demand
   OUTBOX_POLL: z.enum(['true', 'false']).default('true'),
-  // Every Job Card's MR (its Job Material Demand) is reviewed before stock is held for it (owner 2026-11-11): the
-  // default of the setting production.demand_review, which a company or plant may set either way. The test environment
-  // turns the default off, so tests about other things keep a demand approved as it is made
-  JOB_DEMAND_REVIEW: z.enum(['true', 'false']).default('true'),
-  /** A Job Card's MR is made by its Create MR button (owner 2026-11-11); false: made with the Job Card */
-  JOB_DEMAND_BUTTON: z.enum(['true', 'false']).default('true'),
   // The websites that may call this API from a browser (comma-separated origins: the current screens on another host
   // or port, through the compatibility layer /compat/admin). Not set: no cross-origin calls are answered
   CORS_ORIGINS: z.string().optional().transform((v, issue) => {

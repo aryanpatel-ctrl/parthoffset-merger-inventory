@@ -8,7 +8,7 @@ import { CustomButton, CustomFormLabel } from "../../../../shared/components/for
 import apiClient from "../../../../api/client";
 import { useCustomToast } from "../../../../hooks/useCustomToast";
 import { usePermission } from "../../../../hooks/usePermission";
-import { StatusBadge, StatusTabs } from "../../../manufacturing/components/JobSheetParts";
+import { StatusBadge, StatusTabs } from "../../../../shared/list/StatusParts";
 import CustomAlertDialog from "../../../../Admin/components/CustomAlertDialog";
 import { ITEM_MASTER_KEY } from "../../hooks/useItemMasterOptions";
 import { makeRecordView } from "../../components/MasterRecordView";

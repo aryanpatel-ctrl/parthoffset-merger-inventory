@@ -110,12 +110,12 @@ const handleError = (error, endpoint = '') => {
 /**
  * The order flow's documents remember their version (owner 2026-11-09, the ERP check: a second save silently overwrote
  * the first). A read of one (GET /order-received/:id, /sales-order-booking/:id, /art-work/:id, /job-sheet-preparation/:id,
- * /job-card-generate/:id, /customer-pos/:id) keeps the `__v` it came with; its next PUT / PATCH sends it back unless the
+ * /customer-pos/:id) keeps the `__v` it came with; its next PUT / PATCH sends it back unless the
  * form sent its own, and the server refuses a save made on an older copy (the app's one "Reload" dialog). A save's answer
  * gives the new version (so a form's own autosave doesn't stop its next save); any other change made through a route of
  * the document forgets it, so a save is then sent unchecked, never refused by mistake.
  */
-const VERSIONED = /\/(order-received|sales-order-booking|art-work|job-sheet-preparation|job-card-generate|customer-pos)\/([0-9a-f]{24}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(\/[^?]*)?$/i;
+const VERSIONED = /\/(order-received|sales-order-booking|art-work|job-sheet-preparation|customer-pos)\/([0-9a-f]{24}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(\/[^?]*)?$/i;
 const ANY_ID = /[0-9a-f]{24}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 const versions = new Map();
 const pathOf = (endpoint) => String(endpoint).replace(/^https?:\/\/[^/]+/i, '').split('?')[0].replace(/\/+$/, '');

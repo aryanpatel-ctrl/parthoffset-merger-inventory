@@ -2,13 +2,12 @@ import { Get, Param } from '@nestjs/common';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { can, Principal } from '../../../core/authz/authz';
 import { Ctx, DbService } from '../../../db/db.service';
-import { debitNotes, documents, materialRequisitions, poLines, purchaseOrders, purchaseReturns, suppliers } from '../../../db/schema';
+import { debitNotes, documents, materialRequisitions, purchaseOrders, purchaseReturns, suppliers } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { paymentTermsWords } from '../../../modules/purchasing/terms-views';
 import { MR_READERS } from '../../../modules/stock/domain/mr-rules';
 import { MrService } from '../../../modules/stock/mr.service';
 import { PRET } from '../../../modules/receiving/purchase-return.service';
-import { QuotationReviewService } from '../../../modules/purchasing/quotation-review.service';
 import { CompatController, CompatError, oldOk } from '../../compat-http';
 import { idIn, L, people, person, read } from '../shared';
 import { oldPoStatus } from '../po/old-po';
@@ -37,7 +36,6 @@ export class CompatEarlierRfqController {
   constructor(
     private readonly db: DbService,
     private readonly mrs: MrService,
-    private readonly reviews: QuotationReviewService,
     private readonly reader: CompatRfqReader,
     private readonly earlier: EarlierQuotesView,
   ) {}
@@ -62,7 +60,7 @@ export class CompatEarlierRfqController {
     if (kind === 'order_increase') {
       const [main] = (await ctx.tx.execute<{ id: string; number: string | null }>(sql`
         select d.id, d.number from document_links k join documents d on d.id = k.from_id where k.to_id = ${mr.id} and k.relation = 'supplemented_by' limit 1`)).rows;
-      return { kind, parentMr: main ? { _id: L(main.id), requisitionNo: main.number } : null, orderIncrease: await this.earlier.increaseOf(ctx, mr.id), text: mr.purpose ?? null, failedPo: null };
+      return { kind, parentMr: main ? { _id: L(main.id), requisitionNo: main.number } : null, orderIncrease: null, text: mr.purpose ?? null, failedPo: null };
     }
     const [link] = (await ctx.tx.execute<{ id: string }>(sql`
       select k.from_id as id from document_links k join documents d on d.id = k.from_id where k.to_id = ${mr.id} and k.relation = 'reordered_as' and d.doc_type = ${PRET} limit 1`)).rows;

@@ -74,11 +74,9 @@ const buildAll = async ({ team, admin, seed }) => {
   d.grnDraft = idOf(draftGrn);
   // Stores: an issue (issued + partly returned), a transfer, an adjustment (pending / posted)
   await seed.seedStock({ itemName: "Walk kraft", quantity: 100, rate: 10, unit: "Kg", batchNumber: "WK1" });
-  const jc = await seed.seedJobCard();
-  const jmr = idOf(await admin.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, mrType: "supplementary", supplementaryReason: { category: "wastage", text: "extra for the e2e run" }, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "Walk kraft", quantity: 40, unit: "Kg" }] }));
+  const jmr = idOf(await admin.post("/inventory/material-requisition", { origin: "advance_purchase", purpose: { category: "safety_stock", text: "for the e2e run" }, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "Walk kraft", quantity: 40, unit: "Kg" }] }));
   await admin.post(`/inventory/material-requisition/${jmr}/submit`);
   await asha.post(`/inventory/material-requisition/${jmr}/approve`, { comment: "approved for the walk" });
-  await seed.jobCardStage(jc.id, "submitted"); // Material goes to a job submitted to production (F3)
   const issue = await admin.post("/inventory/material-issue", { issueDate: day(0), issuedTo: seed.user.id, materialRequisition: jmr, items: [{ itemType: "other", itemName: "Walk kraft", issuedQty: 30, unit: "Kg", mrItemIndex: 0 }] });
   await admin.post(`/inventory/material-issue/${idOf(issue)}/issue`);
   await admin.post(`/inventory/material-issue/${idOf(issue)}/return`, { itemIndex: 0, returnedQty: 5, reason: "left over after the run" });
@@ -108,7 +106,7 @@ test("every document page in every status, each step and tab: no console error, 
     ...["grnDraft", "grnPending", "grnPassed", "grnPosted"].map((k) => `/admin/inventory/grn/${d[k]}`),
     ...["grnPending", "grnPassed", "grnPosted"].map((k) => `/admin/inventory/quality-check/${d[k]}`),
     `/admin/inventory/purchase-return/${d.purchaseReturn}`,
-    `/admin/inventory/material-issue/${d.issue}`,
+    `/admin/manufacturing/material-issue/${d.issue}`,
     `/admin/inventory/stock-adjustment/${d.adjustment}`,
     ...(d.transfer ? [`/admin/inventory/stock-transfer/edit/${d.transfer}`] : []),
   ];

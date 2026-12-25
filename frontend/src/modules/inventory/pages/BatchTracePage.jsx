@@ -19,8 +19,8 @@ const Muted = ({ children }) => <Text as="span" color="fg.subtle">{children}</Te
 const PAGE_OF = {
   GRN: (id) => docUrlOf("grn", id), PO: (id) => docUrlOf("po", id), MR: (id) => docUrlOf("mr", id), MI: (id) => docUrlOf("issue", id),
   PR: (id) => docUrlOf("purchaseReturn", id), DN: (id) => docUrlOf("debitNote", id), ADJ: (id) => docUrlOf("adjustment", id),
-  TRF: (id) => `/admin/inventory/stock-transfer/edit/${id}`, JC: (id) => `/admin/job-card-generate/view/${id}`,
-  OR: (id) => `/admin/order-received/view/${id}`,
+  TRF: (id) => `/admin/inventory/stock-transfer/edit/${id}`,
+  OR: (id) => `/admin/order-received/update/${id}`,
 };
 const docUrl = (d) => (d?._id && PAGE_OF[d.type] ? PAGE_OF[d.type](d._id) : null);
 const Doc = ({ doc }) => (doc ? <DocLink to={docUrl(doc)}>{doc.number || "—"}</DocLink> : <Muted>—</Muted>);
@@ -35,86 +35,9 @@ const KIND = {
 };
 const kindOf = (l) => (l.kind === "to_batch" && l.document?.type === "GRN" && l.otherStockType === "blocked" ? "Rejected at QC into batch" : KIND[l.kind] || l.kind);
 const STOCK_TYPE = { unrestricted: "Usable", blocked: "Blocked / quarantine", quality: "In QC" };
-/**
- * What the job(s) made (their finished goods batches, each for its order) and where those went (each dispatch, its
- * challan and customer): owner 2026-11-22, the trace goes from the paper lot through the job to the customer
- */
-function MadeAndDispatched({ jobs }) {
-  const made = jobs.flatMap((j) => j.made.map((m) => ({ ...m, job: j.job })));
-  const sent = jobs.flatMap((j) => j.dispatched.map((d) => ({ ...d, job: j.job })));
-  return (
-    <>
-      <FieldSection label="The finished goods its job made (a batch is the job's number), each for its order">
-        <ItemsGrid mode="read" rows={made} rowKey={(m, i) => `${m.job?._id}|${m.item}|${m.batch}|${i}`} emptyText="Nothing received from the job yet" columns={[
-          { key: "job", label: "Job Card", render: (m) => (m.job ? <DocLink to={docUrl(m.job) || `${TRACE}?job=${m.job._id}`}>{m.job.number}</DocLink> : <Muted>—</Muted>) },
-          { key: "item", label: "Product", render: (m) => m.itemName },
-          { key: "batch", label: "Batch", render: (m) => <DocLink to={traceUrl("", m.item, m.batch)}>{m.batch}</DocLink> },
-          { key: "order", label: "Order", render: (m) => <Doc doc={m.order} /> },
-          { key: "qty", label: "Received", align: "right", render: (m) => formatNumber(m.quantity) },
-          // Owner 2026-12-14: the last step's runs its pieces came from, first in, first out
-          { key: "fromRuns", label: "From runs", render: (m) => <RunsFrom from={m.fromRuns} /> },
-        ]} />
-      </FieldSection>
-      <FieldSection label="Where they went: each dispatch to its customer (a cancelled one is left out)">
-        <ItemsGrid mode="read" rows={sent} rowKey={(d, i) => `${d.dispatch?._id}|${d.item}|${d.batch}|${i}`} emptyText="Not dispatched yet" columns={[
-          { key: "on", label: "On", render: (d) => (d.challanDate ? formatDate(d.challanDate) : <Muted>—</Muted>) },
-          { key: "dispatch", label: "Dispatch", render: (d) => <Doc doc={d.dispatch} /> },
-          { key: "challan", label: "Challan", render: (d) => d.challanNo || <Muted>—</Muted> },
-          { key: "client", label: "Customer", render: (d) => d.client?.name || <Muted>—</Muted> },
-          { key: "item", label: "Product", render: (d) => d.itemName },
-          { key: "batch", label: "Batch", render: (d) => d.batch },
-          { key: "order", label: "Order", render: (d) => <Doc doc={d.order} /> },
-          { key: "qty", label: "Dispatched", align: "right", render: (d) => formatNumber(d.quantity) },
-        ]} />
-      </FieldSection>
-    </>
-  );
-}
-/**
- * The runs that worked it and its job work (owner 2026-12-13, the workflow PDF's suspect lot: "trace which runs used
- * it"): each job's step entries, the first step's (the ones that took the paper) marked, and what went to job workers
- */
-/** The runs a run or a batch took from (owner 2026-12-14: a batch number per run), each with how much */
-function RunsFrom({ from, unit }) {
-  if (!(from || []).length) return <Muted>—</Muted>;
-  return <Text as="span" fontSize="sm">{from.map((f) => `${f.code} (${formatNumber(f.quantity)}${unit ? ` ${unit}` : ""})`).join(", ")}</Text>;
-}
-
-function RunsAndJobWork({ jobs }) {
-  const runs = jobs.flatMap((j) => (j.runs || []).map((r) => ({ ...r, job: j.job })));
-  const work = jobs.flatMap((j) => (j.jobWork || []).map((w) => ({ ...w, job: j.job })));
-  const opc = (d) => (d?._id ? <DocLink to={`/admin/manufacturing/operation-cards/${d._id}`}>{d.number}</DocLink> : <Muted>—</Muted>);
-  return (
-    <>
-      <FieldSection label="The runs that worked it: each step entry of its job is a batch (the first step's took the paper); each took from the runs of the step before it, oldest first">
-        <ItemsGrid mode="read" rows={runs} rowKey={(r, i) => `${r.card?._id}|${r.rowNo}|${i}`} emptyText="No step entry yet" columns={[
-          { key: "job", label: "Job Card", render: (r) => r.job?.number || <Muted>—</Muted> },
-          { key: "card", label: "Operation Card", render: (r) => opc(r.card) },
-          { key: "code", label: "Run batch", render: (r) => <Text as="span" fontWeight="medium" data-testid="run-batch">{r.code}</Text> },
-          { key: "operation", label: "Step", render: (r) => <HStack spacing={2}><Text as="span">{`${r.operation}${r.side ? ` (${r.side})` : ""}`}</Text>{r.firstStep && <Badge colorScheme="orange" variant="subtle">took the paper</Badge>}</HStack> },
-          { key: "on", label: "On", render: (r) => formatDate(r.entryDate) },
-          { key: "machine", label: "Machine", render: (r) => r.machine || <Muted>—</Muted> },
-          { key: "good", label: "Good", align: "right", render: (r) => formatNumber(r.good) },
-          { key: "waste", label: "Waste", align: "right", render: (r) => formatNumber(r.waste) },
-          { key: "from", label: "Took from", render: (r) => <RunsFrom from={r.from} unit={r.fromUnit} /> },
-        ]} />
-      </FieldSection>
-      <FieldSection label="Sent to job workers for its job (a cancelled one is left out)">
-        <ItemsGrid mode="read" rows={work} rowKey={(w, i) => `${w.challan?._id}|${i}`} emptyText="Nothing sent to a job worker" columns={[
-          { key: "on", label: "On", render: (w) => (w.challanDate ? formatDate(w.challanDate) : <Muted>—</Muted>) },
-          { key: "challan", label: "Send to Subcontractor", render: (w) => (w.challan?._id ? <DocLink to={`/admin/manufacturing/job-work/${w.challan._id}`}>{w.challan.number}</DocLink> : <Muted>—</Muted>) },
-          { key: "operation", label: "Step", render: (w) => w.operation },
-          { key: "supplier", label: "Job Worker", render: (w) => w.supplier },
-          { key: "pieces", label: "Pieces", align: "right", render: (w) => (w.pieces === null ? <Muted>—</Muted> : formatNumber(w.pieces)) },
-          { key: "status", label: "Status", render: (w) => String(w.status || "").replace(/_/g, " ") },
-        ]} />
-      </FieldSection>
-    </>
-  );
-}
 const relationOf = (level) => (level === 0 ? "This batch" : level < 0 ? `Made from (${-level} back)` : `Made from this (${level} on)`);
 
-/** Search: our batch, the supplier's batch on a GRN, a GRN number, a Job Card number */
+/** Search: our batch, the supplier's batch on a GRN, a GRN number, a job's number */
 function TraceSearch() {
   const [params, setParams] = useSearchParams();
   const [text, setText] = useState(params.get("q") || "");
@@ -198,12 +121,6 @@ function JobTrace({ jobId }) {
             ]} />
           </FieldSection>
         ),
-      }, {
-        key: "made", label: `Made and dispatched (${(data.made || []).length})`,
-        content: <MadeAndDispatched jobs={[{ job: data.job, made: data.made || [], dispatched: data.dispatched || [] }]} />,
-      }, {
-        key: "runs", label: `Runs and job work (${(data.runs || []).length + (data.jobWork || []).length})`,
-        content: <RunsAndJobWork jobs={[{ job: data.job, runs: data.runs || [], jobWork: data.jobWork || [] }]} />,
       }]}
     />
   );
@@ -270,7 +187,7 @@ function BatchTrace({ itemType, refId, batch }) {
       : [
         { key: "mr", label: "MR", render: (l) => <Doc doc={l.requisition} /> },
         { key: "client", label: "Customer", render: (l) => l.client?.name || (l.order ? <Doc doc={l.order} /> : <Muted>—</Muted>) },
-        { key: "job", label: "Job Card", render: (l) => (l.job ? <DocLink to={docUrl(l.job) || `${TRACE}?job=${l.job._id}`}>{l.job.number}</DocLink> : <Muted>—</Muted>) },
+        { key: "job", label: "Job", render: (l) => (l.job ? <DocLink to={docUrl(l.job) || `${TRACE}?job=${l.job._id}`}>{l.job.number}</DocLink> : <Muted>—</Muted>) },
       ]),
     { key: "qty", label: "Quantity", align: "right", render: (l) => <Text as="span" fontWeight="medium">{q(l.quantity)}</Text> },
   ];
@@ -284,13 +201,6 @@ function BatchTrace({ itemType, refId, batch }) {
       key: "to", label: `Went to (${wentTo.length})`,
       content: <FieldSection label="Where this batch went, and the batches made from it (a cancelled posting is left out)"><ItemsGrid mode="read" rows={wentTo} rowKey={(l, i) => `${l.batch}|${l.kind}|${l.document?._id}|${i}`} columns={lineColumns("out")} emptyText="Nothing went out" /></FieldSection>,
     },
-    ...((t.jobs || []).length ? [{
-      key: "made", label: `Made into and dispatched (${t.jobs.reduce((n, j) => n + j.made.length, 0)})`,
-      content: <MadeAndDispatched jobs={t.jobs} />,
-    }, {
-      key: "runs", label: `Runs and job work (${t.jobs.reduce((n, j) => n + (j.runs || []).length + (j.jobWork || []).length, 0)})`,
-      content: <RunsAndJobWork jobs={t.jobs} />,
-    }] : []),
     {
       key: "now", label: `Now (${now.length})`,
       content: (

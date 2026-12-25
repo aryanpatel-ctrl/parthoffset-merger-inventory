@@ -2,7 +2,6 @@ import { Injectable } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 import { Ctx } from '../../../db/db.service';
 import { RfqService } from '../../../modules/purchasing/rfq.service';
-import { JobCardService } from '../../../modules/production/job-card.service';
 import { MrService } from '../../../modules/stock/mr.service';
 import { isOrderIncrease } from '../mr/old-mr';
 import { L } from '../shared';
@@ -22,7 +21,6 @@ export class EarlierQuotesView {
     private readonly mrs: MrService,
     private readonly rfqs: RfqService,
     private readonly reader: CompatRfqReader,
-    private readonly cards: JobCardService,
   ) {}
 
   /** The earlier RFQ and the quotes on it for what the MR's lines still need (the current app's carryOverOptions) */
@@ -56,14 +54,6 @@ export class EarlierQuotesView {
     return { rfqId, rfq: { _id: L(rfq.id), rfqNumber: rfq.number, paymentTerms: rfq.paymentTerms }, options };
   }
 
-  /** The order increase an MR was made for, in the current app's words ({ sobNo, from, to, sheets }), or null */
-  async increaseOf(ctx: Ctx, mrId: string) {
-    const inc = await this.cards.increaseOfMr(ctx, mrId);
-    if (!inc) return null;
-    const mr = await this.mrs.get(ctx, mrId);
-    return { sobNo: inc.sobNumber, from: inc.from, to: inc.to, sheets: mr.lines.reduce((t, l) => t + l.quantity, 0) };
-  }
-
   /** The main MR an order-increase MR adds to (supplemented_by), or null */
   async mainMrOf(ctx: Ctx, mrId: string) {
     const [main] = (await ctx.tx.execute<{ id: string; number: string | null }>(sql`
@@ -82,7 +72,7 @@ export class EarlierQuotesView {
       const mr = await this.mrs.get(ctx, mrId);
       if (!isOrderIncrease(mr)) continue;
       const { rfq } = await this.sourcing(ctx, mr);
-      row.orderIncreaseOf = { mr: await this.mainMrOf(ctx, mrId), rfq: rfq ? { _id: rfq._id, rfqNumber: rfq.rfqNumber } : null, orderIncrease: await this.increaseOf(ctx, mrId) };
+      row.orderIncreaseOf = { mr: await this.mainMrOf(ctx, mrId), rfq: rfq ? { _id: rfq._id, rfqNumber: rfq.rfqNumber } : null, orderIncrease: null };
     }
     return rows;
   }

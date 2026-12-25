@@ -15,9 +15,8 @@ import { documents } from '../db/schema';
  */
 export const DOC_RIGHTS: Record<string, { write: string; own?: string; also?: string }> = {
   MR: { write: 'materialRequisition_update', own: 'materialRequisition_create' },
-  // A Purchase Requisition and a Job Material Demand open on the MR page, with the MR's file rights
+  // A Purchase Requisition opens on the MR page, with the MR's file rights
   PRQ: { write: 'materialRequisition_update', own: 'materialRequisition_create' },
-  JMD: { write: 'materialRequisition_update' },
   RFQ: { write: 'rfq_create' },
   QR: { write: 'quotationReview_approve' },
   PO: { write: 'purchaseOrder_update' },
@@ -38,7 +37,7 @@ export const DOC_RIGHTS: Record<string, { write: string; own?: string; also?: st
  * GRN's (its challan, the QC's photos and reports: the current GRN and QC pages upload them, S5b) and a Job Sheet's
  * (its front and back images)
  */
-export const FILE_DOC_TYPES = ['MR', 'PRQ', 'JMD', 'RFQ', 'PO', 'GRN', 'JS', 'AW', 'CPO', 'DSP'];
+export const FILE_DOC_TYPES = ['MR', 'PRQ', 'RFQ', 'PO', 'GRN', 'JS', 'AW', 'CPO', 'DSP'];
 
 export type DocRow = typeof documents.$inferSelect;
 

@@ -18,20 +18,11 @@ import { useAmend } from "../utils/useAmend";
 import useInventoryEnums from "../hooks/useInventoryEnums";
 import { stockHint } from "../utils/materialIssue.js";
 
-const BASE = "/admin/inventory/material-issue";
-// The job card's own page (Admin/routesRegistry.js: crud("job-card-generate", ...))
-const JOB_CARD_BASE = "/admin/job-card-generate/view";
+const BASE = "/admin/manufacturing/material-issue";
 const money = formatMoney;
 const nameOf = (u) => (u && typeof u === "object" ? u.name || u.userName || u.username || u.email : "") || "";
 const idOf = (v) => (v && typeof v === "object" ? v._id : v) || null;
 const num = (v) => Number(v) || 0;
-
-/** Job card number: JobCardGenerate.jobCardNo is a JobSheetPreparation (jobCardNo.jobCardNo) or a plain string */
-const jobCardNumberOf = (jobCard) => {
-  if (!jobCard || typeof jobCard !== "object") return "";
-  if (jobCard.jobCardNo && typeof jobCard.jobCardNo === "object") return jobCard.jobCardNo.jobCardNo || "";
-  return jobCard.jobCardNo || jobCard.jobCardNumber || "";
-};
 
 /** The "Cancelled: ..." line the server appends to the remarks when an issue is cancelled */
 const cancelReasonOf = (issue) => {
@@ -129,7 +120,7 @@ const issueNotice = (issue, { canIssue, canReturn }) => {
 };
 
 /**
- * Material Issue document page (UI standard §3): /admin/inventory/material-issue/:id. One URL per issue: a
+ * Material Issue document page (UI standard §3): /admin/manufacturing/material-issue/:id. One URL per issue: a
  * draft opens its editor with "Edit", returns go through the existing return screen, and every other action
  * lives in the sticky head and keeps the user on the document.
  */
@@ -223,29 +214,32 @@ export default function MaterialIssueDoc() {
     if (issue.waitingReceipt && can.receive) primaryAction = { label: "Confirm receipt", onClick: () => setDialog("receive"), isLoading: busyKey === "receive", shortcut: "mod+s" };
     if (status === "cancelled" && can.create) primaryAction = { label: "Amend", onClick: () => amend(id), isLoading: amending, shortcut: "mod+s" };
     if (editable) secondaryAction = { label: "Edit", onClick: () => navigate(`${BASE}/edit/${id}`) };
-    // A job's material issued (owner 2026-12-14, like inventory): the job goes on at the Shop Floor, one button on top;
-    // Record return stays beside it
-    const forJob = idOf(issue.jobCard);
-    if (forJob && ["issued", "partially_returned"].includes(status) && !issue.waitingReceipt) {
-      if (canReturn && !secondaryAction) secondaryAction = primaryAction;
-      else if (canReturn) actionsMenu.push(primaryAction);
-      primaryAction = { label: "Open on Shop Floor", onClick: () => navigate(`/admin/manufacturing/shop-floor/${forJob}`) };
-    }
-    // The Pick List is a page link: in the connections panel, never in this menu (owner 2026-11-17: no menus of page links)
     if (canCancel) actionsMenu.push({ label: "Cancel…", onClick: () => setDialog("cancel"), danger: true });
   }
 
-  const notice = issueNotice(issue, { canIssue: can.issue, canReturn });
+  // A work order operation's slip (owner 2026-12-25): its work order, the operation and where it runs, then its lines;
+  // nothing else (no notice line, no cost, no issue type or remarks that repeat the card)
+  const wo = issue?.workOrder || null;
+  const notice = wo ? null : issueNotice(issue, { canIssue: can.issue, canReturn });
 
   // ---------------------------------------------------------------- fields
   const amendedFrom = amendedFromOf(issue, "issue");
   const mr = issue?.materialRequisition && typeof issue.materialRequisition === "object" ? issue.materialRequisition : null;
   const mrId = idOf(issue?.materialRequisition);
-  const jobCardId = idOf(issue?.jobCard);
-  const jobCardNumber = jobCardNumberOf(issue?.jobCard);
   const link = (to, label) => <Link as={RouterLink} to={to} textDecoration="underline">{label}</Link>;
   // Who it went to, its job and its MR are in the head and Connections: not fields a third time (ERP deep dive 2026-12-22)
-  const headerColumns = issue ? [
+  const runsOn = wo ? [wo.runsOn, wo.day && formatDate(wo.day), wo.shift].filter(Boolean).join(" · ") : "";
+  const headerColumns = wo ? [
+    [
+      { name: "workOrder", label: "Work Order", display: link(`/admin/work-order/view/${wo._id}`, wo.number) },
+      { name: "operation", label: "Operation", value: `${wo.seq} ${wo.operation}` },
+      { name: "runsOn", label: "Runs on", value: runsOn || "—" },
+      { name: "issueDate", label: "Issue date", value: formatDate(issue.issueDate) },
+    ],
+    [
+      { name: "amendedFrom", label: "Amended from", display: amendedFrom ? link(docUrlOf("issue", amendedFrom.id), amendedFrom.number) : null },
+    ],
+  ] : issue ? [
     [
       { name: "amendedFrom", label: "Amended from", display: amendedFrom ? link(docUrlOf("issue", amendedFrom.id), amendedFrom.number) : null },
     ],
@@ -292,8 +286,8 @@ export default function MaterialIssueDoc() {
       </Box>
     ) },
     // A draft carries the lot's rate when it was made; the issue costs what the ledger booked when it is posted
-    { key: "rate", label: issuedYet ? "Rate" : "Estimated rate (until posted)", align: "right", render: (l) => (stockHint(l.issuedQty, l) ? `${formatRate(l.rate)} / ${l.stockUom}` : formatRate(l.rate)) },
-    { key: "amount", label: issuedYet ? "Amount" : "Estimated amount", align: "right", render: (l) => money(l.amount) },
+    { key: "rate", label: issuedYet ? "Rate" : "Estimated rate (until posted)", align: "right", hidden: !!wo, render: (l) => (stockHint(l.issuedQty, l) ? `${formatRate(l.rate)} / ${l.stockUom}` : formatRate(l.rate)) },
+    { key: "amount", label: issuedYet ? "Amount" : "Estimated amount", align: "right", hidden: !!wo, render: (l) => money(l.amount) },
   ];
 
   // Returns, newest first, each with the line it belongs to
@@ -330,7 +324,7 @@ export default function MaterialIssueDoc() {
       </FieldSection>
       <FieldSection label={`Items (${items.length})`} id="issue-items">
         <ItemsGrid mode="read" columns={itemColumns} rows={items} emptyText="No lines" />
-        {num(issue.totalAmount) > 0 && (
+        {!wo && num(issue.totalAmount) > 0 && (
           <Flex justify="flex-end" mt={3}>
             <Box minW="220px" bg="gray.50" border="1px solid" borderColor="gray.100" borderRadius="md" px={3} py={2}>
               <Flex justify="space-between" fontSize="sm">
@@ -352,10 +346,8 @@ export default function MaterialIssueDoc() {
   const connections = issue && (
     <ConnectionsPanel variant="side" groups={[
       { label: "Source", items: [
+        ...(wo ? [{ label: "Work Order", count: 1, docs: [{ label: `${wo.number} · ${wo.seq} ${wo.operation}`, to: `/admin/work-order/view/${wo._id}` }] }] : []),
         { label: "Material Requisition", count: mrId ? 1 : 0, docs: mrId ? [{ label: mr?.requisitionNo || "Open", to: viewUrlOf("mr", mrId) }] : [] },
-        { label: "Job Card", count: jobCardId ? 1 : 0, docs: jobCardId ? [{ label: jobCardNumber || "Open", to: `${JOB_CARD_BASE}/${jobCardId}` }] : [] },
-        // A job's draft: where to pick each material from, for the store's walk (owner 2026-11-17)
-        ...(status === "draft" && jobCardId ? [{ label: "Pick List", count: 1, docs: [{ label: "Where to pick each material", to: `/admin/manufacturing/jobs/${jobCardId}/pick-list` }] }] : []),
       ] },
       { label: "Stock", items: [
         // Issued: each item's page in Stock Balance (its movements, this issue's included)
@@ -407,7 +399,7 @@ export default function MaterialIssueDoc() {
     );
   }
 
-  const subtitle = [nameOf(issue.issuedTo), jobCardNumber, mr?.requisitionNo].filter(Boolean).join(" · ");
+  const subtitle = wo ? `${wo.number} · Operation ${wo.seq} ${wo.operation}` : [nameOf(issue.issuedTo), mr?.requisitionNo].filter(Boolean).join(" · ");
 
   return (
     <>

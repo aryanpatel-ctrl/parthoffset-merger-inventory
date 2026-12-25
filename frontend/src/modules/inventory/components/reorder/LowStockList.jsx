@@ -56,7 +56,7 @@ export default function LowStockList({ onBack }) {
   });
 
   const create = async () => {
-    const lines = chosen.map((r) => ({ itemType: r.itemType, item: r.item, itemName: r.itemName, quantity: Number(ticked[r._id]), unit: r.unit }));
+    const lines = chosen.map((r) => ({ itemType: r.itemType, item: r.item, itemName: r.itemName, quantity: Number(ticked[r._id]), unit: r.unit, forJobs: !!r.fromJobs }));
     if (lines.some((l) => !(l.quantity > 0))) return showError("Not made", "Give each ticked item a quantity above 0");
     if (!form.department) return showError("Not made", "Choose the requesting department");
     setBusy(true);

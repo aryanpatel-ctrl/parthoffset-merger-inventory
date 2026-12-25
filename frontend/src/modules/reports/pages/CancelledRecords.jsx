@@ -376,26 +376,6 @@ const MODULES_CONFIG = {
       { name: "Status", value: "status", render: (row) => <Badge>{row.status === 1 ? "Active" : "Cancelled"}</Badge> },
     ],
   },
-  "jobwork-outward": {
-    label: "Job Work Outward",
-    url: "/inventory/job-work-outward",
-    searchFields: ["outwardNumber", "vendor.vendorName", "vendorName", "remarks"],
-    columns: [
-      { name: "Outward Number", value: "outwardNumber", render: (row) => renderCancelledRecordInfo(row.outwardNumber || "-", row) },
-      { name: "Date", value: "date", render: (row) => formatDate(row.date) },
-      { name: "Vendor", value: ["vendor", "vendorName"] },
-    ],
-  },
-  "jobwork-inward": {
-    label: "Job Work Inward",
-    url: "/inventory/job-work-inward",
-    searchFields: ["inwardNumber", "vendor.vendorName", "vendorName", "remarks"],
-    columns: [
-      { name: "Inward Number", value: "inwardNumber", render: (row) => renderCancelledRecordInfo(row.inwardNumber || "-", row) },
-      { name: "Date", value: "date", render: (row) => formatDate(row.date) },
-      { name: "Vendor", value: ["vendor", "vendorName"] },
-    ],
-  },
   "purchase-return": {
     label: "Purchase Return",
     url: "/inventory/purchase-return",
@@ -761,43 +741,6 @@ const MODULES_CONFIG = {
             <span style={{ color, fontSize: "11px", fontWeight: 600 }}>
               {s.toUpperCase()}
             </span>
-          );
-        },
-      },
-    ],
-  },
-  "job-card-generate": {
-    label: "Job Card Scheduling",
-    url: "/job-card-generate",
-    join: "jobCardNo,category,paperType,updatedBy",
-    searchFields: ["jobCardNo.jobCardNo", "artWorkDetails.sobNo", "artWorkDetails.productName", "category.name", "paperType.name"],
-    columns: [
-      {
-        name: "Jobcard Number",
-        value: ["jobCardNo", "jobCardNo"],
-        render: (row) => renderCancelledRecordInfo(row.jobCardNo?.jobCardNo || "-", row),
-      },
-      {
-        name: "SOB ID",
-        value: (row) => {
-          const details = row.artWorkDetails || [];
-          const sobNos = [...new Set(details.map((d) => d.sobNo).filter(Boolean))];
-          return sobNos.join(", ") || "-";
-        },
-      },
-      { name: "Category", value: ["category", "name"] },
-      { name: "Paper Type", value: ["paperType", "name"] },
-      { name: "Date", value: "date", render: (row) => formatDate(row.date) },
-      {
-        name: "Job Card Status",
-        value: "jobCardStatus",
-        render: (row) => {
-          const s = (row.jobCardStatus || "pending").toLowerCase();
-          const color = s === "complete" ? "green" : "orange";
-          return (
-            <Badge colorScheme={color} variant="subtle" fontSize="10px" px={2} py={0.5} borderRadius="full">
-              {capitalizeStatus(s)}
-            </Badge>
           );
         },
       },
@@ -1439,8 +1382,6 @@ export default function CancelledRecords() {
       requestBody.printingPlateStatus = (selectedRow.printingPlateStatus && selectedRow.printingPlateStatus !== "cancelled") ? selectedRow.printingPlateStatus : (selectedRow.previousStatus || "pending");
     } else if (selectedModule === "coating-plate") {
       requestBody.coatingPlateStatus = (selectedRow.coatingPlateStatus && selectedRow.coatingPlateStatus !== "cancelled") ? selectedRow.coatingPlateStatus : (selectedRow.previousStatus || "pending");
-    } else if (selectedModule === "job-card-generate") {
-      requestBody.jobCardStatus = (selectedRow.jobCardStatus && selectedRow.jobCardStatus !== "cancelled") ? selectedRow.jobCardStatus : (selectedRow.previousStatus || "pending");
     } else if (selectedModule === "art-work") {
       requestBody.artWorkStatus = (selectedRow.artWorkStatus && selectedRow.artWorkStatus !== "cancelled") ? selectedRow.artWorkStatus : (selectedRow.previousStatus || "pending");
     }
@@ -1621,8 +1562,8 @@ export default function CancelledRecords() {
               items: ["order-received", "sales-order-booking"],
             },
             {
-              title: "Production & Job Card",
-              items: ["art-work", "job-sheet-preparation", "job-card-generate"],
+              title: "Production",
+              items: ["art-work", "job-sheet-preparation"],
             },
             {
               title: "Process Approval",
@@ -1666,8 +1607,6 @@ export default function CancelledRecords() {
                 "material-requisition",
                 "material-issue",
                 "stock-adjustment",
-                "jobwork-inward",
-                "jobwork-outward",
                 "purchase-return",
                 "debit-note",
               ],

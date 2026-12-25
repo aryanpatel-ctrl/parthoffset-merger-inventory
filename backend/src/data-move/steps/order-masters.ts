@@ -14,6 +14,7 @@ import { STARTING_OPTIONS } from '../../modules/masters/process-option-views';
 import { sql } from 'drizzle-orm';
 import { Doc, localDay, OBJECT_ID, Plan, refId, text } from '../core';
 import { Move, Step } from '../context';
+import { pdfGlueFactorOf } from '../../modules/production/domain/glue-rules';
 import { itemIndex, supplierOfVendor } from './items-suppliers';
 
 /**
@@ -279,7 +280,9 @@ export const orderMastersStep: Step = {
         if (!name || status === null || !optName(nameKey(name), at)) continue;
         const id = m.id(coll, o._id);
         const st = stamp(m, o, at);
-        b.row(processOptions, { id, tenantId: m.tenantId, kind, name, needsPlate: kind === 'coating' && /drip\s*off|uv[\s_-]*matte/i.test(name), status, ...st });
+        // A pasting the PDF names gets its glue factor (0318: Side 1, Bottom 1.2, Side+Bottom 2.2)
+        const glue = kind === 'pesting' ? pdfGlueFactorOf(name) : null;
+        b.row(processOptions, { id, tenantId: m.tenantId, kind, name, needsPlate: kind === 'coating' && /drip\s*off|uv[\s_-]*matte/i.test(name), ...(glue === null ? {} : { glueFactor: String(glue) }), status, ...st });
         b.map(coll, o._id, 'process_options', id);
         b.movedRecord('PROCESS_OPTION', id, { collection: coll, id: String(o._id) }, st.createdBy, o.createdAt ?? null, deletedNote(o));
         counts[kind] = (counts[kind] ?? 0) + 1;
@@ -290,7 +293,8 @@ export const orderMastersStep: Step = {
     for (const [key, name] of optionNamesOfSobs(m)) {
       const kind = key.split('|')[0];
       const id = m.id(`process_option_${kind}`, nameKey(name));
-      b.row(processOptions, { id, tenantId: m.tenantId, kind, name, needsPlate: false, status: 1, createdBy: null, createdAt: m.cfg.goLive, updatedAt: m.cfg.goLive });
+      const glue = kind === 'pesting' ? pdfGlueFactorOf(name) : null;
+      b.row(processOptions, { id, tenantId: m.tenantId, kind, name, needsPlate: false, ...(glue === null ? {} : { glueFactor: String(glue) }), status: 1, createdBy: null, createdAt: m.cfg.goLive, updatedAt: m.cfg.goLive });
       m.createdOptions.set(key, id);
       added.push(`${kind} ${name}`);
       counts[kind] = (counts[kind] ?? 0) + 1;

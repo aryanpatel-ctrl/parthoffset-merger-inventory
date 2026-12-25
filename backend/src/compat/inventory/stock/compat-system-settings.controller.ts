@@ -1,4 +1,3 @@
-import { FLOOR_SUPPLY_ON_SUBMIT } from '../../../modules/manufacturing/machine-planning.service';
 import { CLIENT_MAX_FACTORIES } from '../../../modules/masters/domain/parties';
 import { LABEL_LAYOUT_SETTING } from '../../../modules/dispatch/domain/shipping-label-rules';
 import { ARTWORK_MAX_REMINDERS } from '../../../modules/artwork/domain/artwork-rules';
@@ -9,29 +8,21 @@ import { DEFAULT_PAYMENT_TERMS, QUOTE_VALIDITY_DAYS } from '../../../modules/pur
 import { paymentTermsList, transportModesList } from '../../../modules/purchasing/terms-views';
 import { COMING_IN_DAYS } from '../../../modules/purchasing/incoming-supply.service';
 import { DEFAULT_LEAD_DAYS } from '../../../modules/stock/domain/reorder-rules';
+import { FILM_ROLL } from '../../../modules/production/finish-calculator.service';
 import { PAPER_GSM_MATCH, PAPER_TYPE_MATCH } from '../../../modules/production/job-sheet.service';
 import { Delete, Body, Get, Param, Put, Query } from '@nestjs/common';
-import { asc, eq, inArray } from 'drizzle-orm';
+import { asc, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { can, Principal, scopesFor } from '../../../core/authz/authz';
 import { DomainError } from '../../../core/domain-error';
 import { SettingDefinition, SettingScope, SettingsService } from '../../../core/settings/settings.service';
 import { Ctx, DbService } from '../../../db/db.service';
-import { categories, companies, plants } from '../../../db/schema';
-import { ARTWORK_LINK_DAYS, ARTWORK_PREPRESS_REQUIRED } from '../../../modules/artwork/artwork.service';
+import { companies, plants } from '../../../db/schema';
+import { ARTWORK_LINK_DAYS, ARTWORK_LOCK_REQUIRED, ARTWORK_PREPRESS_REQUIRED } from '../../../modules/artwork/artwork.service';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { INK_COVERAGE_FROM_PDFS, INK_COVERAGE_UNREAD, INK_RATES, MAX_OVER_ORDER, PROCESS_INKS } from '../../../modules/production/production-types';
-import { CLOSE_NEEDS_LEFTOVERS_BACK, REOPEN_CLOSED, SUBMIT_NEEDS_STOCK_COMPLETE } from '../../../modules/manufacturing/production-job.service';
-import { START_EACH_OPERATION } from '../../../modules/manufacturing/operation-readiness.service';
-import { CHECK_BY, PROCESS_FLOW, PROCESS_FLOW_FROM, CHECK_MISSING, CHECK_REJECTED } from '../../../modules/manufacturing/domain/in-process-check';
-import { QC_COUNTS_ONLY } from '../../../modules/manufacturing/domain/qc-readings';
-import { DESK_TIME_CHECK, ENFORCE_TIME_LOGS, FINAL_ENTRY_FLOOR_USE, START_NEEDS_FLOOR_SHARE, WASTE_OVER_ALLOWANCE } from '../../../modules/manufacturing/operation-card.service';
-import { EXTRA_PIECES, FG_QC_SKIP_CATEGORIES, OVER_PRODUCTION_PCT, REWORK_COST_IN_FG } from '../../../modules/manufacturing/production-receipt.service';
-import { FG_QC_NOT_BY_RECEIVER } from '../../../modules/manufacturing/fg-quality.service';
-import { NIGHTLY_MRP } from '../../../modules/planning/planning.service';
-import { MR_CONSIDER_MOQ, MR_CONSIDER_PROJECTED_QTY, MR_INCLUDE_SAFETY_STOCK, MR_REQUIRED_BY } from '../../../modules/planning/material-plan.service';
-import { ALLOW_OVERTIME, JOB_WORK_DAYS, MINS_BETWEEN_OPERATIONS, NO_SLOT, PLANNING_DAYS, STOP_RELEASES_BOOKINGS, PLAN_ON_SUBMIT, PRODUCTION_ON_HOLIDAYS, WORKING_DAYS } from '../../../modules/manufacturing/machine-planning.service';
-import { SCRAP_ITEM } from '../../../modules/manufacturing/scrap.service';
+import { FINAL_QC, GLUE_RATES, JOB_PLAN_ALLOWANCE, FIRST_SHEET_AT_START, MAKER_MAY_APPROVE, NEXT_STEP_STARTS, PLACE_AFTER_DONE, QC_EVERY_PROCESS, RELEASE_AFTER_DAYS, RELEASE_LATE, RELEASE_TOOLS, STANDARD_PRODUCTION_DAYS, START_WAITS_FOR_FLOOR } from '../../../modules/manufacturing/manufacturing-types';
+import { TOOL_RECEIVED_INSPECTION } from '../../../modules/masters/tools.service';
 import { PS_LINK_DAYS } from '../../../modules/process-steps/process-steps.service';
 import { VALUE_INCLUDES_CHARGES, GST_INPUT_CREDIT } from '../../../modules/purchasing/po.service';
 import { QUOTE_LINK_GRACE_DAYS } from '../../../modules/purchasing/quote-link.service';
@@ -50,13 +41,12 @@ import { COA_PRINTING_METHOD } from '../../../modules/dispatch/certificate-of-an
 import { OPERATOR_CHECK } from '../../../modules/masters/floor-people.service';
 import { BUYING_PRICE_LIST, priceListChoices, SELLING_PRICE_LIST } from '../../../modules/masters/item-prices.service';
 import { VARIANT_FIELDS, VARIANT_UPDATE } from '../../../modules/masters/domain/item-attributes';
-import { JOB_DEMAND_BUTTON, JOB_DEMAND_REVIEW } from '../../../modules/production/domain/job-demand';
 import { OVER_ISSUE_PERCENT, PURPOSE_REQUIRED } from '../../../modules/stock/mr.service';
 import { FROZEN_UPTO, FROZEN_UPTO_DAYS } from '../../../modules/stock/stock-ledger.service';
 import { HOLD_ORDER } from '../../../modules/stock/reservation.service';
 import { DOCUMENT_WORDING, LETTERHEAD, RFQ_AUTO_REMINDER, MAIL_ALERTS, MAIL_REPLY_TO, PO_HOLD_REMINDER_DAYS, WHATSAPP_MONTHLY_LIMIT } from '../../../integration/integration-settings';
 import { CompatController, CompatError, oldOk } from '../../compat-http';
-import { platformId, platformIds } from '../../compat-ids';
+import { platformId } from '../../compat-ids';
 import { mongoIds } from '../../compat-shapes';
 import { read, run } from '../shared';
 
@@ -80,8 +70,6 @@ interface Shown {
 }
 
 const PRODUCTION = 'Production';
-/** ERPNext's Manufacturing Settings: capacity planning and the job card's rules, on their own */
-const MANUFACTURING = 'Manufacturing Settings';
 const PURCHASING = 'Purchasing';
 const RECEIVING = 'Receiving';
 const STOCK = 'Stock';
@@ -92,70 +80,41 @@ const GENERAL = 'General';
 
 /** The settings a person changes on this screen, in the order shown. Anything else is refused here */
 export const SHOWN: Record<string, Shown> = {
-  // Acted on at Submit to Production (manufacturing F2): short material stops it, or only warns
-  [SUBMIT_NEEDS_STOCK_COMPLETE]: { group: PRODUCTION },
-  // Owner 2026-11-19: each operation starts on its own material and tools (cutting while the ink is still coming)
-  [START_EACH_OPERATION]: { group: PRODUCTION },
-  // Owner 2026-11-21: a step's output and its in-process quality check (ERPNext: Stop or Warn)
-  [CHECK_MISSING]: { group: PRODUCTION, words: { stop: 'Wait for the check (next step locked)', warn: 'Warn only' } },
-  [CHECK_REJECTED]: { group: PRODUCTION, words: { stop: 'Wait for a new accepted check (next step locked)', warn: 'Warn only' } },
-  [QC_COUNTS_ONLY]: { group: PRODUCTION },
   // Acted on at Start / an entry: the operator's machines and skills (Employees)
+  [TOOL_RECEIVED_INSPECTION]: { group: PRODUCTION },
   [OPERATOR_CHECK]: { group: PRODUCTION, words: { refuse: 'Refuse anyone not authorised', off: 'Anyone may run it' } },
-  [PROCESS_FLOW]: { group: PRODUCTION },
-  [PROCESS_FLOW_FROM]: { group: PRODUCTION },
-  [CHECK_BY]: { group: PRODUCTION, words: { quantity: 'By quantity (accepted go on, rejected to a Rejection Note)', whole: 'Whole card (accepted or rejected)' } },
-  // Acted on at an Operation Card's entry (manufacturing F4, D6)
-  [WASTE_OVER_ALLOWANCE]: { group: PRODUCTION, words: { warn: 'Allow it (shown as over the allowance)', block: 'Block it' } },
-  // Acted on at a Production Receipt (manufacturing F5)
-  [OVER_PRODUCTION_PCT]: { group: MANUFACTURING },
-  [EXTRA_PIECES]: { group: MANUFACTURING, words: { stock: 'Keep them in finished goods (with the order\'s stock, not counted as received)', off: 'Leave them out (not received)' } },
-  // Acted on at a Production Receipt (manufacturing F6, D7): these categories' pieces skip their QC
-  [FG_QC_SKIP_CATEGORIES]: { group: PRODUCTION },
-  [FG_QC_NOT_BY_RECEIVER]: { group: PRODUCTION },
-  [DESK_TIME_CHECK]: { group: MANUFACTURING, words: { stop: 'Refuse more time than the shift has', off: 'Let it be' } },
-  [REWORK_COST_IN_FG]: { group: PRODUCTION },
-  [PLAN_ON_SUBMIT]: { group: MANUFACTURING },
-  // Acted on at a closed job's Re-open (backend/docs/erpnext-gap-review.md W3)
-  [REOPEN_CLOSED]: { group: MANUFACTURING },
-  [CLOSE_NEEDS_LEFTOVERS_BACK]: { group: MANUFACTURING },
-  // Acted on when a job's steps are booked (Machine Planning; ERPNext: Manufacturing Settings' capacity planning)
-  [MINS_BETWEEN_OPERATIONS]: { group: MANUFACTURING },
-  [ALLOW_OVERTIME]: { group: MANUFACTURING },
-  [PRODUCTION_ON_HOLIDAYS]: { group: MANUFACTURING },
-  [PLANNING_DAYS]: { group: MANUFACTURING },
-  [JOB_WORK_DAYS]: { group: MANUFACTURING },
-  // Owner 2026-12-01: a step with no free slot (ERPNext: CapacityError), and a stopped job's bookings
-  [NO_SLOT]: { group: MANUFACTURING, words: { warn: 'Warn: the step is not booked, said at submit and on the job', refuse: 'Refuse: nothing is booked (ERPNext)' } },
-  [STOP_RELEASES_BOOKINGS]: { group: MANUFACTURING },
-  // ERPNext's Production Plan › Material Request Planning options and the nightly MRP (BUILD-PLAN Phase 4)
-  [NIGHTLY_MRP]: { group: MANUFACTURING },
-  [MR_CONSIDER_PROJECTED_QTY]: { group: MANUFACTURING },
-  [MR_INCLUDE_SAFETY_STOCK]: { group: MANUFACTURING },
-  [MR_CONSIDER_MOQ]: { group: MANUFACTURING },
-  [MR_REQUIRED_BY]: { group: MANUFACTURING, words: { delivery_date: 'The job\'s delivery date', lead_time: 'Today + the material\'s lead time' } },
-  // ERPNext: the Holiday List's weekly off; here the plant's working days, picked by name
-  [WORKING_DAYS]: { group: MANUFACTURING, choices: ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'].map((label, value) => ({ value, label })) },
-  // ERPNext's Manufacturing Settings › Enforce Time Logs: acted on at an Operation Card's final entry
-  [ENFORCE_TIME_LOGS]: { group: MANUFACTURING },
-  [FINAL_ENTRY_FLOOR_USE]: { group: MANUFACTURING },
-  [START_NEEDS_FLOOR_SHARE]: { group: MANUFACTURING },
   [MAX_OVER_ORDER]: { group: PRODUCTION },
-  // A Job Card's MR waits for its review (Inventory › Review) before stock is held for it (owner 2026-11-11)
-  [JOB_DEMAND_REVIEW]: { group: PRODUCTION },
-  // A Job Card's MR is made by its Create MR button (owner 2026-11-11)
-  [JOB_DEMAND_BUTTON]: { group: PRODUCTION },
   [INK_RATES]: {
     group: PRODUCTION,
     form: [{ key: 'coatedGsm', label: 'Coated paper (g/m²)', type: 'number' }, { key: 'uncoatedGsm', label: 'Uncoated paper (g/m²)', type: 'number' }, { key: 'uncoatedQualities', label: 'Uncoated qualities, for a paper with no Paper Type (a type says it itself: Master › Paper Type › Uncoated)', type: 'list' }, { key: 'spotMinimumKg', label: 'Least Pantone for a job (Kg)', type: 'number' }],
   },
-  // Owner 2026-11-23: a job sent to production asks the store for the floor items the floor lacks
-  [FLOOR_SUPPLY_ON_SUBMIT]: { group: PRODUCTION },
   [PAPER_TYPE_MATCH]: { group: PRODUCTION, words: { warn: 'Warn', stop: 'Stop completing the Job Sheet' } },
   [PAPER_GSM_MATCH]: { group: PRODUCTION, words: { warn: 'Warn', stop: 'Stop completing the Job Sheet' } },
+  [FILM_ROLL]: {
+    group: PRODUCTION,
+    form: [{ key: 'minOverMm', label: 'Film roll: at least this many mm wider than the sheet', type: 'number' }, { key: 'maxOverMm', label: 'Film roll: best at most this many mm wider', type: 'number' }, { key: 'across', label: 'The sheet side across the laminator (shorter or longer)', type: 'text' }],
+  },
   // Acted on at a Job Card's MR for a side with no PDF read: its ink estimated at this coverage (owner 2026-12-12: was a fixed Kg a colour)
   [INK_COVERAGE_UNREAD]: { group: PRODUCTION },
   [INK_COVERAGE_FROM_PDFS]: { group: PRODUCTION },
+  // The Job Plan (manufacturing step 1, owner 2026-12-24): how its sheets are allowed for, who approves it, the glue
+  [JOB_PLAN_ALLOWANCE]: { group: PRODUCTION, words: { job_sheet: "The Job Sheet's wastage", steps: "Each step's yield and setup loss" } },
+  [MAKER_MAY_APPROVE]: { group: PRODUCTION },
+  [STANDARD_PRODUCTION_DAYS]: { group: PRODUCTION },
+  // Release, the Shop Floor and Final QC (manufacturing steps 6, 8 and 13)
+  [RELEASE_TOOLS]: { group: PRODUCTION, words: { printing_plate: 'Printing plates', coating_plate: 'Coating plates', die_drawing: 'Dies', emboss: 'Emboss blocks', foils: 'Foil blocks' } },
+  [RELEASE_AFTER_DAYS]: { group: PRODUCTION },
+  [RELEASE_LATE]: { group: PRODUCTION, words: { allow: 'Release it, showing it is late', stop: 'Keep it back' } },
+  [QC_EVERY_PROCESS]: { group: PRODUCTION },
+  [PLACE_AFTER_DONE]: { group: PRODUCTION },
+  [FIRST_SHEET_AT_START]: { group: PRODUCTION },
+  [NEXT_STEP_STARTS]: { group: PRODUCTION, words: { finished: 'Once the one before is finished', output: 'Once the one before has good output' } },
+  [START_WAITS_FOR_FLOOR]: { group: PRODUCTION },
+  [FINAL_QC]: { group: PRODUCTION },
+  [GLUE_RATES]: {
+    group: PRODUCTION,
+    form: [{ key: 'beadWidthMm', label: 'Glue bead width (mm)', type: 'number' }, { key: 'gsm', label: 'Wet glue a m² of bead (g/m²)', type: 'number' }, { key: 'flapMm', label: 'Glue flap added to the carton height (mm)', type: 'number' }],
+  },
   [RFQ_BY_ITEM_TYPE]: { group: PURCHASING },
   // A purchase line with no GST and an item with no GST rate (owner 2026-11-17: no silent 18%)
   [DEFAULT_GST]: { group: PURCHASING },
@@ -219,6 +178,7 @@ export const SHOWN: Record<string, Shown> = {
   [ARTWORK_LINK_DAYS]: { group: LINKS },
   [ARTWORK_MAX_REMINDERS]: { group: LINKS },
   [ARTWORK_PREPRESS_REQUIRED]: { group: LINKS },
+  [ARTWORK_LOCK_REQUIRED]: { group: LINKS },
   [PS_LINK_DAYS]: { group: LINKS },
   [MAIL_REPLY_TO]: { group: MESSAGES },
   // Owner 2026-11-22: the sign-offs and each PDF's note were typed
@@ -278,7 +238,6 @@ export const SHOWN: Record<string, Shown> = {
 /** Defined but not shown here, and why (code_pattern.* too: internal). A new setting must be put in one of the two */
 export const LEFT_OUT: Record<string, string> = {
   [PROCESS_INKS]: 'has its own screen, Process Inks',
-  [SCRAP_ITEM]: 'an item, made by the platform the first time scrap comes in ("Paper scrap", in Kg); its rate is the item\'s',
 };
 export const isLeftOut = (key: string) => key in LEFT_OUT || key.startsWith('code_pattern.');
 
@@ -360,21 +319,6 @@ export class CompatSystemSettingsController {
     return all.filter((l) => mayRead(who, l));
   }
 
-  /** The categories a multi-pick offers: the active ones, and an inactive one it holds */
-  private async categoryChoices(ctx: Ctx, held: string[]) {
-    const rows = await ctx.tx.select({ id: categories.id, name: categories.name, status: categories.status }).from(categories).orderBy(asc(categories.name));
-    return rows.filter((c) => c.status === 1 || held.includes(c.id)).map((c) => ({ value: c.id, label: c.status === 1 ? c.name : `${c.name} (inactive)` }));
-  }
-
-  /** A multi-pick's ids are sent as the screen holds them: back to platform ids of real rows */
-  private async sentValue(ctx: Ctx, key: string, value: unknown) {
-    if (key !== FG_QC_SKIP_CATEGORIES || !Array.isArray(value)) return value;
-    const ids = await platformIds(ctx.tx, categories, value, NOT_FOUND);
-    const found = ids.length ? await ctx.tx.select({ id: categories.id }).from(categories).where(inArray(categories.id, ids)) : [];
-    if (found.length !== new Set(ids).size) throw new CompatError(404, NOT_FOUND);
-    return ids;
-  }
-
   /** A master list's choices: its active ones, and the value held when the list no longer has it active */
   private async masterChoices(ctx: Ctx, master: { list: MasterList; none?: string }, held: unknown) {
     const active = await master.list(ctx);
@@ -391,7 +335,6 @@ export class CompatSystemSettingsController {
     const control = FROM_MASTER[def.key] ? await this.masterChoices(ctx, FROM_MASTER[def.key], value) : controlOf(def, shown);
     return {
       key: def.key, label: def.label, group: shown.group, value, default: def.default, from, scopes, ...control,
-      ...(def.key === FG_QC_SKIP_CATEGORIES ? { choices: await this.categoryChoices(ctx, value as string[]) } : {}),
       canChange: setHere && mayManage(who, at),
       clearable: setHere && from === kindOf(at) && mayManage(who, at),
       setUnder: setHere ? null : scopes.map((s) => WHERE[s]).join(' or '),
@@ -430,7 +373,7 @@ export class CompatSystemSettingsController {
       if (!def) throw new CompatError(404, 'That setting is not changed on this screen');
       const at = await this.levelOf(ctx, body?.companyId, body?.plantId);
       if (!mayManage(who, at)) throw noRight('change the settings', at, MANAGE);
-      const sent = await this.sentValue(ctx, key, body?.value);
+      const sent: unknown = body?.value;
       // A master list's code: one of its active ones
       const master = FROM_MASTER[key];
       if (master && typeof sent === 'string' && sent && !(await master.list(ctx)).some((t) => t.value === sent)) {

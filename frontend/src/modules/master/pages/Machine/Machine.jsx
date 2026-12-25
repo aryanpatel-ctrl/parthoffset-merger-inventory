@@ -6,7 +6,7 @@ import { Helmet } from "react-helmet";
 import MachineUpdateForm from "./MachineUpdateForm";
 import ActivateRowButton from "../../../../Admin/components/ActivateRowButton";
 import { machineService } from "../../../../api/services";
-import { StatusBadge } from "../../../manufacturing/components/JobSheetParts";
+import { StatusBadge } from "../../../../shared/list/StatusParts";
 import ActiveInactiveTabs, { ACTIVE_INACTIVE_TABS as TABS } from "../../../../Admin/components/ActiveInactiveTabs";
 
 const machineStatus = (row) => (Number(row?.status) === 1 ? "active" : "inactive");

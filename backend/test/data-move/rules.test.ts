@@ -4,8 +4,8 @@ import { Move } from '../../src/data-move/context';
 import { checkConfirm } from '../../src/data-move/run';
 import { mapRights, NOT_CARRIED, PICK_RIGHTS, RENAMED, SCREEN_RIGHTS_DISPATCH, RIGHTS_BY_ROLE_NAME } from '../../src/data-move/rights';
 import { isKnownRight } from '../../src/modules/users/domain/permission-catalogue';
-import { finishedAtMove, finishedReason, jobDateOf, labelsByProduct } from '../../src/data-move/steps/order-flow';
 import { jobWorkerStepsOf } from '../../src/data-move/steps/items-suppliers';
+import { pdfGlueFactorOf } from '../../src/modules/production/domain/glue-rules';
 import { TEST_CONFIG } from './config';
 
 /** The data move's own rules that need no database: ids, the source confirmation, the rights map */
@@ -30,60 +30,6 @@ describe('data move: ids', () => {
     expect(a).toBe(b);
     expect(a[14]).toBe('5');
     expect(a).not.toBe(new Move(new Source('x', new Map()), TEST_CONFIG, t).id('clients.addresses', '6ae5d435d30b1c18f96f01f3:factory'));
-  });
-});
-
-describe('data move: old Job Cards the factory finished (rule jobcards.finished_at_move, owner 2026-11-05)', () => {
-  const goLive = new Date('2026-11-05T00:00:00Z');
-  const rows = [{ productName: 'Plaviz 40mg Box', orderQuantity: 10000 }];
-  const label = (quantity: number | string, day: string, more: Record<string, unknown> = {}, productName = 'Plaviz 40mg Box') => ({ productName, quantity, status: 1, isRevoked: false, createdAt: new Date(`${day}T10:00:00Z`), ...more });
-  const reason = (number: string, labels: Record<string, unknown>[] = [], jobRows: { productName: string; orderQuantity: number }[] = rows) => finishedReason({ number, rows: jobRows }, labelsByProduct(labels), goLive);
-
-  it('the job date is in its number; a ganged job is as old as its latest part; a number with no real date has none', () => {
-    expect(jobDateOf('260305-C')?.toISOString().slice(0, 10)).toBe('2026-03-05');
-    expect(jobDateOf('260821-E/260908-B')?.toISOString().slice(0, 10)).toBe('2026-09-08');
-    expect(jobDateOf('JC-PAR-2')).toBeNull();
-    expect(jobDateOf('261345-A')).toBeNull();
-    expect(jobDateOf('2603051-C')).toBeNull();
-  });
-
-  it('more than 60 days before go-live is finished; 60 days is not; no date in the number says nothing', () => {
-    expect(reason('260906-A')).toBeNull();
-    expect(reason('260905-A')).toBe('its job date is 61 days before go-live');
-    expect(reason('JC-PAR-2')).toBeNull();
-  });
-
-  it('a younger job is finished only when labels from its date cover its quantity', () => {
-    expect(reason('261010-A', [label('9000', '2026-10-20')])).toBe('shipping labels were printed for its quantity');
-    expect(reason('261010-A', [label('8999', '2026-10-20')])).toBeNull();
-    // Shipped in parts, and the label's name spelled a little differently
-    expect(reason('261010-A', [label('5000', '2026-10-20'), label('4000', '2026-10-25', {}, 'PLAVIZ 40mg  box')])).not.toBeNull();
-    // An earlier order's label, or one cancelled, is not this job's
-    expect(reason('261010-A', [label('10000', '2026-10-05')])).toBeNull();
-    expect(reason('261010-A', [label('10000', '2026-10-20', { status: 2 })])).toBeNull();
-    expect(reason('261010-A', [label('10000', '2026-10-20', { isRevoked: true })])).toBeNull();
-    // Every product of a ganged job; a row with no quantity is not shown shipped by nothing
-    const two = [...rows, { productName: 'Other Box', orderQuantity: 500 }];
-    expect(reason('261010-A', [label('10000', '2026-10-20')], two)).toBeNull();
-    expect(reason('261010-A', [], [{ productName: 'Plaviz 40mg Box', orderQuantity: 0 }])).toBeNull();
-    expect(reason('261010-A', [], [])).toBeNull();
-  });
-
-  const moved = (status: Record<string, unknown>, extra: Record<string, unknown[]> = {}, keepJobsOpen?: string[]) => {
-    const card = { _id: '6ae5d435d30b1c18f96f01f3', jobCardNo: '6ae5d435d30b1c18f96f01f4', artWorkDetails: rows, ...status };
-    const sheet = { _id: card.jobCardNo, jobCardNo: '260305-C', status: 1 };
-    const source = new Source('x', new Map(Object.entries({ jobcardgenerates: [card], jobsheetpreparations: [sheet], ...extra })) as never);
-    const move = new Move(source, { ...TEST_CONFIG, goLive, keepJobsOpen }, { tenantId: '11111111-1111-1111-1111-111111111111', companyId: null, plantId: null });
-    return finishedAtMove(move, card);
-  };
-
-  it('only an open card; one with an MR, or that the owner keeps open, stays open', () => {
-    expect(moved({ status: 1, jobCardStatus: 'pending' })).toBe('its job date is 245 days before go-live');
-    expect(moved({ status: 1, jobCardStatus: 'stock_shortfall' })).not.toBeNull();
-    expect(moved({ status: 1, jobCardStatus: 'complete' })).toBeNull();
-    expect(moved({ status: 3, jobCardStatus: 'pending' })).toBeNull();
-    expect(moved({ status: 1, jobCardStatus: 'pending' }, { materialrequisitions: [{ _id: 'x', jobCard: '6ae5d435d30b1c18f96f01f3' }] })).toBeNull();
-    expect(moved({ status: 1, jobCardStatus: 'pending' }, {}, ['260305-C'])).toBeNull();
   });
 });
 
@@ -133,5 +79,16 @@ describe('data move: rights', () => {
     expect(mapRights(['inventoryStock_read']).rights).toEqual(['stock_read']);
     expect(mapRights(['materialIssue_read']).rights).toEqual(['stock_read']);
     expect(mapRights(['vendorRFQ_update']).rights).toEqual(['rfq_quote', 'rfq_send']);
+  });
+});
+
+describe('data move: pasting glue (owner 2026-12-24)', () => {
+  it("a pasting the PDF names gets its glue factor, spaces and case aside; any other stays unset", () => {
+    expect(pdfGlueFactorOf('Side')).toBe(1);
+    expect(pdfGlueFactorOf(' bottom ')).toBe(1.2);
+    expect(pdfGlueFactorOf('Side+Bottom')).toBe(2.2);
+    expect(pdfGlueFactorOf('Side + Bottom')).toBe(2.2);
+    expect(pdfGlueFactorOf('Four Corner')).toBeNull();
+    expect(pdfGlueFactorOf('Pocket Type')).toBeNull();
   });
 });

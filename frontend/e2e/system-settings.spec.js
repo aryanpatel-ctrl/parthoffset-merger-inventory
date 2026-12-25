@@ -7,9 +7,9 @@ import { test, expect } from "./fixtures";
 
 const toast = (page, words) => expect(page.locator(".chakra-alert").filter({ hasText: words }).first()).toBeVisible();
 const row = (page, key) => page.getByTestId(`setting-${key}`);
-const STEP = "manufacturing.over_production_pct";
-const WASTE = "manufacturing.waste_over_allowance";
-const QC = "manufacturing.fg_qc_skip_categories";
+const STEP = "manufacturing.standard_production_days";
+const WASTE = "manufacturing.release.late";
+const QC = "manufacturing.release.tools_at_release";
 const BATCH = "receiving.batch_required";
 const REPLY = "mail.reply_to";
 const RFQ = "purchasing.rfq_by_item_type";
@@ -27,24 +27,24 @@ test("every control saves, a refusal is shown, a company's value reaches its pla
 
   // A number box: its limits and default shown, a value above them refused in the server's words and not saved
   const step = row(page, STEP);
-  await expect(step).toContainText("0 to 100");
-  await expect(step.getByTestId("default")).toHaveText("5"); // overs 5% unless the factory says otherwise (owner 2026-11-26)
+  await expect(step).toContainText("0 to 365");
+  await expect(step.getByTestId("default")).toHaveText("7"); // a work order's material is needed 7 days before its due date
   await expect(step.getByTestId("from")).toHaveText("Default");
   await expect(step.getByRole("button", { name: "Save" })).toBeDisabled();
-  await step.getByRole("spinbutton").fill("101");
+  await step.getByRole("spinbutton").fill("400");
   await save(step);
-  await toast(page, "A job may receive this % more pieces than its production quantity (overs):");
+  await toast(page, "Standard production days");
   await expect(step.getByTestId("from")).toHaveText("Default");
-  await step.getByRole("spinbutton").fill("12.5");
+  await step.getByRole("spinbutton").fill("12");
   await save(step);
   await expect(step.getByTestId("from")).toHaveText("This company");
-  await expect(step.getByRole("spinbutton")).toHaveValue("12.5");
+  await expect(step.getByRole("spinbutton")).toHaveValue("12");
 
   // A choice
   const waste = row(page, WASTE);
-  await expect(waste.getByTestId("default")).toHaveText("Allow it (shown as over the allowance)");
-  await waste.getByRole("button", { name: "Allow it (shown as over the allowance)" }).click();
-  await pick(page, "Block");
+  await expect(waste.getByTestId("default")).toHaveText("Release it, showing it is late");
+  await waste.getByRole("button", { name: "Release it, showing it is late" }).click();
+  await pick(page, "Keep it back");
   await save(waste);
   await expect(waste.getByTestId("from")).toHaveText("This company");
 
@@ -55,15 +55,15 @@ test("every control saves, a refusal is shown, a company's value reaches its pla
   await save(batch);
   await expect(batch.getByTestId("from")).toHaveText("This company");
 
-  // The multi-pick of categories
+  // The multi-pick of tool kinds (all by default): Foil blocks taken off
   const qc = row(page, QC);
-  await expect(qc.getByTestId("default")).toHaveText("None");
+  await expect(qc.getByTestId("default")).toHaveText("Printing plates, Coating plates, Dies, Emboss blocks, Foil blocks");
   // A scroll closes this menu: it is brought into view first, then clicked as a mouse does (a box lies over its trigger)
   await qc.scrollIntoViewIfNeeded();
   await page.waitForTimeout(300);
   const trigger = await qc.locator("[aria-haspopup]").boundingBox();
   await page.mouse.click(trigger.x + 30, trigger.y + trigger.height / 2);
-  await page.locator(".chakra-menu__menu-list:visible").getByText("Box", { exact: true }).click();
+  await page.locator(".chakra-menu__menu-list:visible").getByText("Foil blocks", { exact: true }).click();
   await page.keyboard.press("Escape");
   await save(qc);
   await expect(qc.getByTestId("from")).toHaveText("This company");
@@ -83,15 +83,15 @@ test("every control saves, a refusal is shown, a company's value reaches its pla
 
   // Reloaded: all still there
   await page.reload();
-  await expect(row(page, STEP).getByRole("spinbutton")).toHaveValue("12.5");
-  await expect(row(page, WASTE).getByRole("button", { name: "Block" })).toBeVisible();
+  await expect(row(page, STEP).getByRole("spinbutton")).toHaveValue("12");
+  await expect(row(page, WASTE).getByRole("button", { name: "Keep it back" })).toBeVisible();
   await expect(row(page, BATCH).getByRole("radio", { name: "Yes" })).toBeChecked();
-  await expect(row(page, QC)).toContainText("Box");
+  await expect(row(page, QC).getByTestId("from")).toHaveText("This company");
   await expect(row(page, REPLY).getByRole("textbox")).toHaveValue("buyer@example.com");
 
   // The plant: the company's value reaches it, then it has its own; the company keeps its value
   await levelTo(page, "›");
-  await expect(row(page, STEP).getByRole("spinbutton")).toHaveValue("12.5");
+  await expect(row(page, STEP).getByRole("spinbutton")).toHaveValue("12");
   await expect(row(page, STEP).getByTestId("from")).toHaveText("This company");
   await expect(row(page, RFQ)).toContainText("Set under All companies or a company.");
   await expect(row(page, RFQ).getByRole("button", { name: "Save" })).toHaveCount(0);
@@ -161,7 +161,7 @@ test("a reader sees every setting and can change none; without the right the scr
   await expect(page.getByRole("button", { name: "Save", exact: true })).toHaveCount(0);
   await expect(row(page, STEP).getByRole("spinbutton")).toBeDisabled();
   await expect(row(page, BATCH).getByRole("radio", { name: "Yes" })).toBeDisabled();
-  await expect(row(page, WASTE).getByRole("button", { name: "Allow it (shown as over the allowance)" })).toBeDisabled();
+  await expect(row(page, WASTE).getByRole("button", { name: "Release it, showing it is late" })).toBeDisabled();
   await expect(row(page, REPLY).getByRole("textbox")).toBeDisabled();
 
   const other = await seed.createUser({ name: "No Settings", permissions: ["item_read"] });

@@ -79,6 +79,8 @@ export interface PoExtras {
   mrs: { id: string; number: string | null; requiredBy: string | null }[];
   /** By MR line: the job (or MR) it was bought for, since cancelled */
   jobCancelled?: Map<string, { job: string | null; mr: string | null }>;
+  /** By MR line: the jobs (work orders) it buys for and how much of it each (stock units): the work order tag */
+  forJobs?: Map<string, { job: string; quantity: number }[]>;
   rfqNumber: string | null;
   review: { id: string; number: string | null; status: string } | null;
   grns: { id: string; number: string | null; status: string }[];
@@ -129,6 +131,7 @@ export const oldPo = (po: Row & { lines: PlatformPoLine[] }, x: PoExtras) => {
     const inOpenGrnsQty = open ? round(open.quantity) : 0;
     return {
       ...line, jobCancelled: (l.mrLineId && x.jobCancelled?.get(l.mrLineId)) || null,
+      forJobs: (l.mrLineId && x.forJobs?.get(l.mrLineId)) || [],
       inOpenGrnsQty, openGrnNumbers: open?.numbers ?? null, openToReceiveQty: Math.max(0, round(line.pendingQty - inOpenGrnsQty)),
     };
   });

@@ -1,6 +1,6 @@
 import { companies, departments, designations, plants, roles, storageLocations, tenants, userRoles, users } from '../../db/schema';
 import { Doc, Plan, text } from '../core';
-import { isDeleted, Move, Step } from '../context';
+import { Move, Step } from '../context';
 import { ADMIN_ROLE_NAMES, holidayListRightsOf, itemMasterRightsOf, machineTypeRightsOf, mapRights, paymentTermRightsOf, PICK_RIGHTS, RIGHTS_BY_ROLE_NAME, SCREEN_RIGHTS_DISPATCH, stockRightsOf, unitRightsOf } from '../rights';
 
 /** The current app's location types → the platform's storage location kinds (rule org.locations) */

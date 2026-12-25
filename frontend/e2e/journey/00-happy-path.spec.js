@@ -21,7 +21,8 @@ const TO_BUY = SHEETS - OPENING;
 
 test.use({ actionTimeout: 15_000 });
 
-test("happy path: Job Card demand → Material Planning → requisition → Review → RFQ → 2 quotes → Compare → Quotation Review → PO → gate entry → GRN → QC → post → stock", async ({ seed, team, admin, control }) => {
+// needs the rebuilt production step (2026-12-24): a Job Card's paper through Material Planning
+test.skip("happy path: Job Card demand → Material Planning → requisition → Review → RFQ → 2 quotes → Compare → Quotation Review → PO → gate entry → GRN → QC → post → stock", async ({ seed, team, admin, control }) => {
   test.setTimeout(420_000);
   test.info().annotations.push(
     { type: "proves", description: "A Job Card's paper is bought end to end by six different people, each with only their own rights, and every screen's figures equal the database at every step." },

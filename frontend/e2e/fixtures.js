@@ -18,25 +18,13 @@ export const test = base.extend({
     const session = await res.json();
     session.control = ctl;
     session.seedStock = async (body) => (await ctl.post(`${CONTROL}/seed-stock`, { data: body })).json();
+    // A Job Card (order → SOB → ArtWork → Job Sheet → Job Card): only the skipped tests that wait for the rebuilt
+    // production step (2026-12-24) still ask for it
     session.seedJobCard = async (body = {}) => (await ctl.post(`${CONTROL}/seed-job-card`, { data: body })).json();
     session.seedBin = async (body = {}) => (await ctl.post(`${CONTROL}/seed-bin`, { data: body })).json();
     session.seedOrderMasters = async () => (await ctl.post(`${CONTROL}/seed-order-masters`)).json();
     session.seedIncoming = async (body) => (await ctl.post(`${CONTROL}/seed-incoming`, { data: body })).json();
     session.seedOtherPaper = async (body) => (await ctl.post(`${CONTROL}/seed-other-paper`, { data: body })).json();
-    session.seedFloorJob = async (body = {}) => {
-      const job = await (await ctl.post(`${CONTROL}/seed-floor-job`, { data: body })).json();
-      if (!job.id) throw new Error(`seed-floor-job: ${job.message}`);
-      return job;
-    };
-    // A floor job submitted and its paper issued (`paper` sheets), as Send for material issue and Confirm Issue do: for the
-    // specs about what comes after; the screens of those two steps are tested in production-jobs.spec.js
-    session.jobInProcess = async (id, { paper } = {}) => {
-      const res = await (await ctl.post(`${CONTROL}/job-in-process`, { data: { id, paper } })).json();
-      if (!res.issueId) throw new Error(`job-in-process: ${res.message}`);
-      return res;
-    };
-    session.jobCardStage = async (id, stage) => (await ctl.post(`${CONTROL}/job-card-stage`, { data: { id, stage } })).json();
-    session.makeOutside = async (opcId) => (await ctl.post(`${CONTROL}/make-outside`, { data: { opcId } })).json();
     session.setMachineStatus = async (name, status) => (await ctl.post(`${CONTROL}/set-machine-status`, { data: { name, status } })).json();
     session.createUser = async (body) => (await ctl.post(`${CONTROL}/create-user`, { data: body })).json();
     session.agePo = async (poId, days = 3) => (await ctl.post(`${CONTROL}/age-po`, { data: { poId, days } })).json();
@@ -49,12 +37,6 @@ export const test = base.extend({
     await page.addInitScript((token) => {
       window.localStorage.setItem("admin_accessToken", token);
     }, seed.token);
-    // Owner 2026-12-03: a Ready Operation Card asks once where it runs; a test not about it answers In house (the one
-    // that tests it removes this handler)
-    await page.addLocatorHandler(page.getByTestId("run-at-dialog"), async (d) => {
-      await d.getByTestId("run-at-in_house").click();
-      await d.getByRole("button", { name: "Continue" }).click();
-    });
     await use(page);
   },
 

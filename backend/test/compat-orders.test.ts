@@ -1,7 +1,7 @@
 /**
  * The compatibility layer's orders and production (src/compat/orders, phase S3), over HTTP under /compat/admin, in the
  * current app's paths, bodies, shapes and words, with the screens' 24-hex ids: the masters an order needs, Order
- * Received → SOB → ArtWork → Job Sheet → Job Card as the browser test order-increase.spec.js drives them, Update
+ * Received → SOB → ArtWork → Job Sheet as the browser test order-increase.spec.js drives them, Update
  * Quantity, a process step from the sheet, the client's public approval page, the rights and the ids.
  */
 import { mkdtempSync } from 'node:fs';
@@ -163,7 +163,7 @@ describe('masters, as the current screens keep them', () => {
   });
 });
 
-describe('Order Received → SOB → ArtWork → Job Sheet → Job Card, with the current bodies', () => {
+describe('Order Received → SOB → ArtWork → Job Sheet, with the current bodies', () => {
   test('the order-increase spec\'s steps answer as the current app; the ArtWork approved without the client needs its NVZ and design', async () => {
     const { order, sob, artWork } = await orderToArtwork('T1');
     expect(order).toMatchObject({ orderNo: 'OR-1', totalQuantity: 10000, orderReceivedStatus: 'pending', client: { _id: ids.client, clientName: 'Mehta Pharma Pvt Ltd' } });
@@ -174,6 +174,8 @@ describe('Order Received → SOB → ArtWork → Job Sheet → Job Card, with th
     expect([refused.status, refused.body.message]).toEqual([400, 'A-1 needs its NVZ before it is approved']);
     const approved = await ok(api().patch(`/art-work/${artWork._id}`, { nvz: ['No'], artworkImage: 'https://res.cloudinary.com/demo/image/upload/final.jpg', artWorkStatus: 'complete', sendForApproval: { status: 'no' } }));
     expect(approved).toMatchObject({ artWorkStatus: 'approved', nvz: ['No'], correctionInformation: { markAsFinalRevision: true } });
+    expect(approved).toMatchObject({ lock: null, lockNeedsEvidence: true });
+    await ok(api().post(`/art-work/${artWork._id}/lock`, { evidence: 'https://mail.example/mehta-approval' }));
 
     const sheet = await ok(api().post('/job-sheet-preparation', {
       category: ids.box, paperType: ids.artCard, artWork: [artWork._id], jobPaperSize: '23x36', jobSheetQuantity: '1667', quality: 'Art Card', mill: 'ITC', totalSheet: 1750, wastage: 83,
@@ -183,27 +185,14 @@ describe('Order Received → SOB → ArtWork → Job Sheet → Job Card, with th
     expect(sheet).toMatchObject({ jobSheetStatus: 'pending', jobSheetQuantity: '1667', totalSheet: 1750, quality: 'Art Card', mill: 'ITC', jobPaperSize: '23x36' });
     expect(sheet.artWorkDetails[0]).toMatchObject({ sobNo: 'SOB-1', ups: 6, productionQty: 10000 });
     await ok(api().patch(`/job-sheet-preparation/${sheet._id}`, { jobSheetStatus: 'complete', withoutPdfReason: 'No PDF in this test' }));
-    const made = await ok(api().post(`/job-sheet-preparation/create-job-card/${sheet._id}`, {}));
-    expect(made.jobCard._id).toMatch(HEX24);
-    expect(made.jobSheetId).toBe(sheet._id);
-    const card = await ok(api().get(`/job-card-generate/${made.jobCard._id}`));
-    expect(card).toMatchObject({ jobCardStatus: 'open', totalSheet: 1750, jobCardNo: { _id: sheet._id } });
-    // The form's Sheet Size: the Job Sheet's paper size, sent with the card (empty on the form before 2026-11-11)
-    expect(card.sheetSize).toMatch(/^\d+(\.\d+)?x\d+(\.\d+)?$/);
-    expect(card.jobCardNo.jobPaperSize).toBe(card.sheetSize);
-    expect(card.artWorkDetails.find((a: { sobNo: string }) => a.sobNo === 'SOB-1')).toMatchObject({ orderQuantity: 10000, ups: 6 });
     ids.sheet = sheet._id;
-    ids.card = made.jobCard._id;
     ids.sob = sob._id;
     ids.order = order._id;
 
-    // Update Quantity on the SOB: the order follows (16,000); its edits are locked while the Job Card is open
+    // Update Quantity on the SOB: the order follows (16,000)
     const grown = await ok(api().put(`/sales-order-booking/${sob._id}/update-quantity`, { newQuantity: 16000, batches: [], reason: 'Client Change Request', remark: 'e2e' }));
     expect(grown.totalQuantity).toBe(16000);
     expect((await ok(api().get(`/order-received/${order._id}`))).totalQuantity).toBe(16000);
-    // As TEAM's: a Job Card made locks the order's edit for good (the list's Edit and the form read jobCardGenerated)
-    expect(await ok(api().get(`/order-received/${order._id}`))).toMatchObject({ jobCardGenerated: true, jobCards: [expect.stringMatching(/^JC-/)] });
-    expect((await api().put(`/order-received/${order._id}`, { extraNotes: 'after the card' })).body.message).toMatch(/^Order Received cannot be edited after Job Card is generated \(OR-1: Job Card JC-/);
   });
 
   test('the lists: the screens\' tabs and filters, cancelled ones only on the Cancelled Records\' status', async () => {
@@ -212,24 +201,14 @@ describe('Order Received → SOB → ArtWork → Job Sheet → Job Card, with th
     expect((await ok(api().get(`/order-received?filter=${encodeURIComponent(JSON.stringify({ orderReceivedStatus: 'pending' }))}`))).data).toEqual([]);
     expect((await ok(api().get('/sales-order-booking?limit=10'))).data[0]).toMatchObject({ sobNo: 'SOB-1', salesOrderBookingStatus: 'complete' });
     expect((await ok(api().get('/art-work?limit=10'))).data[0]).toMatchObject({ artWorkNo: 'A-1', artWorkStatus: 'approved' });
-    expect((await ok(api().get('/job-sheet-preparation?limit=10'))).data[0]).toMatchObject({ _id: ids.sheet, jobCardFlag: 'done' });
+    expect((await ok(api().get('/job-sheet-preparation?limit=10'))).data[0]).toMatchObject({ _id: ids.sheet });
     // The Job Sheet list's slim rows carry what its columns show, as the whole sheet gives it (audit ARTWORK-JOBSHEET-17)
     const sheet = await ok(api().get(`/job-sheet-preparation/${ids.sheet}`));
     const sheetRow = (await ok(api().get('/job-sheet-preparation/rows?status=complete&limit=10'))).data.find((r: { _id: string }) => r._id === ids.sheet);
     expect(sheetRow).toMatchObject({
-      number: sheet.jobCardNo, jobCardFlag: 'Done', categoryNames: [sheet.category.name], paperTypeNames: sheet.paperTypes.map((p: { name: string }) => p.name),
+      number: sheet.jobCardNo, categoryNames: [sheet.category.name], paperTypeNames: sheet.paperTypes.map((p: { name: string }) => p.name),
       gsms: [...new Set(sheet.artWorkDetails.map((d: { gsm: number }) => d.gsm))], repeatJob: sheet.artWorkDetails.some((d: { artWork: string }) => d.artWork === 'repeat'),
     });
-    const cardRow = (await ok(api().get('/job-card-generate?limit=10'))).data[0];
-    expect(cardRow).toMatchObject({ _id: ids.card });
-    // A list row is the card's page but its SOBs' process (audit JOBCARD-PLANNING-11: read for the whole page at once)
-    const cardPage = await ok(api().get(`/job-card-generate/${ids.card}`));
-    for (const k of ['jobCardNumber', 'jobSheetNo', 'date', 'category', 'paperType', 'paperTypes', 'paperName', 'totalSheet', 'jobCardStatus', 'mrCreated', 'materialRequisitionId', 'demandStatus', 'status', '__v']) {
-      expect([k, cardRow[k]]).toEqual([k, cardPage[k]]);
-    }
-    expect(cardRow.artWorkDetails.map((d: { sobNo: string; artWork: string; paper: string }) => [d.sobNo, d.artWork, d.paper]))
-      .toEqual(cardPage.artWorkDetails.map((d: { sobNo: string; artWork: string; paper: string }) => [d.sobNo, d.artWork, d.paper]));
-    expect(cardRow.printingFrontSide).toBeUndefined();
     expect((await ok(api().get('/order-received?status=deleted'))).data).toEqual([]);
   });
 
@@ -273,12 +252,11 @@ describe('Order Received → SOB → ArtWork → Job Sheet → Job Card, with th
     }
   });
 
-  test('a save made on an older copy is refused (owner 2026-11-09, the ERP check): Order, SOB, Job Sheet and Job Card carry their version; none sent is not checked', async () => {
+  test('a save made on an older copy is refused (owner 2026-11-09, the ERP check): Order, SOB and Job Sheet carry their version; none sent is not checked', async () => {
     for (const [path, edit] of [
       [`/order-received/${ids.order}`, { remark: 'checked' }],
       [`/sales-order-booking/${ids.sob}`, { comment: 'checked', reason: 'checking the version' }],
       [`/job-sheet-preparation/${ids.sheet}`, { extraNotes: 'checked' }],
-      [`/job-card-generate/${ids.card}`, { extraNotes: 'checked' }],
     ] as const) {
       const read = await ok(api().get(path));
       expect(typeof read.__v).toBe('number');
@@ -287,10 +265,10 @@ describe('Order Received → SOB → ArtWork → Job Sheet → Job Card, with th
       expect([staleAgain.status, staleAgain.body.errorCode]).toEqual([409, 'ERR_3004']);
     }
     // The current version passes and the answer gives the next one; with no version the save is not checked
-    const read = await ok(api().get(`/job-card-generate/${ids.card}`));
-    const saved = await ok(api().put(`/job-card-generate/${ids.card}`).send({ extraNotes: 'first', __v: read.__v }));
+    const read = await ok(api().get(`/order-received/${ids.order}`));
+    const saved = await ok(api().put(`/order-received/${ids.order}`).send({ remark: 'first', __v: read.__v }));
     expect(saved.__v).toBeGreaterThanOrEqual(read.__v);
-    expect((await api().put(`/job-card-generate/${ids.card}`).send({ extraNotes: 'second' })).status).toBe(200);
+    expect((await api().put(`/order-received/${ids.order}`).send({ remark: 'second' })).status).toBe(200);
   });
 
   test('the Job Sheet form\'s artwork picker: what is still to plan of each ArtWork, by category and search, the chosen ones first', async () => {
@@ -449,17 +427,6 @@ describe('Order Received → SOB → ArtWork → Job Sheet → Job Card, with th
     expect(saved.createdBy).toMatchObject({ name: expect.any(String) });
   });
 
-  test('a Job Card\'s status is the flow\'s: no route sets it by hand', async () => {
-    expect((await ok(api().get(`/job-card-generate/${ids.card}`))).jobCardStatus).toBe('open');
-    // The list's filter: each status with its count, and each status finds its cards
-    const counts = await ok(api().get('/job-card-generate/status-counts'));
-    expect(counts.byStatus).toMatchObject({ open: 1, completed: 0 });
-    const rows = async (status: string) => (await ok(api().get(`/job-card-generate?filter=${encodeURIComponent(JSON.stringify({ jobCardStatus: status, status: 1 }))}`)));
-    expect(JSON.stringify(await rows('open'))).toContain(ids.card);
-    expect(JSON.stringify(await rows('complete'))).not.toContain(ids.card);
-    for (const path of ['verify-stock', 'auto-verify-stock', 'complete']) expect((await api().put(`/job-card-generate/${ids.card}/${path}`, {})).status).toBe(404);
-  });
-
   test('a process step from the sheet ("Send to process approval"), its list, its Pending tab cancel and the revoke', async () => {
     const made = await ok(api().post(`/job-sheet-preparation/send-to-process-approval/${ids.sheet}`, { processType: 'printing-plate' }));
     expect(made.steps).toHaveLength(1);
@@ -482,6 +449,7 @@ describe('Order Received → SOB → ArtWork → Job Sheet → Job Card, with th
     expect(cancelled.status).toBe(3);
     expect(await ok(api().put(`/printing-plate/${step._id}`, { status: 1, isRevoked: true }))).toMatchObject({ status: 1 });
   });
+
   test('the ArtWork list\'s slim rows and counts (owner 2026-11-09): several statuses for one tab, since when it is with the client', async () => {
     const { artWork } = await orderToArtwork('AWROWS', 1200);
     const rows = await ok(api().get('/art-work/rows?status=pending&q=AWROWS'));
@@ -554,7 +522,7 @@ describe('the client\'s public approval page', () => {
     const cookie = page.headers['set-cookie'];
     expect(String(cookie)).toContain('Path=/compat/api/public/art-work');
     // Another ArtWork's id with this link: not this link's page
-    expect((await http().get(`/compat/api/public/art-work/approval/${ids.card}${search}`).set('Cookie', cookie)).status).toBe(404);
+    expect((await http().get(`/compat/api/public/art-work/approval/${ids.sheet}${search}`).set('Cookie', cookie)).status).toBe(404);
     // Another device: refused
     expect((await http().post(`/compat/api/public/art-work/approval/${artWork._id}/submit${search}`).send({ decision: 'Approve', clientName: 'R Mehta' })).status).toBe(403);
     const decided = await http().post(`/compat/api/public/art-work/approval/${artWork._id}/submit${search}`).set('Cookie', cookie).send({ decision: 'Approve', notes: 'Fine', clientName: 'R Mehta' });
@@ -679,7 +647,7 @@ describe('rights and ids', () => {
 });
 
 describe('what the current app did that the comparison with production found missing (2026-11-03)', () => {
-  test('the SOB takes the product\'s size; the ArtWork puts its design number on the product; the SOB page shows the order\'s ETC, batches and quantity history; a Job Card is found by its PO number', async () => {
+  test('the SOB takes the product\'s size; the ArtWork puts its design number on the product; the SOB page shows the order\'s ETC, batches and quantity history', async () => {
     // The product master's size: a new SOB starts with it (the current app copied it)
     await ok(api().put(`/product/${ids.product}`, { size: '125x60x70' }));
     const order = await ok(api().post('/order-received', {
@@ -712,21 +680,17 @@ describe('what the current app did that the comparison with production found mis
     const artWork = await ok(api().get(`/art-work/by-sob/${sob._id}`));
     expect(artWork.artWorkNumber).toBe('AW-CMP');
     expect((await ok(api().get(`/product/${ids.product}`))).artWork).toBe('AW-CMP');
-    // A new design number on the order (no Job Card yet): the product follows; a placeholder never replaces it
+    // A new design number on the order: the product follows; a placeholder never replaces it
     await ok(api().put(`/order-received/${order._id}`, { artWorkNumber: 'AW-CMP-2' }));
     expect((await ok(api().get(`/product/${ids.product}`))).artWork).toBe('AW-CMP-2');
     const [change] = (await owner.query(`select reason from change_log where doc_type = 'PRODUCT' and changes::text like '%AW-CMP-2%' order by seq desc limit 1`)).rows;
     expect(change.reason).toMatch(/^Design number of ArtWork A-\d+ \(OR-\d+\)$/);
 
-    // The Job Card list finds a card by its order's PO number (the team's change, production 2026-10-29)
-    const found = await ok(api().get(`/job-card-generate?search=${encodeURIComponent('MPPL/PO/T1')}`));
-    expect(found.data.map((c: { _id: string }) => c._id)).toContain(ids.card);
-    expect((await ok(api().get(`/job-card-generate?search=${encodeURIComponent('MPPL/PO/NONE')}`))).data).toEqual([]);
   });
 });
 
 describe('TEAM compare 2026-12-21: the order form', () => {
-  test('the order\'s own Comment (TEAM\'s, 0309) is kept and read back, at most 1000 characters; a batch expiring in its manufacturing month is refused; a complete order is still edited until a Job Card is made', async () => {
+  test('the order\'s own Comment (TEAM\'s, 0309) is kept and read back, at most 1000 characters; a batch expiring in its manufacturing month is refused; a complete order is still edited', async () => {
     const order = await ok(api().post('/order-received', {
       date: new Date(Date.now() - 60e3).toISOString(), orderMode: ids.email, client: ids.client, products: [ids.product], category: ids.box, paperType: ids.artCard,
       poNo: 'MPPL/PO/CMT', poDate: new Date(Date.now() - 864e5).toISOString(), gsm: 300, totalQuantity: 1000, deliveryAt: 'office', deliveryAtAddress: 'Mehta Pharma, Ahmedabad', isBatchRequired: 'false',
@@ -742,7 +706,7 @@ describe('TEAM compare 2026-12-21: the order form', () => {
     // TEAM's "Exp Date must be after Mfg Date." on the server too
     const sameMonth = await api().put(`/order-received/${order._id}`, { isBatchRequired: 'true', batches: [{ batchName: 'B1', qty: 1000, mfgDate: '10/2026', expDate: '10/2026' }] });
     expect(sameMonth.body.message).toBe('Batch 1 (B1): Exp Date must be after Mfg Date (2026-10 is not after 2026-10)');
-    // Complete, no Job Card yet: still edited (TEAM's limited edit)
+    // Complete: still edited (TEAM's limited edit)
     await ok(api().patch(`/order-received/${order._id}`, { orderReceivedStatus: 'complete' }));
     expect(await ok(api().put(`/order-received/${order._id}`, { extraNotes: 'Pack in fives', comment: 'Packing agreed' }))).toMatchObject({ orderReceivedStatus: 'complete', extraNotes: 'Pack in fives', comment: 'Packing agreed' });
   });

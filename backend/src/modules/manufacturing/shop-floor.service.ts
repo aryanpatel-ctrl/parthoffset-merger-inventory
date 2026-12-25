@@ -1,0 +1,1016 @@
+import { Injectable } from '@nestjs/common';
+import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { roundTo } from '../../common/numbers';
+import { paged } from '../../common/paging';
+import { AuditService } from '../../core/audit/audit.service';
+import { DocumentService } from '../../core/documents/documents.service';
+import { MIN_REASON } from '../../core/documents/lifecycle';
+import { DomainError } from '../../core/domain-error';
+import { OrgService } from '../../core/org/org.service';
+import { SettingsService } from '../../core/settings/settings.service';
+import type { Ctx } from '../../db/db.service';
+import { qualified } from '../../db/sql-helpers';
+import {
+  documents, floorPeople, items, machines, reasons, scheduleSlots, shifts, stockBalances, storageLocations, toolReservations, tools, workOrderOutputMaterials, workOrderOutputs,
+  workOrderRunPauses, workOrderRuns, workOrders,
+} from '../../db/schema';
+import { FloorPeopleService } from '../masters/floor-people.service';
+import { activeReasonsOf, reasonByCode } from '../masters/reason-views';
+import { ToolsService } from '../masters/tools.service';
+import { unitsOf } from '../masters/unit-views';
+import { FloorTopUpService } from '../stock/floor-top-up.service';
+import { BATCH_ROOT_JOIN, BATCH_USABLE } from '../stock/reservation.service';
+import { MrService } from '../stock/mr.service';
+import { StockLedgerService } from '../stock/stock-ledger.service';
+import { conditionLabel, TOOL_MOVES, ToolMove } from '../masters/domain/tool-cycle';
+import { OPERATION_TOOLS } from './domain/schedule-rules';
+import { defaultUse, inputFor, inputReady, startWhy } from './domain/shop-floor-rules';
+import { InspectInput, InProcessQcService, OpQc, QueueRow } from './in-process-qc.service';
+import { FIRST_SHEET_AT_START, START_WAITS_FOR_FLOOR, WORK_ORDER } from './manufacturing-types';
+import { extrasOf, handoversOf, machineDownOf, openJobWorkOf, outsideOf, runKey, runsOf, RunSummary } from './shop-floor-reads';
+import { stillToRun } from './domain/job-work-rules';
+import { ISSUING, WorkOrderService } from './work-order.service';
+
+type View = Awaited<ReturnType<WorkOrderService['get']>>;
+type Op = View['operations'][number];
+type Line = NonNullable<View['mr']>['lines'][number];
+
+/** firstSheet: its first sheet's QC at Start (the inspector, every check point), when its process asks it (owner 2026-12-25) */
+export interface StartInput { wayReason?: unknown; machineId?: string | null; operatorId?: string | null; shiftId?: string | null; firstSheet?: { inspectorId?: string | null; points?: { parameter?: unknown; value?: unknown }[]; note?: unknown } | null }
+export interface PauseInput { reason?: unknown; note?: unknown }
+/** An output entry: the good, and the sheets run (`run`, in the in unit: the waste is worked out) or the waste typed */
+export interface EntryInput { scanId?: unknown; good?: unknown; run?: unknown; waste?: unknown; wasteReason?: unknown; note?: unknown; operatorId?: string | null; shiftId?: string | null; materials?: { mrLineId?: string; quantity?: unknown }[] }
+export interface FinishInput { reason?: unknown; note?: unknown }
+
+/** A whole count of sheets or pieces, 0 or more */
+const countOf = (v: unknown, what: string): number => {
+  const n = v === undefined || v === null || v === '' ? 0 : Number(v);
+  if (!Number.isInteger(n) || n < 0) throw new DomainError(`${what} is a whole number, 0 or more`, 422);
+  return n;
+};
+const noteOf = (v: unknown): string | null => {
+  const t = typeof v === 'string' ? v.trim() : '';
+  if (t.length > 500) throw new DomainError('The note is at most 500 characters', 422);
+  return t || null;
+};
+/** The tab a shop-floor row stands in */
+const TABS = { schedule: ['To place', 'Placed'], ready: ['Ready'], waiting: ['Waiting'], running: ['Running', 'Paused'], done: ['Done'] } as const;
+/** The work orders the Shop Floor shows (owner 2026-12-25: the Schedule Board is merged into it): to schedule, released, running */
+const ON_THE_BOARD = ['ready_to_schedule', ...ISSUING];
+const tabOf = (state: string) => (state === 'To place' || state === 'Placed' ? 'schedule' : state.startsWith('Waiting') || state === 'Not released' || state === 'Job work' ? 'waiting' : state.startsWith('Paused') ? 'running' : state === 'Running' || state === 'At the job worker' ? 'running' : state === 'Done' ? 'done' : 'ready');
+
+/**
+ * The Shop Floor (manufacturing step 8; the 40-page PDF pages 10-11, tests 13-16). An operation of a released work order
+ * is started in house once its readiness checks pass: its input is there (the first: its board issued into the job's
+ * work in process; a later one: good output of those before it), its tools are ready (the die before die cutting), its
+ * machine runs nothing else, its operator is authorised (Employees: machines and skills). Another machine than planned
+ * says why. In house or outside is decided once, when it is placed on the Shop Floor (owner 2026-12-25): one placed
+ * outside goes to its job worker, not here (Start greyed, saying so). At the start its reserved tools are issued to it.
+ * It is paused with a downtime reason (Master › Reasons › Downtime) and resumed. Each output entry gives good and waste
+ * (waste with its reason) and the material it used: the board from the job's work in process (Job consumption, SAP
+ * 261), the inks, coatings and glue from the floor (each its MR line's issue, used at the step); by default the plan's
+ * share of the input it used, changed by the operator. Finished once the ones before it are done and its input is
+ * accounted for (what is left unused with a close-short reason): its tools go back to inspection. The work order is
+ * Running from its first start. Job work comes with its own step
+ */
+@Injectable()
+export class ShopFloorService {
+  constructor(
+    private readonly docs: DocumentService,
+    private readonly audit: AuditService,
+    private readonly org: OrgService,
+    private readonly workOrders: WorkOrderService,
+    private readonly mrs: MrService,
+    private readonly ledger: StockLedgerService,
+    private readonly floor: FloorTopUpService,
+    private readonly tools: ToolsService,
+    private readonly people: FloorPeopleService,
+    private readonly settings: SettingsService,
+    private readonly qc: InProcessQcService,
+  ) {}
+
+  /** Each operation's in-process QC (step 9): its gate, first sheet, lots, and what goes on to the ones after it */
+  private async qcOf(ctx: Ctx, view: View, runs: Map<string, RunSummary>): Promise<Map<number, OpQc>> {
+    return this.qc.figures(ctx, view.id, view.operations.map((o) => ({ seq: o.seq, operation: o.operation, runId: runs.get(runKey(view.id, o.seq))?.id ?? null, good: runs.get(runKey(view.id, o.seq))?.good ?? 0 })));
+  }
+
+  /** What an operation before it has given on: its accepted count under lot QC, else its good count */
+  private forwardOf(view: View, seq: number, runs: Map<string, RunSummary>, qc: Map<number, OpQc>) {
+    return qc.get(seq)?.forward ?? runs.get(runKey(view.id, seq))?.good ?? 0;
+  }
+
+  /** The draft transfers asking the store for an operation's floor items (its Floor supply), by number */
+  private async askedFor(ctx: Ctx, view: View, op: Op) {
+    return (await ctx.tx.execute<{ number: string | null }>(sql`select d.number from stock_transfers t join documents d on d.id = t.id
+      where d.status = 'draft' and t.reason = ${`Floor supply: ${view.number} operation ${op.seq} ${op.label}`} order by d.created_at`)).rows.map((r) => r.number ?? 'a draft transfer');
+  }
+
+  /**
+   * What an operation still needs from the floor, when the start waits for it (setting; owner 2026-12-25): with the
+   * floor's stock and the transfers asking the store. Also asked: the top-ups of the floor Min / Max
+   */
+  private async floorNeeds(ctx: Ctx, view: View, op: Op) {
+    if (!(await this.settings.get<boolean>(ctx, START_WAITS_FOR_FLOOR, { plantId: view.plantId })).value) return [];
+    const mats = (await this.materialsOf(ctx, view, op)).filter((m) => m.source === 'floor' && m.left > 0);
+    if (!mats.length) return [];
+    const mine = await this.askedFor(ctx, view, op);
+    const topUps = (await ctx.tx.execute<{ item_id: string; number: string | null }>(sql`select distinct tl.item_id, d.number from stock_transfers t join documents d on d.id = t.id
+      join stock_transfer_lines tl on tl.transfer_id = t.id where d.status = 'draft' and t.reason like 'Floor top-up:%' and tl.item_id in ${mats.map((m) => m.itemId)}`)).rows;
+    return mats.map((m) => ({ itemName: m.itemName, uom: m.uom, need: m.left, there: m.there, asked: [...new Set([...(m.coming > 0 ? mine : []), ...topUps.filter((t) => t.item_id === m.itemId).map((t) => t.number ?? 'a draft transfer')])] }));
+  }
+
+  private async lock(ctx: Ctx, woId: string) {
+    await ctx.tx.execute(sql`select id from documents where id = ${woId} for update`);
+  }
+
+  private opOf(view: View, seq: number): Op {
+    const op = view.operations.find((o) => o.seq === seq);
+    if (!op) throw new DomainError(`${view.number} has no operation ${seq}`, 404);
+    return op;
+  }
+
+  private async slotOf(ctx: Ctx, woId: string, seq: number) {
+    const [s] = await ctx.tx.select().from(scheduleSlots).where(and(eq(scheduleSlots.woId, woId), eq(scheduleSlots.seq, seq), eq(scheduleSlots.status, 'assigned'))).limit(1);
+    return s ?? null;
+  }
+
+  /** The in-house machines of the plant that do an operation */
+  private async machinesFor(ctx: Ctx, plantId: string, operation: string) {
+    const rows = await ctx.tx.select({ id: machines.id, name: machines.name, plantId: machines.plantId }).from(machines)
+      .where(and(eq(machines.status, 1), eq(machines.outside, false), sql`${operation} = any(${machines.operationKinds})`)).orderBy(asc(machines.name));
+    return rows.filter((m) => !m.plantId || m.plantId === plantId);
+  }
+
+  /** What runs on a machine now (another operation, running): its words, or null */
+  private async busyWith(ctx: Ctx, machineId: string | null, woId: string, seq: number): Promise<string | null> {
+    if (!machineId) return null;
+    const [r] = await ctx.tx.select({ number: documents.number, seq: workOrderRuns.seq }).from(workOrderRuns).innerJoin(documents, eq(documents.id, workOrderRuns.woId))
+      .where(and(eq(workOrderRuns.machineId, machineId), eq(workOrderRuns.status, 'running'), sql`not (${workOrderRuns.woId} = ${woId} and ${workOrderRuns.seq} = ${seq})`)).limit(1);
+    return r ? `${this.docs.labelOf(WORK_ORDER, r.number)} operation ${r.seq}` : null;
+  }
+
+  /** The job's work in process of an item, lot by lot (its own, usable), oldest batch first */
+  private async wipLots(ctx: Ctx, woId: string, itemId: string) {
+    return ctx.tx.select({ storageLocationId: stockBalances.storageLocationId, batch: stockBalances.batch, quantity: stockBalances.quantity }).from(stockBalances)
+      .innerJoin(storageLocations, eq(storageLocations.id, stockBalances.storageLocationId))
+      .where(and(eq(stockBalances.itemId, itemId), eq(stockBalances.specialStock, 'job'), eq(stockBalances.specialRef, woId), eq(stockBalances.stockType, 'unrestricted'), eq(storageLocations.kind, 'wip'), sql`${stockBalances.quantity} > 0`))
+      .orderBy(asc(stockBalances.batch)).then((rows) => rows.map((r) => ({ ...r, quantity: Number(r.quantity) })));
+  }
+
+  /** A floor place's usable free lots of an item, for what goes with a job work order from the floor */
+  floorLotsOf(ctx: Ctx, itemId: string, placeId: string) {
+    return this.floorLots(ctx, itemId, placeId);
+  }
+
+  /** A floor place's usable free lots of an item (not expired, not held), the earliest expiry first */
+  private async floorLots(ctx: Ctx, itemId: string, placeId: string) {
+    const res = await ctx.tx.execute<{ batch: string; quantity: string }>(sql`
+      select b.batch, b.quantity from stock_balances b ${BATCH_ROOT_JOIN}
+      where b.item_id = ${itemId} and b.storage_location_id = ${placeId} and b.stock_type = 'unrestricted' and b.special_stock = '' and b.quantity > 0 and ${BATCH_USABLE}
+      order by r.expiry_date nulls last, b.batch`);
+    return res.rows.map((r) => ({ batch: r.batch, quantity: Number(r.quantity) }));
+  }
+
+  /** What an operation's material lines stand at: planned, used so far by its entries, left to use, and on the floor */
+  private async materialsOf(ctx: Ctx, view: View, op: Op) {
+    const mine = (view.mr?.lines ?? []).filter((l) => l.stepSeq === op.seq);
+    if (!mine.length) return [];
+    const units = await unitsOf(ctx);
+    const used = await ctx.tx.select({ mrLineId: workOrderOutputMaterials.mrLineId, q: sql<string>`sum(${workOrderOutputMaterials.quantity})` }).from(workOrderOutputMaterials)
+      .innerJoin(workOrderOutputs, eq(workOrderOutputs.id, workOrderOutputMaterials.outputId))
+      .where(and(eq(workOrderOutputs.woId, view.id), eq(workOrderOutputs.seq, op.seq), isNull(workOrderOutputs.cancelledAt))).groupBy(workOrderOutputMaterials.mrLineId);
+    const mr = view.mr ? await this.mrs.get(ctx, view.mr.id) : null;
+    const figures = await this.floor.floorFigures(ctx, view.plantId, [...new Set(mine.filter((l) => l.atFloor).map((l) => l.itemId))]);
+    const out = [];
+    for (const l of mine) {
+      const line = mr?.lines.find((x) => x.id === l.id);
+      const usedQty = roundTo(Number(used.find((u) => u.mrLineId === l.id)?.q ?? 0), 3);
+      const decimals = units.decimals(l.uom);
+      if (l.atFloor) {
+        const f = figures.get(l.itemId);
+        const lots = f?.floorId ? await this.floorLots(ctx, l.itemId, f.floorId) : [];
+        out.push({
+          mrLineId: l.id, itemId: l.itemId, itemName: l.itemName, uom: l.uom, decimals, source: 'floor' as const, planned: l.planned, extra: l.extra, disputed: 0, used: usedQty,
+          left: roundTo(Math.max(0, l.stillToIssue), decimals), room: roundTo(Math.max(0, line?.issueRoom ?? l.stillToIssue), decimals),
+          place: f?.floorName ?? null, placeId: f?.floorId ?? null, there: roundTo(lots.reduce((t, x) => t + x.quantity, 0), decimals),
+          // On draft transfers to the floor already (asked of the store, not posted yet)
+          coming: roundTo(f?.coming ?? 0, decimals),
+        });
+      } else {
+        const lots = await this.wipLots(ctx, view.id, l.itemId);
+        const inWip = roundTo(lots.reduce((t, x) => t + x.quantity, 0), decimals);
+        // What an open handover difference disputes is not used until it is resolved (PDF page 29)
+        const free = roundTo(Math.max(0, inWip - l.disputed), decimals);
+        out.push({
+          mrLineId: l.id, itemId: l.itemId, itemName: l.itemName, uom: l.uom, decimals, source: 'wip' as const, planned: l.planned, extra: l.extra, disputed: l.disputed, used: usedQty,
+          left: free, room: free, place: 'Work in process', placeId: lots[0]?.storageLocationId ?? null, there: inWip, coming: 0,
+          // What the line may still be issued (a job worker's challan takes it straight from the store: owner 2026-12-25)
+          issueRoom: roundTo(Math.max(0, line?.issueRoom ?? l.stillToIssue), decimals),
+        });
+      }
+    }
+    return out;
+  }
+
+  /** The input still ready for an operation (its board issued, or good output of those before it), less what it used */
+  private ready(view: View, op: Op, runs: Map<string, RunSummary>, qc: Map<number, OpQc>, outside = 0) {
+    const store = (view.mr?.lines ?? []).filter((l) => l.stepSeq === op.seq && !l.atFloor);
+    // What is at a job worker on its job work orders runs there, not here (PDF page 14: input − processed − sent outside)
+    // Placed at a job worker: its store material goes straight from the store on the challan (owner 2026-12-25), so all
+    // of it is there for it, issued or not
+    const atJobWorker = op.mode === 'outside';
+    return stillToRun(inputReady({ inQty: op.inQty, outQty: op.outQty, before: op.after }, {
+      // Its plan (an extra approved replaces what was spoiled: PDF page 26), less what a handover lost (PDF page 29)
+      storeLines: store.map((l) => ({ quantity: l.planned, issuedQty: atJobWorker ? Math.max(l.planned, l.issuedQty - l.lostQty) : Math.max(0, l.issuedQty - l.lostQty) })),
+      // Only what QC accepted goes on (PDF page 32), from an operation under lot QC
+      beforeGood: op.after.map((b) => this.forwardOf(view, b, runs, qc)),
+      used: runs.get(runKey(view.id, op.seq))?.input ?? 0,
+    }), outside);
+  }
+
+  /**
+   * What an operation has ready for it, for job work (step 10): its input ready less what is outside already, with the
+   * work order's view, runs and QC
+   */
+  async readyFor(ctx: Ctx, woId: string, seq: number) {
+    const view = await this.workOrders.get(ctx, woId);
+    const op = this.opOf(view, seq);
+    const runs = await runsOf(ctx, [woId]);
+    const qc = await this.qcOf(ctx, view, runs);
+    const outside = (await outsideOf(ctx, woId)).get(seq) ?? 0;
+    return { view, op, runs, qc, outside, ready: this.ready(view, op, runs, qc, outside), materials: await this.materialsOf(ctx, view, op) };
+  }
+
+  /**
+   * A work order's last operations (none comes after them), for its finished goods (step 13): what each gave on (what QC
+   * accepted under lot QC, else its good output), whether it is done, and what of it still waits for QC
+   */
+  async finalOutput(ctx: Ctx, woId: string) {
+    const view = await this.workOrders.get(ctx, woId);
+    const runs = await runsOf(ctx, [woId]);
+    const qc = await this.qcOf(ctx, view, runs);
+    const last = view.operations.filter((o) => !view.operations.some((x) => x.after.includes(o.seq)));
+    return {
+      view, runs,
+      last: last.map((o) => {
+        const q = qc.get(o.seq);
+        return { seq: o.seq, label: o.label, outUnit: o.outUnit, forward: this.forwardOf(view, o.seq, runs, qc), status: runs.get(runKey(woId, o.seq))?.status ?? null, waitingQc: q ? q.pending + q.held + q.rework : 0 };
+      }),
+    };
+  }
+
+  /** The tools an operation needs, each ready or not (for job work: the die goes with it) */
+  toolsFor(view: View, op: Op) {
+    const kinds = OPERATION_TOOLS[op.operation] ?? [];
+    return view.tools.filter((t) => kinds.includes(t.kind)).map((t) => ({ label: t.label, ready: t.ready, says: t.says }));
+  }
+
+  /**
+   * The tools of an operation on its Shop Floor page (owner 2026-12-25: "so we have a perfect idea"): each one it needs,
+   * its Tooling Request, the tool itself (code, name, revision, where it is kept), where it is now (the tool room, issued
+   * on the floor, at a job worker on which order, waiting for inspection, damaged), since when, its uses so far and its
+   * last move (what, when, by whom)
+   */
+  private async toolBoard(ctx: Ctx, view: View, op: Op) {
+    const kinds = OPERATION_TOOLS[op.operation] ?? [];
+    const mine = view.tools.filter((t) => kinds.includes(t.kind));
+    const ids = mine.map((t) => t.toolId).filter((x): x is string => !!x);
+    const rows = ids.length ? (await ctx.tx.execute<{
+      id: string; code: string; name: string | null; revision: string | null; location: string | null; condition: string; usage_count: number; issued_to: string | null; issued_at: Date | null; issued_doc_id: string | null;
+      out_since: Date | null; supplier: string | null; out_order_id: string | null; out_number: string | null; out_type: string | null; move: string | null; move_at: Date | null; move_by: string | null; move_note: string | null;
+    }>(sql`
+      select t.id, t.code, t.name, t.revision, t.location, t.condition, t.usage_count, t.issued_to, t.issued_at, t.issued_doc_id, t.out_since, s.name as supplier,
+        t.out_order_id, od.number as out_number, od.doc_type as out_type, m.action as move, m.at as move_at, u.name as move_by, m.note as move_note
+      from tools t left join suppliers s on s.id = t.out_supplier_id left join documents od on od.id = t.out_order_id
+      left join lateral (select x.action, x.at, x.by, x.note from tool_moves x where x.tool_id = t.id order by x.at desc, x.id desc limit 1) m on true
+      left join users u on u.id = m.by
+      where t.id in ${ids}`)).rows : [];
+    return mine.map((t) => {
+      const r = rows.find((x) => x.id === t.toolId);
+      const outOrder = r?.out_order_id ? { id: r.out_order_id, label: this.docs.labelOf(r.out_type ?? 'JWO', r.out_number) } : null;
+      const where = !r ? t.says
+        : r.supplier ? `At ${r.supplier}${outOrder ? ` on ${outOrder.label}` : ''}`
+          : r.condition === 'issued' ? (r.issued_doc_id === view.id ? `On the floor: issued to ${r.issued_to ?? 'this job'}` : `Issued to ${r.issued_to ?? 'another job'}`)
+            : r.condition === 'ready' ? `In the tool room${r.location ? ` (${r.location})` : ''}`
+              : r.condition === 'inspect' ? 'Back: waiting for inspection'
+                : r.condition === 'damaged' ? 'Damaged: blocked until repaired' : conditionLabel(r.condition);
+      return {
+        kind: t.kind, label: t.label, stepId: t.stepId, stepNumber: t.stepNumber, toolId: t.toolId, toolCode: t.toolCode, name: r?.name ?? null, revision: r?.revision ?? null, location: r?.location ?? null,
+        condition: r?.condition ?? null, conditionLabel: r ? conditionLabel(r.condition) : null, state: t.state, says: t.says, ready: t.ready, where,
+        since: r ? (r.supplier ? r.out_since : r.condition === 'issued' ? r.issued_at : null) : null, outOrder, uses: r?.usage_count ?? null,
+        lastMove: r?.move ? { label: r.move === 'registered' ? 'Registered' : TOOL_MOVES[r.move as ToolMove]?.label ?? r.move, at: r.move_at, by: r.move_by, note: r.move_note } : null,
+      };
+    });
+  }
+
+  /** The registered tools an operation uses (for job work: issued to the job worker) */
+  toolIds(view: View, op: Op): string[] {
+    return this.toolIdsOf(view, op);
+  }
+
+  private async startFacts(ctx: Ctx, view: View, op: Op, runs: Map<string, RunSummary>, machineId: string | null, outside: boolean, qc: Map<number, OpQc>) {
+    const kinds = OPERATION_TOOLS[op.operation] ?? [];
+    const [m] = machineId ? await ctx.tx.select({ name: machines.name }).from(machines).where(eq(machines.id, machineId)).limit(1) : [];
+    return startWhy({
+      woNumber: view.number, woStatus: view.status, label: op.label, started: !!op.run, released: op.released, outside,
+      before: op.after.map((b) => ({ seq: b, label: this.opOf(view, b).label, good: this.forwardOf(view, b, runs, qc), done: runs.get(runKey(view.id, b))?.status === 'done' })),
+      nextStarts: view.nextStarts,
+      storeLines: (view.mr?.lines ?? []).filter((l) => l.stepSeq === op.seq && !l.atFloor).map((l) => ({ itemName: l.itemName, issuedQty: l.issuedQty })),
+      tools: view.tools.filter((t) => kinds.includes(t.kind)).map((t) => ({ label: t.label, ready: t.ready, says: t.says })),
+      floor: await this.floorNeeds(ctx, view, op),
+      machineName: m?.name ?? null, machineBusyWith: await this.busyWith(ctx, machineId, view.id, op.seq),
+      machineDown: (await machineDownOf(ctx, machineId))?.number ?? null,
+    });
+  }
+
+  // ------------------------------------------------------------------ read
+
+  /** One operation on the shop floor: its run, entries, pauses, what it may use, and what each button needs */
+  async console(ctx: Ctx, woId: string, seq: number) {
+    const view = await this.workOrders.get(ctx, woId);
+    const op = this.opOf(view, seq);
+    const runs = await runsOf(ctx, [woId]);
+    const run = runs.get(runKey(woId, seq)) ?? null;
+    const slot = await this.slotOf(ctx, woId, seq);
+    const plannedMachineId = slot?.mode === 'machine' ? slot.machineId : null;
+    const inHouse = await this.machinesFor(ctx, view.plantId, op.operation);
+    const qc = await this.qcOf(ctx, view, runs);
+    const why = await this.startFacts(ctx, view, op, runs, run?.machineId ?? plannedMachineId, slot?.mode === 'outside', qc);
+    const refusals = await this.people.refusals(ctx, view.plantId, { machineId: run?.machineId ?? plannedMachineId, operation: op.operation });
+    const people = (await ctx.tx.select({ id: floorPeople.id, code: floorPeople.code, name: floorPeople.name }).from(floorPeople)
+      .where(and(eq(floorPeople.plantId, view.plantId), eq(floorPeople.status, 1))).orderBy(asc(floorPeople.name)))
+      .map((p) => ({ ...p, why: refusals.get(p.id) ?? null })).sort((a, b) => Number(!!a.why) - Number(!!b.why));
+    const plantShifts = await ctx.tx.select({ id: shifts.id, name: shifts.name }).from(shifts).where(and(eq(shifts.plantId, view.plantId), eq(shifts.status, 1))).orderBy(asc(shifts.startsAt));
+    const entries = await this.entriesOf(ctx, woId, seq);
+    const pauses = run ? await ctx.tx.select({ id: workOrderRunPauses.id, reasonLabel: reasons.label, note: workOrderRunPauses.note, pausedAt: workOrderRunPauses.pausedAt, resumedAt: workOrderRunPauses.resumedAt })
+      .from(workOrderRunPauses).innerJoin(reasons, eq(reasons.id, workOrderRunPauses.reasonId)).where(eq(workOrderRunPauses.runId, run.id)).orderBy(asc(workOrderRunPauses.pausedAt)) : [];
+    const materials = await this.materialsOf(ctx, view, op);
+    const outside = (await outsideOf(ctx, woId)).get(seq) ?? 0;
+    const left = this.ready(view, op, runs, qc, outside);
+    const jobWork = await openJobWorkOf(ctx, woId, seq);
+    const down = await machineDownOf(ctx, run?.machineId ?? plannedMachineId);
+    const atJobWorker = run?.way === 'job_work';
+    const beforeOpen = op.after.filter((b) => runs.get(runKey(woId, b))?.status !== 'done');
+    const myQc = qc.get(seq) as OpQc;
+    const qcRecordWhy = this.qc.recordWhy(myQc);
+    const qcFinishWhy = this.qc.finishWhy(myQc);
+    // Asked by the process, or by receipts from a job worker (always checked)
+    const qcAsked = myQc.gate.firstSheet || myQc.gate.lots || myQc.lots.length > 0 || slot?.mode === 'outside' || atJobWorker;
+    const template = qcAsked ? await this.qc.templateFor(ctx, woId, op.operation, view.operations.map((o) => o.operation)) : null;
+    const operatorIds = [...new Set([run?.operatorId, ...entries.map((e) => e.operatorId)].filter((x): x is string => !!x))];
+    const short = materials.filter((m) => m.source === 'floor' && m.left > 0 && m.there < m.left);
+    // Asked already (owner walk 2026-12-25): what the floor lacks is on a draft transfer the store has not posted yet
+    const asked = short.length && short.every((m) => m.there + m.coming >= m.left)
+      ? (await ctx.tx.execute<{ number: string | null }>(sql`select d.number from stock_transfers t join documents d on d.id = t.id
+          where d.status = 'draft' and t.reason = ${`Floor supply: ${view.number} operation ${seq} ${op.label}`} order by d.created_at`)).rows.map((r) => r.number ?? 'a draft transfer')
+      : [];
+    return {
+      wo: { id: view.id, number: view.number, status: view.status, productName: view.productName, clientName: view.clientName, dueDate: view.dueDate, priority: view.priority, targetQty: view.targetQty },
+      op: {
+        seq: op.seq, operation: op.operation, label: op.label, after: op.after.map((b) => ({ seq: b, label: this.opOf(view, b).label, state: this.opOf(view, b).state })),
+        inQty: op.inQty, inUnit: op.inUnit, outQty: op.outQty, outUnit: op.outUnit, state: op.state, plannedMachine: op.machine, plannedShift: op.shift, plannedMode: slot?.mode ?? null,
+      },
+      run, inputLeft: left, inputUsed: run?.input ?? 0,
+      startWhy: why, canStart: !why.length,
+      start: {
+        machines: inHouse.map((m) => ({ id: m.id, name: m.name })), plannedMachineId, plannedShiftId: slot?.shiftId ?? null,
+        people, shifts: plantShifts,
+      },
+      materials, entries, pauses,
+      tools: await this.toolBoard(ctx, view, op),
+      reasons: { downtime: await activeReasonsOf(ctx, 'downtime'), waste: await activeReasonsOf(ctx, 'waste'), closeShort: await activeReasonsOf(ctx, 'close_short') },
+      recordWhy: !run ? 'Start it first' : atJobWorker ? `It runs at the job worker: receive what comes back on its job work order${jobWork.length ? ` (${jobWork.map((j) => j.number ?? 'a draft').join(', ')})` : ''}` : run.status === 'paused' ? 'It is paused: resume it first' : run.status === 'done' ? 'It is finished' : qcRecordWhy ?? (left <= 0 ? `No ${op.inUnit} ready for it now${op.after.length ? ` (the ones before it give more as they record${op.after.some((b) => qc.get(b)?.gate.lots) ? ' and QC accepts' : ''})` : ''}` : null),
+      finishWhy: !run ? 'Start it first' : run.status === 'done' ? 'It is finished' : jobWork.length ? `${jobWork.map((j) => j.number ?? 'A draft job work order').join(', ')} ${jobWork.length === 1 ? 'is' : 'are'} still open: close ${jobWork.length === 1 ? 'it' : 'them'} (or cancel a draft) first` : beforeOpen.length ? `Finish ${beforeOpen.map((b) => `${b} ${this.opOf(view, b).label}`).join(', ')} first: more may still come from it` : !run.entries ? 'Record its output first' : qcFinishWhy,
+      // In-process QC (step 9): what the process asks, its form, the first sheet, each lot and the records
+      qc: {
+        firstSheetNeeded: myQc.gate.firstSheet, lotsNeeded: myQc.gate.lots, reworkAllowed: myQc.gate.reworkAllowed,
+        // Its first sheet is checked in the Start dialog (owner 2026-12-25): in house, not started yet, the setting on
+        firstSheetAtStart: !run && myQc.gate.firstSheet && slot?.mode !== 'outside' && await this.firstSheetAtStart(ctx, view.plantId),
+        template, firstSheet: myQc.firstSheet,
+        lots: myQc.lots.map((l) => ({ entryNo: l.entryNo, ...l.standing })),
+        totals: { accepted: myQc.accepted, held: myQc.held, rework: myQc.rework, rejected: myQc.rejected, pending: myQc.pending },
+        lotsChecked: myQc.gate.lots || myQc.lots.length > 0,
+        records: qcAsked ? await this.qc.recordsOf(ctx, woId, seq) : [],
+        inspectors: qcAsked ? await this.qc.inspectors(ctx, view.plantId, operatorIds) : [],
+        why: !qcAsked ? 'This process asks no in-process QC (Process Master)' : !template ? 'No QC template: set one on the Process Master or make an in-process check list for it (Master › QC Check Lists)'
+          : !run ? 'Once it is started' : null,
+      },
+      // Job work (step 10): what is at job workers now, still to run here, its open orders and why a new one can't be made
+      jobWork: {
+        outside, stillToRun: left, orders: jobWork,
+        planned: slot?.mode === 'outside' ? { machineId: slot.machineId, returnDate: slot.returnDate } : null,
+        why: !ISSUING.includes(view.status) ? 'Once the work order is released' : run?.status === 'done' ? 'It is finished' : !op.released ? 'Once it is released on its Shop Floor card'
+          // Placed at a job worker (owner 2026-12-25): its draft is made once the operation before it is finished
+          : slot?.mode === 'outside' && !run && view.nextStarts === 'finished' && op.after.some((b) => runs.get(runKey(view.id, b))?.status !== 'done')
+            ? op.after.filter((b) => runs.get(runKey(view.id, b))?.status !== 'done').map((b) => `Waiting for ${b} ${this.opOf(view, b).label}: its job work is made once ${this.opOf(view, b).label} is finished`).join('\n')
+          : slot?.mode === 'outside' || atJobWorker ? (left > 0 ? null
+            // Nothing to send yet because its own store material is not issued: say so (the 50-order run's film, the first step's board)
+            : !outside && (view.mr?.lines ?? []).some((l) => l.stepSeq === op.seq && !l.atFloor && !(l.issuedQty > 0))
+              ? (view.mr?.lines ?? []).filter((l) => l.stepSeq === op.seq && !l.atFloor && !(l.issuedQty > 0)).map((l) => `"${l.itemName}" is not issued yet: ask the store (Send for material issue, on its Shop Floor card)`).join('\n')
+              : `Nothing more is still to run (${outside} at the job worker)`)
+            : !down ? 'It runs in house: job work is made from its machine\'s breakdown entry (Machine down)'
+              : !['open', 'under_repair'].includes(down.status) ? `${down.number} is ${down.status.replace(/_/g, ' ')}: job work is made while the machine is open or under repair`
+                : left > 0 ? null : 'Nothing more is still to run',
+        downtimeId: down && ['open', 'under_repair'].includes(down.status) && slot?.mode !== 'outside' ? down.id : null,
+        // The job workers that do it (Master › Machines, outside), the card's first
+        workers: (await ctx.tx.select({ id: machines.id, name: machines.name, plantId: machines.plantId }).from(machines)
+          .where(and(eq(machines.status, 1), eq(machines.outside, true), sql`${op.operation} = any(${machines.operationKinds})`)).orderBy(asc(machines.name)))
+          .filter((m) => !m.plantId || m.plantId === view.plantId).map((m) => ({ id: m.id, name: m.name, planned: slot?.mode === 'outside' && slot.machineId === m.id }))
+          .sort((a, b) => Number(b.planned) - Number(a.planned)),
+      },
+      // Its machine's breakdown (step 11): open, under repair or tested blocks it; Machine down makes one
+      downtime: {
+        open: down, machineId: run?.machineId ?? plannedMachineId,
+        why: atJobWorker ? 'It runs at a job worker' : !(run?.machineId ?? plannedMachineId) ? 'It is not on a machine' : down ? `${down.number} is ${down.status.replace(/_/g, ' ')} already` : run?.status === 'done' ? 'It is finished' : null,
+      },
+      // Material beyond the plan (step 12): extra asks, unused material back, shift handovers
+      material: await this.materialFacts(ctx, view, op, run, materials),
+      // What the ones before it gave on (accepted under lot QC)
+      beforeForward: op.after.map((b) => ({ seq: b, label: this.opOf(view, b).label, forward: this.forwardOf(view, b, runs, qc), underQc: !!qc.get(b)?.gate.lots })),
+      // Its input from the operations before it, as the first lines of its material (owner 2026-12-25): what each gave on
+      // (its good output, or what QC accepted), what this one used of it and what is there for it now
+      inputs: op.after.map((b) => {
+        const gave = this.forwardOf(view, b, runs, qc);
+        return { seq: b, label: this.opOf(view, b).label, uom: op.inUnit, planned: op.inQty, gave, underQc: !!qc.get(b)?.gate.lots, used: run?.input ?? 0, left: left, there: roundTo(Math.max(0, gave - (run?.input ?? 0) - outside), 3) };
+      }),
+      floorSupply: {
+        short: short.map((m) => ({ itemName: m.itemName, uom: m.uom, need: m.left, there: m.there, place: m.place })),
+        why: !ISSUING.includes(view.status) ? 'Once the work order is released' : run?.status === 'done' ? 'It is finished' : !short.length ? 'The floor has what it still needs'
+          : asked.length ? `Asked of the store already: ${asked.join(', ')}, the store posts it (Stores › Stock Transfer)` : null,
+      },
+    };
+  }
+
+  /** Step 12 on the operation page: its extra asks, what may go back unused, its handovers, and why each button is greyed */
+  private async materialFacts(ctx: Ctx, view: View, op: Op, run: RunSummary | null, materials: Awaited<ReturnType<ShopFloorService['materialsOf']>>) {
+    const extras = await extrasOf(ctx, view.id, op.seq);
+    const handovers = await handoversOf(ctx, view.id, op.seq);
+    const store = materials.filter((m) => m.source === 'wip');
+    const openHandover = handovers.find((h) => h.status === 'open') ?? null;
+    const running = !run ? 'Start it first' : run.status === 'done' ? 'It is finished' : run.way === 'job_work' ? 'It runs at the job worker' : null;
+    const issued = (view.operations.find((o) => o.seq === op.seq)?.issueRequests ?? []).some((r) => ['issued', 'partially_returned'].includes(r.status));
+    return {
+      extras,
+      askWhy: !ISSUING.includes(view.status) ? 'Once the work order is released' : running ?? (!materials.length ? 'It uses no material of the MR' : null),
+      // What of its store material is unused in the job's work in process now (less what a handover disputes)
+      unused: store.map((m) => ({ mrLineId: m.mrLineId, itemName: m.itemName, uom: m.uom, decimals: m.decimals, unused: m.left, disputed: m.disputed })),
+      returnWhy: !store.length ? 'It uses no store material (floor items stay on the floor)' : !issued ? 'Nothing was issued for it yet' : !store.some((m) => m.left > 0) ? 'Nothing of it is unused in the work in process' : null,
+      handovers,
+      handoverWhy: running ?? (openHandover ? 'The last handover has a difference open: it is resolved first' : null),
+      openHandoverId: openHandover?.id ?? null,
+    };
+  }
+
+  private async entriesOf(ctx: Ctx, woId: string, seq: number) {
+    const rows = await ctx.tx.select({
+      id: workOrderOutputs.id, entryNo: workOrderOutputs.entryNo, good: workOrderOutputs.goodQty, waste: workOrderOutputs.wasteQty, input: workOrderOutputs.inputQty, note: workOrderOutputs.note,
+      wasteReason: sql<string | null>`(select r.label from reasons r where r.id = ${qualified(workOrderOutputs.wasteReasonId)})`, operatorName: floorPeople.name,
+      shiftName: sql<string | null>`(select s.name from shifts s where s.id = ${qualified(workOrderOutputs.shiftId)})`, createdAt: workOrderOutputs.createdAt,
+      cancelledAt: workOrderOutputs.cancelledAt, cancelReason: workOrderOutputs.cancelReason, operatorId: workOrderOutputs.operatorId,
+      jobWorkId: workOrderOutputs.jobWorkId, jobWorkNumber: sql<string | null>`(select d.number from documents d where d.id = ${qualified(workOrderOutputs.jobWorkId)})`,
+    }).from(workOrderOutputs).leftJoin(floorPeople, eq(floorPeople.id, workOrderOutputs.operatorId))
+      .where(and(eq(workOrderOutputs.woId, woId), eq(workOrderOutputs.seq, seq))).orderBy(asc(workOrderOutputs.entryNo));
+    const mats = rows.length ? await ctx.tx.select({ outputId: workOrderOutputMaterials.outputId, itemName: items.name, quantity: workOrderOutputMaterials.quantity, uom: workOrderOutputMaterials.uom, source: workOrderOutputMaterials.source, docNumber: sql<string | null>`(select d.number from documents d where d.id = ${qualified(workOrderOutputMaterials.materialDocId)})` })
+      .from(workOrderOutputMaterials).innerJoin(items, eq(items.id, workOrderOutputMaterials.itemId)).where(inArray(workOrderOutputMaterials.outputId, rows.map((r) => r.id))) : [];
+    return rows.map((r) => ({ ...r, input: Number(r.input), materials: mats.filter((m) => m.outputId === r.id).map((m) => ({ itemName: m.itemName, quantity: Number(m.quantity), uom: m.uom, source: m.source, docNumber: m.docNumber })) }));
+  }
+
+  /**
+   * The Shop Floor list: every operation of the released and running work orders, with where it stands. ?tab= ready /
+   * waiting / running (and paused) / done; ?q= a word of the work order, product or operation. Urgent first, then due
+   */
+  async list(ctx: Ctx, query: { tab?: string | null; q?: string | null; page?: number; limit?: number }) {
+    const all = await this.rows(ctx);
+    const word = query.q?.trim().toLowerCase();
+    const rows = all.filter((r) => (!query.tab || !(query.tab in TABS) || r.tab === query.tab) && (!word || [r.woNumber, r.productName, r.label, r.machine, r.operatorName].some((x) => String(x ?? '').toLowerCase().includes(word))));
+    const page = Math.max(1, query.page ?? 1);
+    const limit = Math.min(100, Math.max(1, query.limit ?? 25));
+    return paged(rows.slice((page - 1) * limit, page * limit), rows.length, { page, limit });
+  }
+
+  async counts(ctx: Ctx) {
+    const all = await this.rows(ctx);
+    const out: Record<string, number> = { all: all.length };
+    for (const tab of Object.keys(TABS)) out[tab] = all.filter((r) => r.tab === tab).length;
+    return out;
+  }
+
+  /**
+   * The Shop Floor's work orders (owner 2026-12-25: the list shows one row a work order; it opens its operations as a
+   * board; the Schedule Board is merged into it): each work order to schedule, released or running, with its operations
+   * counted by where they stand, how many are placed and the last day they run, and what stands now. It stands To
+   * schedule until it is released, then Running while one of its operations runs (or is paused), else Ready while one
+   * can start, else Waiting, else To schedule while one is still to release, else Done. ?tab=, ?q= as the operations' list
+   */
+  async orders(ctx: Ctx, query: { tab?: string | null; q?: string | null; page?: number; limit?: number }) {
+    const all = await this.orderRows(ctx);
+    const word = query.q?.trim().toLowerCase();
+    const rows = all.filter((r) => (!query.tab || !(query.tab in TABS) || r.tab === query.tab) && (!word || [r.woNumber, r.productName, r.now].some((x) => String(x ?? '').toLowerCase().includes(word))));
+    const page = Math.max(1, query.page ?? 1);
+    const limit = Math.min(100, Math.max(1, query.limit ?? 25));
+    return paged(rows.slice((page - 1) * limit, page * limit), rows.length, { page, limit });
+  }
+
+  async orderCounts(ctx: Ctx) {
+    const all = await this.orderRows(ctx);
+    const out: Record<string, number> = { all: all.length };
+    for (const tab of Object.keys(TABS)) out[tab] = all.filter((r) => r.tab === tab).length;
+    return out;
+  }
+
+  private async orderRows(ctx: Ctx) {
+    const byWo = new Map<string, Awaited<ReturnType<ShopFloorService['rows']>>>();
+    for (const r of await this.rows(ctx, ON_THE_BOARD)) byWo.set(r.woId, [...(byWo.get(r.woId) ?? []), r]);
+    return [...byWo.values()].map((ops) => {
+      const count = (tab: string) => ops.filter((o) => o.tab === tab).length;
+      // To schedule while it is not released; then Running, Ready, Waiting, an operation still to release, Done
+      const tab = ops[0].woStatus === 'ready_to_schedule' ? 'schedule' : count('running') ? 'running' : count('ready') ? 'ready' : count('waiting') ? 'waiting' : count('schedule') ? 'schedule' : 'done';
+      const at = ops.filter((o) => o.tab === tab);
+      const first = ops[0];
+      return {
+        id: first.woId, woId: first.woId, woNumber: first.woNumber, woStatus: first.woStatus, productName: first.productName, priority: first.priority, dueDate: first.dueDate,
+        operations: ops.length, ready: count('ready'), waiting: count('waiting'), running: count('running'), done: count('done'), tab,
+        placed: ops.filter((o) => o.placed).length, ends: ops.map((o) => o.ends).filter((d): d is string => !!d).sort().at(-1) ?? null,
+        now: tab === 'done' ? 'All done' : tab === 'schedule' ? this.scheduleNext(ops) : at.map((o) => `${o.seq} ${o.label}: ${o.state}`).join(', '),
+      };
+    });
+  }
+
+  /** What a work order being scheduled needs next: its operations still to place, else the first one to release */
+  private scheduleNext(ops: { seq: number; label: string; state: string }[]) {
+    const toPlace = ops.filter((o) => o.state === 'To place');
+    if (toPlace.length) return `To place: ${toPlace.map((o) => `${o.seq} ${o.label}`).join(', ')}`;
+    const next = ops.find((o) => o.state === 'Placed');
+    return next ? `Release ${next.seq} ${next.label}` : '';
+  }
+
+  /**
+   * One work order on the Shop Floor as a board (owner 2026-12-25): its operations as cards in the columns Waiting,
+   * Ready, Running and Done, each with its machine, operator, output and in-process QC; a card opens its operation
+   */
+  async board(ctx: Ctx, woId: string) {
+    const view = await this.workOrders.get(ctx, woId);
+    const runs = await runsOf(ctx, [woId]);
+    const qc = await this.qcOf(ctx, view, runs);
+    // Its job work orders (placed at a job worker, or sent while its machine was down): the card links them
+    const jobWork = (await ctx.tx.execute<{ id: string; number: string | null; status: string; seq: number }>(sql`select j.id, d.number, d.status, j.seq from job_work_orders j
+      join documents d on d.id = j.id where j.wo_id = ${woId} and d.status <> 'cancelled' order by d.created_at`)).rows;
+    const cards = this.rowsOf([view]).map((r) => {
+      const run = runs.get(runKey(woId, r.seq));
+      const q = qc.get(r.seq);
+      const op = this.opOf(view, r.seq);
+      return {
+        ...r, after: op.after.map((b) => ({ seq: b, label: this.opOf(view, b).label })),
+        plannedMachine: op.machine, way: run?.way ?? null, mode: op.mode,
+        jobWork: jobWork.filter((j) => j.seq === r.seq).map((j) => ({ id: j.id, number: j.number, status: j.status })), startedAt: run?.startedAt ?? null, finishedAt: run?.finishedAt ?? null,
+        pause: run?.pause ? `${run.pause.reasonLabel}${run.pause.note ? `: ${run.pause.note}` : ''}` : null,
+        qc: !q ? null : {
+          firstSheet: q.gate.firstSheet ? q.firstSheet : 'not_needed', lots: q.gate.lots || q.lots.length > 0,
+          pending: q.pending, accepted: q.accepted, held: q.held, rework: q.rework, rejected: q.rejected,
+        },
+      };
+    });
+    return {
+      wo: { id: view.id, number: view.number, status: view.status, productName: view.productName, clientName: view.clientName, dueDate: view.dueDate, priority: view.priority, targetQty: view.targetQty },
+      cards,
+    };
+  }
+
+  private async rows(ctx: Ctx, statuses: string[] = ISSUING) {
+    const rank = sql`case ${workOrders.priority} when 'urgent' then 0 when 'high' then 1 else 2 end`;
+    const open = await ctx.tx.select({ id: workOrders.id }).from(workOrders).innerJoin(documents, eq(documents.id, workOrders.id))
+      .where(inArray(documents.status, statuses)).orderBy(rank, asc(workOrders.dueDate), desc(workOrders.createdAt));
+    const views = [];
+    for (const w of open) views.push(await this.workOrders.get(ctx, w.id));
+    return this.rowsOf(views);
+  }
+
+  private rowsOf(views: View[]) {
+    const out = [];
+    for (const v of views) {
+      for (const o of v.operations) {
+        // Being scheduled: To place, then Placed until it is released on its card. Placed outside (job work): not run
+        // here; it reads Job work while it waits for that step
+        const state = !o.released && !o.run ? (o.placed ? 'Placed' : 'To place') : o.mode === 'outside' && !o.run ? 'Job work' : o.state ?? '';
+        out.push({
+          id: `${v.id}|${o.seq}`, woId: v.id, woNumber: v.number, woStatus: v.status, productName: v.productName, priority: v.priority, dueDate: v.dueDate,
+          seq: o.seq, label: o.label, machine: o.run?.machineName ?? (o.run ? 'By hand' : o.machine), shift: o.run?.shiftName ?? o.shift, operatorName: o.run?.operatorName ?? null,
+          inQty: o.inQty, inUnit: o.inUnit, outQty: o.outQty, outUnit: o.outUnit, good: o.run?.good ?? 0, waste: o.run?.waste ?? 0, state, tab: tabOf(state),
+          placed: o.placed, ends: o.ends,
+        });
+      }
+    }
+    return out;
+  }
+
+  // ------------------------------------------------------------------ start, pause, resume
+
+  /**
+   * Started (PDF page 10): in house (one placed outside is refused: it goes by Job Work), on the planned machine or another that
+   * does the operation (with why), by an authorised operator, in a shift; refused naming every readiness check not met.
+   * Its reserved tools are issued to it; the work order is Running from its first start
+   */
+  async start(ctx: Ctx, woId: string, seq: number, input: StartInput) {
+    await this.lock(ctx, woId);
+    const view = await this.workOrders.get(ctx, woId);
+    const op = this.opOf(view, seq);
+    const slot = await this.slotOf(ctx, woId, seq);
+    const inHouse = await this.machinesFor(ctx, view.plantId, op.operation);
+    const planned = slot?.mode === 'machine' ? slot.machineId : null;
+    let machineId: string | null = input.machineId ?? planned;
+    if (!machineId && inHouse.length) {
+      if (slot?.mode === 'manual') machineId = null;
+      else throw new DomainError(`Which machine runs ${op.label}? (${inHouse.map((m) => m.name).join(', ')})`, 422);
+    }
+    if (machineId && !inHouse.some((m) => m.id === machineId)) throw new DomainError(`That machine does not do ${op.label} in house: choose one of ${inHouse.map((m) => m.name).join(', ') || 'none (by hand)'}`, 422);
+    const wayReason = typeof input.wayReason === 'string' ? input.wayReason.trim() : '';
+    const differs = machineId !== planned && slot?.mode === 'machine' ? 'it is planned on another machine' : null;
+    if (differs && wayReason.length < MIN_REASON) throw new DomainError(`Say why it is started this way (at least ${MIN_REASON} characters): ${differs}`, 422);
+    if (wayReason.length > 500) throw new DomainError('The reason is at most 500 characters', 422);
+    if (machineId) await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`run-machine:${machineId}`}))`);
+    const runs = await runsOf(ctx, [woId]);
+    const why = await this.startFacts(ctx, view, op, runs, machineId, slot?.mode === 'outside', await this.qcOf(ctx, view, runs));
+    if (why.length) throw new DomainError(`${op.label} can't start: ${why.join('; ')}`, 409);
+    const operatorId = await this.operatorOf(ctx, view.plantId, input.operatorId, { machineId, operation: op.operation });
+    const shiftId = await this.shiftOf(ctx, view.plantId, input.shiftId ?? slot?.shiftId ?? null);
+    // The QC its process asks now stays with this run (step 9)
+    const gate = await this.qc.gateOf(ctx, op.operation);
+    // Its first sheet checked at Start (owner 2026-12-25; a setting): it starts, its start time now, once a first sheet passes
+    const atStart = gate.firstSheet && await this.firstSheetAtStart(ctx, view.plantId);
+    if (atStart && !input.firstSheet) throw new DomainError(`${op.label} asks first-sheet QC: give its result at Start (the inspector and every check point); it starts once a first sheet passes`, 422);
+    await ctx.tx.insert(workOrderRuns).values({
+      tenantId: ctx.tenantId, woId, seq, way: 'in_house', wayReason: differs ? wayReason : (wayReason || null), machineId, operatorId, shiftId, startedBy: ctx.userId,
+      qcFirstSheet: gate.firstSheet, qcLots: gate.lots, qcRework: gate.reworkAllowed,
+    });
+    if (atStart) {
+      const qc = (await this.qcOf(ctx, view, await runsOf(ctx, [woId]))).get(seq) as OpQc;
+      const checked = await this.qc.inspect(ctx, { id: view.id, number: view.number, plantId: view.plantId, status: view.status, operations: view.operations.map((o) => o.operation) }, op, qc,
+        { kind: 'first_sheet', inspectorId: input.firstSheet?.inspectorId ?? null, points: input.firstSheet?.points ?? [], note: input.firstSheet?.note });
+      // Not started on a failed first sheet: the setup is adjusted and a new first sheet checked
+      if (checked.result !== 'approved') throw new DomainError(`The first sheet failed QC: adjust the setup and check a new first sheet; ${op.label} starts once one passes`, 422);
+    }
+    // Its tools go out to it (the PDF tool cycle: Ready > Reserved > Issued): every registered tool it uses
+    for (const toolId of this.toolIdsOf(view, op)) await this.tools.move(ctx, toolId, 'issue', { docId: woId, issuedTo: `${view.number} operation ${seq} ${op.label}` });
+    if (view.status === 'released') await this.docs.transition(ctx, { id: woId, action: 'start' });
+    await this.audit.record(ctx, { docType: WORK_ORDER, docId: woId, action: 'update', changes: [{ field: `operation ${seq}`, from: op.state, to: 'Running' }], reason: differs ? `Started on another machine: ${wayReason}` : `Operation ${seq} ${op.label} started` });
+    return this.console(ctx, woId, seq);
+  }
+
+  /** Whether the first sheet is checked at Start (owner 2026-12-25), at the plant */
+  private async firstSheetAtStart(ctx: Ctx, plantId: string) {
+    return (await this.settings.get<boolean>(ctx, FIRST_SHEET_AT_START, { plantId })).value !== false;
+  }
+
+  /** The registered tools an operation uses (its kinds: plates for printing, the die for die cutting …) */
+  private toolIdsOf(view: View, op: Op): string[] {
+    const kinds = OPERATION_TOOLS[op.operation] ?? [];
+    return [...new Set(view.tools.filter((t) => kinds.includes(t.kind) && t.toolId).map((t) => t.toolId as string))];
+  }
+
+  /** An operator of the plant, active and authorised for the machine and process (Employees' machines and skills) */
+  async operatorOf(ctx: Ctx, plantId: string, given: string | null | undefined, at: { machineId: string | null; operation: string }) {
+    if (!given) throw new DomainError('Who runs it? Choose the operator (Master › Employees)', 422);
+    const [p] = await ctx.tx.select({ id: floorPeople.id, plantId: floorPeople.plantId, status: floorPeople.status, name: floorPeople.name }).from(floorPeople).where(eq(floorPeople.id, given)).limit(1);
+    if (!p) throw new DomainError('Operator not found', 404);
+    if (p.plantId !== plantId) throw new DomainError(`${p.name} works at another plant`, 422);
+    if (p.status !== 1) throw new DomainError(`${p.name} is inactive (Master › Employees)`, 422);
+    const why = await this.people.refusal(ctx, p.id, at);
+    if (why) throw new DomainError(why, 422);
+    return p.id;
+  }
+
+  async shiftOf(ctx: Ctx, plantId: string, given: string | null) {
+    if (!given) return null;
+    const [s] = await ctx.tx.select({ id: shifts.id, plantId: shifts.plantId, status: shifts.status, name: shifts.name }).from(shifts).where(eq(shifts.id, given)).limit(1);
+    if (!s || s.plantId !== plantId) throw new DomainError('Shift not found at this plant', 404);
+    if (s.status !== 1) throw new DomainError(`The ${s.name} shift is turned off`, 422);
+    return s.id;
+  }
+
+  private async liveRun(ctx: Ctx, woId: string, seq: number, label: string) {
+    const [run] = await ctx.tx.select().from(workOrderRuns).where(and(eq(workOrderRuns.woId, woId), eq(workOrderRuns.seq, seq))).for('update').limit(1);
+    if (!run) throw new DomainError(`${label} is not started`, 409);
+    if (run.status === 'done') throw new DomainError(`${label} is finished`, 409);
+    return run;
+  }
+
+  /** Paused with a downtime reason (Master › Reasons › Downtime; its note when the reason asks for one) */
+  async pause(ctx: Ctx, woId: string, seq: number, input: PauseInput) {
+    await this.lock(ctx, woId);
+    const view = await this.workOrders.get(ctx, woId);
+    const op = this.opOf(view, seq);
+    const run = await this.liveRun(ctx, woId, seq, op.label);
+    if (run.way === 'job_work') throw new DomainError(`${op.label} runs at the job worker: nothing to pause here`, 409);
+    if (run.status === 'paused') throw new DomainError(`${op.label} is paused already: resume it first`, 409);
+    const reason = await this.reasonOf(ctx, 'downtime', input.reason, input.note, 'Why is it paused?');
+    await ctx.tx.insert(workOrderRunPauses).values({ tenantId: ctx.tenantId, runId: run.id, reasonId: reason.id, note: noteOf(input.note), pausedBy: ctx.userId });
+    await ctx.tx.update(workOrderRuns).set({ status: 'paused' }).where(eq(workOrderRuns.id, run.id));
+    await this.audit.record(ctx, { docType: WORK_ORDER, docId: woId, action: 'update', changes: [{ field: `operation ${seq}`, from: 'Running', to: 'Paused' }], reason: `${reason.label}${noteOf(input.note) ? `: ${noteOf(input.note)}` : ''}` });
+    return this.console(ctx, woId, seq);
+  }
+
+  /** Resumed (its machine running nothing else meanwhile) */
+  async resume(ctx: Ctx, woId: string, seq: number) {
+    await this.lock(ctx, woId);
+    const view = await this.workOrders.get(ctx, woId);
+    const op = this.opOf(view, seq);
+    const run = await this.liveRun(ctx, woId, seq, op.label);
+    if (run.status !== 'paused') throw new DomainError(`${op.label} is running: nothing to resume`, 409);
+    const down = await machineDownOf(ctx, run.machineId);
+    if (down) throw new DomainError(`Its machine is down (${down.number}, ${down.status.replace(/_/g, ' ')}): it resumes once maintenance releases it`, 409);
+    if (run.machineId) await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`run-machine:${run.machineId}`}))`);
+    const busy = await this.busyWith(ctx, run.machineId, woId, seq);
+    if (busy) throw new DomainError(`Its machine is running ${busy}: pause or finish that first`, 409);
+    await ctx.tx.update(workOrderRunPauses).set({ resumedAt: new Date(), resumedBy: ctx.userId }).where(and(eq(workOrderRunPauses.runId, run.id), isNull(workOrderRunPauses.resumedAt)));
+    await ctx.tx.update(workOrderRuns).set({ status: 'running' }).where(eq(workOrderRuns.id, run.id));
+    await this.audit.record(ctx, { docType: WORK_ORDER, docId: woId, action: 'update', changes: [{ field: `operation ${seq}`, from: 'Paused', to: 'Running' }], reason: `Operation ${seq} ${op.label} resumed` });
+    return this.console(ctx, woId, seq);
+  }
+
+  /** A reason of the kind by its code: active, with its note when it asks for one */
+  private async reasonOf(ctx: Ctx, kind: 'downtime' | 'waste' | 'close_short', code: unknown, note: unknown, ask: string) {
+    const r = await reasonByCode(ctx, kind, typeof code === 'string' ? code : null);
+    if (!r) throw new DomainError(`${ask} Choose a reason (Master › Reasons)`, 422);
+    if (!r.active) throw new DomainError(`"${r.label}" is turned off (Master › Reasons)`, 422);
+    if (r.needsNote && !noteOf(note)) throw new DomainError(`"${r.label}" needs a note: say what happened`, 422);
+    return r;
+  }
+
+  /**
+   * The waste of an entry worked out (owner 2026-12-25: only the good is typed): what was run, in the out unit, less the
+   * good. Its reason the one chosen, else Process waste (Master › Reasons)
+   */
+  async wasteOf(ctx: Ctx, op: { inQty: number; outQty: number; label: string; inUnit: string; outUnit: string }, good: number, run: unknown, given: { waste?: unknown; wasteReason?: unknown; note?: unknown }) {
+    let waste: number;
+    let used: number;
+    if (run !== undefined && run !== null && run !== '') {
+      const r = Number(run);
+      if (!Number.isFinite(r) || r <= 0) throw new DomainError(`How many ${op.inUnit} were run? A number above 0`, 422);
+      used = roundTo(r, 3);
+      const made = op.outQty > 0 && op.inQty > 0 ? Math.floor(roundTo((used * op.outQty) / op.inQty, 3)) : Math.floor(used);
+      if (good > made) throw new DomainError(`${good} good ${op.outUnit} is more than the ${used} ${op.inUnit} run make (${made} ${op.outUnit})`, 422);
+      waste = made - good;
+    } else {
+      waste = countOf(given.waste, `Waste ${op.outUnit}`);
+      used = inputFor(op as never, good, waste);
+    }
+    if (good + waste <= 0) throw new DomainError(`Give the good ${op.outUnit} (and the ${op.inUnit} run)`, 422);
+    const chosen = typeof given.wasteReason === 'string' && given.wasteReason.trim() ? given.wasteReason : null;
+    const reason = waste > 0 ? await this.reasonOf(ctx, 'waste', chosen ?? 'PROCESS', given.note, 'Why is it waste?') : null;
+    return { waste, used, reason };
+  }
+
+  // ------------------------------------------------------------------ output entries
+
+  /**
+   * An output entry (PDF page 11 Run and record): good and waste in the out unit (waste with its reason), never more
+   * input than is ready for it; the material it used posted at once: the board out of the job's work in process (Job
+   * consumption), the floor items out of the floor on their MR lines. Each material's quantity is the plan's share by
+   * default, or the one given
+   */
+  async record(ctx: Ctx, woId: string, seq: number, input: EntryInput) {
+    await this.lock(ctx, woId);
+    const view = await this.workOrders.get(ctx, woId);
+    const op = this.opOf(view, seq);
+    const run = await this.liveRun(ctx, woId, seq, op.label);
+    if (run.way === 'job_work') throw new DomainError(`${op.label} runs at the job worker: receive what comes back on its job work order`, 409);
+    const good = countOf(input.good, `Good ${op.outUnit}`);
+    const worked = await this.wasteOf(ctx, op, good, input.run, input);
+    const waste = worked.waste;
+    // Posted again with its scan ID (a double click, a scanner sending twice: PDF page 26): the entry it made, once
+    const scanId = typeof input.scanId === 'string' && input.scanId.trim() ? input.scanId.trim() : null;
+    if (scanId && scanId.length > 80) throw new DomainError('The scan ID is at most 80 characters', 422);
+    if (scanId) {
+      const [was] = await ctx.tx.select({ entryNo: workOrderOutputs.entryNo, good: workOrderOutputs.goodQty, waste: workOrderOutputs.wasteQty, cancelledAt: workOrderOutputs.cancelledAt })
+        .from(workOrderOutputs).where(and(eq(workOrderOutputs.runId, run.id), eq(workOrderOutputs.scanId, scanId))).limit(1);
+      if (was) {
+        if (was.cancelledAt) throw new DomainError(`Scan ${scanId} was entry ${was.entryNo}, which is cancelled: record it with a new scan`, 409);
+        if (was.good !== good || was.waste !== waste) throw new DomainError(`Scan ${scanId} is entry ${was.entryNo} already (${was.good} good, ${was.waste} waste): another count needs a new scan`, 409);
+        return { ...(await this.console(ctx, woId, seq)), repeated: was.entryNo };
+      }
+    }
+    if (run.status === 'paused') throw new DomainError(`${op.label} is paused: resume it first`, 409);
+    const wasteReason = worked.reason;
+    const used = worked.used;
+    const runs = await runsOf(ctx, [woId]);
+    const qc = await this.qcOf(ctx, view, runs);
+    // The first sheet passes QC before any output is recorded (PDF page 25 First sheet)
+    const firstSheet = this.qc.recordWhy(qc.get(seq));
+    if (firstSheet) throw new DomainError(`${op.label}: ${firstSheet}`, 409);
+    const outside = (await outsideOf(ctx, woId)).get(seq) ?? 0;
+    const left = this.ready(view, op, runs, qc, outside);
+    if (roundTo(used - left, 3) > 0) {
+      if (outside > 0) throw new DomainError(`Only ${left} ${op.inUnit} ${left === 1 ? 'is' : 'are'} still to run in house (${outside} at the job worker): this entry uses ${used}`, 422);
+      const from = op.after.length ? `the good output of ${op.after.map((b) => `${b} ${this.opOf(view, b).label}`).join(', ')} so far` : 'what was issued for it';
+      throw new DomainError(`Only ${left} ${op.inUnit} ${left === 1 ? 'is' : 'are'} ready for ${op.label} (${from}): this entry uses ${used}`, 422);
+    }
+    const operatorId = input.operatorId && input.operatorId !== run.operatorId ? await this.operatorOf(ctx, view.plantId, input.operatorId, { machineId: run.machineId, operation: op.operation }) : run.operatorId as string;
+    const shiftId = input.shiftId ? await this.shiftOf(ctx, view.plantId, input.shiftId) : run.shiftId;
+    const [{ n }] = await ctx.tx.select({ n: sql<number>`coalesce(max(${workOrderOutputs.entryNo}), 0)::int` }).from(workOrderOutputs).where(eq(workOrderOutputs.runId, run.id));
+    const entryNo = n + 1;
+    const [out] = await ctx.tx.insert(workOrderOutputs).values({
+      tenantId: ctx.tenantId, runId: run.id, woId, seq, entryNo, goodQty: good, wasteQty: waste, wasteReasonId: wasteReason?.id ?? null, inputQty: String(used), operatorId, shiftId,
+      note: noteOf(input.note), scanId, createdBy: ctx.userId,
+    }).returning({ id: workOrderOutputs.id });
+    // The material it used
+    const given = new Map((Array.isArray(input.materials) ? input.materials : []).filter((m) => m?.mrLineId).map((m) => [String(m.mrLineId), m.quantity]));
+    const lines = await this.materialsOf(ctx, view, op);
+    for (const id of given.keys()) if (!lines.some((l) => l.mrLineId === id)) throw new DomainError('A material given is not one of this operation\'s', 422);
+    const reason = `${view.number} operation ${seq} ${op.label}, entry ${entryNo}`;
+    for (const l of lines) {
+      const raw = given.has(l.mrLineId) ? Number(given.get(l.mrLineId)) : defaultUse(l.planned, op.inQty, used, l.decimals, l.left);
+      if (!Number.isFinite(raw) || raw < 0) throw new DomainError(`"${l.itemName}": the quantity used is 0 or more`, 422);
+      const q = roundTo(raw, l.decimals);
+      if (q <= 0) continue;
+      if (roundTo(q - l.room, 3) > 0) {
+        throw new DomainError(l.source === 'wip'
+          ? `"${l.itemName}": only ${l.room} ${l.uom} of it ${l.room === 1 ? 'is' : 'are'} in the job's work in process${l.disputed > 0 ? ` free of the handover difference (${l.disputed} disputed)` : ''} (${q} used): ask for more (Extra material)`
+          : `"${l.itemName}": only ${l.room} ${l.uom} of it ${l.room === 1 ? 'is' : 'are'} left on its MR line (${q} used)`, 422);
+      }
+      if (l.source === 'wip') {
+        // Out of the job's work in process, its oldest lots first (SAP 261 against the order)
+        let rest = q;
+        const legs = [];
+        for (const lot of await this.wipLots(ctx, woId, l.itemId)) {
+          if (rest <= 0) break;
+          const take = roundTo(Math.min(rest, lot.quantity), 3);
+          legs.push({ movementType: 'used_by_job', itemId: l.itemId, storageLocationId: lot.storageLocationId, batch: lot.batch, stockType: 'unrestricted', specialStock: 'job', specialRef: woId, quantity: take });
+          rest = roundTo(rest - take, 3);
+        }
+        const posted = await this.ledger.post(ctx, { reference: { docId: woId }, idempotencyKey: `WO:${woId}:${seq}:${entryNo}:${l.mrLineId}`, reason, lines: legs }, { fromDocument: true });
+        await ctx.tx.insert(workOrderOutputMaterials).values({ tenantId: ctx.tenantId, outputId: out.id, mrLineId: l.mrLineId, itemId: l.itemId, source: l.source, quantity: String(q), uom: l.uom, materialDocId: posted.id });
+      } else {
+        // Out of the floor on its MR line (floor stock used at the step: manufacturing F4, D4)
+        if (!l.placeId) throw new DomainError(`"${l.itemName}" has no floor place at this plant (Master › Storage Policy or a Production floor location)`, 422);
+        if (roundTo(q - l.there, 3) > 0) throw new DomainError(`"${l.itemName}": ${l.place} has ${l.there} ${l.uom} (${q} used): bring it from the store first (Floor supply)`, 409);
+        // Lot by lot, the earliest expiry first: one issue on its MR line each
+        let rest = q;
+        for (const lot of await this.floorLots(ctx, l.itemId, l.placeId)) {
+          if (rest <= 0) break;
+          const take = roundTo(Math.min(rest, lot.quantity), l.decimals);
+          if (take <= 0) continue;
+          const r = await this.mrs.issue(ctx, {
+            mrId: (view.mr as NonNullable<View['mr']>).id, lineId: l.mrLineId, storageLocationId: l.placeId, batch: lot.batch, quantity: take, uom: l.uom, referenceDocId: woId,
+            idempotencyKey: `WO:${woId}:${seq}:${entryNo}:${l.mrLineId}:${lot.batch}`, reason, usedAtStep: true,
+          });
+          await ctx.tx.insert(workOrderOutputMaterials).values({ tenantId: ctx.tenantId, outputId: out.id, mrLineId: l.mrLineId, itemId: l.itemId, source: l.source, quantity: String(take), uom: l.uom, materialDocId: r.materialDocument.id });
+          rest = roundTo(rest - take, l.decimals);
+        }
+      }
+    }
+    await this.audit.record(ctx, { docType: WORK_ORDER, docId: woId, action: 'update', changes: [{ field: `operation ${seq} entry ${entryNo}`, from: null, to: `${good} good, ${waste} waste ${op.outUnit}` }], reason });
+    return { ...(await this.console(ctx, woId, seq)), repeated: null as number | null };
+  }
+
+  /**
+   * An entry cancelled with why (a wrong count): its stock postings reversed (the board back into the work in process,
+   * the floor items back on the floor and on their MR lines). Refused once the operation is finished, or when a later
+   * operation already used its good output
+   */
+  async cancelEntry(ctx: Ctx, woId: string, seq: number, entryNo: number, reason: unknown) {
+    const why = typeof reason === 'string' ? reason.trim() : '';
+    if (why.length < MIN_REASON) throw new DomainError(`Say why the entry is cancelled (at least ${MIN_REASON} characters)`, 422);
+    if (why.length > 500) throw new DomainError('The reason is at most 500 characters', 422);
+    await this.lock(ctx, woId);
+    const view = await this.workOrders.get(ctx, woId);
+    const op = this.opOf(view, seq);
+    const run = await this.liveRun(ctx, woId, seq, op.label);
+    const [e] = await ctx.tx.select().from(workOrderOutputs).where(and(eq(workOrderOutputs.runId, run.id), eq(workOrderOutputs.entryNo, entryNo))).limit(1);
+    if (!e) throw new DomainError(`${op.label} has no entry ${entryNo}`, 404);
+    if (e.cancelledAt) throw new DomainError(`Entry ${entryNo} is cancelled already`, 409);
+    if (e.jobWorkId) {
+      const [j] = await ctx.tx.select({ status: documents.status, number: documents.number }).from(documents).where(eq(documents.id, e.jobWorkId)).limit(1);
+      if (j?.status !== 'sent') throw new DomainError(`Entry ${entryNo} came back on ${j?.number ?? 'a job work order'}, which is ${j?.status ?? 'gone'}: it stays`, 409);
+    }
+    const runs = await runsOf(ctx, [woId]);
+    const qc = await this.qcOf(ctx, view, runs);
+    // What goes on after the cancel: under lot QC, its accepted count less this entry's (PDF page 33)
+    const mineQc = qc.get(seq);
+    const goodAfter = mineQc?.gate.lots ? mineQc.forward - (mineQc.lots.find((l) => l.outputId === e.id)?.standing.accepted ?? 0) : (runs.get(runKey(woId, seq))?.good ?? 0) - e.goodQty;
+    for (const next of view.operations.filter((o) => o.after.includes(seq))) {
+      const usedNext = runs.get(runKey(woId, next.seq))?.input ?? 0;
+      if (roundTo(usedNext - goodAfter, 3) > 0) throw new DomainError(`${next.seq} ${next.label} used ${usedNext} ${next.inUnit} of ${op.label}'s output: cancel its entries first`, 409);
+    }
+    const mats = await ctx.tx.select().from(workOrderOutputMaterials).where(eq(workOrderOutputMaterials.outputId, e.id));
+    const text = `${view.number} operation ${seq} ${op.label}, entry ${entryNo} cancelled: ${why}`;
+    for (const m of mats) {
+      if (m.source === 'floor') {
+        await this.ledger.reverse(ctx, m.materialDocId, text, { forMrLineId: m.mrLineId, fromDocument: true });
+        await this.mrs.takeReturn(ctx, (view.mr as NonNullable<View['mr']>).id, m.mrLineId, Number(m.quantity));
+      } else {
+        await this.ledger.reverse(ctx, m.materialDocId, text, { fromDocument: true });
+      }
+    }
+    await ctx.tx.update(workOrderOutputs).set({ cancelledAt: new Date(), cancelledBy: ctx.userId, cancelReason: why }).where(eq(workOrderOutputs.id, e.id));
+    await this.qc.cancelWithEntry(ctx, e.id);
+    await this.audit.record(ctx, { docType: WORK_ORDER, docId: woId, action: 'update', changes: [{ field: `operation ${seq} entry ${entryNo}`, from: `${e.goodQty} good, ${e.wasteQty} waste`, to: 'cancelled' }], reason: why });
+    return this.console(ctx, woId, seq);
+  }
+
+  // ------------------------------------------------------------------ finish
+
+  /**
+   * Finished (PDF page 11 Complete operation): the ones before it done, at least one entry, and its input accounted for:
+   * what is left unused (input ready for it, not run) with a close-short reason. Its tools are returned (their uses: the
+   * input it ran) and go to inspection; their reservations end
+   */
+  async finish(ctx: Ctx, woId: string, seq: number, input: FinishInput) {
+    await this.lock(ctx, woId);
+    const view = await this.workOrders.get(ctx, woId);
+    const op = this.opOf(view, seq);
+    const run = await this.liveRun(ctx, woId, seq, op.label);
+    const runs = await runsOf(ctx, [woId]);
+    const open = op.after.filter((b) => runs.get(runKey(woId, b))?.status !== 'done');
+    if (open.length) throw new DomainError(`Finish ${open.map((b) => `${b} ${this.opOf(view, b).label}`).join(', ')} first: more may still come from it`, 409);
+    const mine = runs.get(runKey(woId, seq)) as RunSummary;
+    const jobWork = await openJobWorkOf(ctx, woId, seq);
+    if (jobWork.length) throw new DomainError(`${jobWork.map((j) => j.number ?? 'A draft job work order').join(', ')} ${jobWork.length === 1 ? 'is' : 'are'} still open: close ${jobWork.length === 1 ? 'it' : 'them'} (or cancel a draft) before ${op.label} finishes`, 409);
+    if (!mine.entries) throw new DomainError(`Record ${op.label}'s output first`, 409);
+    const qc = await this.qcOf(ctx, view, runs);
+    // QC has accounted for every lot (PDF page 11 step 05): nothing waiting, held or in rework
+    const qcOpen = this.qc.finishWhy(qc.get(seq));
+    if (qcOpen) throw new DomainError(`${op.label} can't finish yet. ${qcOpen}`, 409);
+    const left = this.ready(view, op, runs, qc);
+    let short: { id: string; label: string } | null = null;
+    if (left > 0) short = await this.reasonOf(ctx, 'close_short', input.reason, input.note, `${left} ${op.inUnit} ready for it are not used: why?`);
+    await ctx.tx.update(workOrderRunPauses).set({ resumedAt: new Date(), resumedBy: ctx.userId }).where(and(eq(workOrderRunPauses.runId, run.id), isNull(workOrderRunPauses.resumedAt)));
+    await ctx.tx.update(workOrderRuns).set({ status: 'done', finishedAt: new Date(), finishedBy: ctx.userId, shortReasonId: short?.id ?? null, shortNote: short ? noteOf(input.note) : null }).where(eq(workOrderRuns.id, run.id));
+    // Its tools back (Ready, or to inspection when the setting says), the input it ran as their uses; their reservations for its slot end
+    const ids = this.toolIdsOf(view, op);
+    const out = ids.length ? await ctx.tx.select({ id: tools.id }).from(tools).where(and(inArray(tools.id, ids), eq(tools.condition, 'issued'), eq(tools.issuedDocId, woId))) : [];
+    for (const t of out) await this.tools.move(ctx, t.id, 'return', { uses: Math.max(1, Math.round(mine.input)), note: `Back from ${view.number} operation ${seq} ${op.label}` });
+    const slot = await this.slotOf(ctx, woId, seq);
+    if (slot) await ctx.tx.update(toolReservations).set({ status: 'released' }).where(and(eq(toolReservations.slotId, slot.id), eq(toolReservations.status, 'active')));
+    await this.audit.record(ctx, {
+      docType: WORK_ORDER, docId: woId, action: 'update', changes: [{ field: `operation ${seq}`, from: mine.word, to: 'Done' }],
+      reason: short ? `${left} ${op.inUnit} not used: ${short.label}${noteOf(input.note) ? `, ${noteOf(input.note)}` : ''}` : `Operation ${seq} ${op.label} finished`,
+    });
+    return this.console(ctx, woId, seq);
+  }
+
+  // ------------------------------------------------------------------ in-process QC
+
+  /**
+   * A QC record on an operation (step 9; PDF pages 12 and 32): its first sheet, a lot (an output entry) split into
+   * accepted, held, rework and rejected, or the recheck of what was held or reworked
+   */
+  async inspect(ctx: Ctx, woId: string, seq: number, input: InspectInput) {
+    await this.lock(ctx, woId);
+    const view = await this.workOrders.get(ctx, woId);
+    const op = this.opOf(view, seq);
+    const runs = await runsOf(ctx, [woId]);
+    const qc = (await this.qcOf(ctx, view, runs)).get(seq) as OpQc;
+    const made = await this.qc.inspect(ctx, { id: view.id, number: view.number, plantId: view.plantId, status: view.status, operations: view.operations.map((o) => o.operation) }, op, qc, input);
+    return { ...(await this.console(ctx, woId, seq)), inspected: made };
+  }
+
+  /** In-process QC's queue (the In-process QC page): first sheets and lots waiting, held, in rework, or done */
+  async qcQueue(ctx: Ctx, query: { tab?: string | null; q?: string | null; page?: number; limit?: number }) {
+    return this.qc.queue(ctx, () => this.qcRows(ctx), query);
+  }
+
+  private async qcRows(ctx: Ctx): Promise<QueueRow[]> {
+    const out: QueueRow[] = [];
+    for (const id of await this.qc.liveWorkOrders(ctx)) {
+      const v = await this.workOrders.get(ctx, id);
+      const runs = await runsOf(ctx, [id]);
+      const qc = await this.qcOf(ctx, v, runs);
+      for (const o of v.operations) {
+        const q = qc.get(o.seq);
+        const run = runs.get(runKey(id, o.seq));
+        if (!q || !run || !(q.gate.firstSheet || q.gate.lots)) continue;
+        const base = { woId: id, woNumber: v.number, productName: v.productName, priority: v.priority, dueDate: v.dueDate, seq: o.seq, label: o.label };
+        if (q.gate.firstSheet) {
+          const word = q.firstSheet === 'approved' ? 'First sheet approved' : q.firstSheet === 'rejected' ? 'First sheet failed: a new one waits' : 'First sheet waits for QC';
+          out.push({ ...base, id: `${id}|${o.seq}|first`, what: 'First sheet', entryNo: null, good: 0, pending: q.firstSheet === 'approved' ? 0 : 1, accepted: 0, held: 0, rework: 0, rejected: 0, word, tab: q.firstSheet === 'approved' ? 'done' : 'waiting' });
+        }
+        for (const l of q.lots) {
+          const st = l.standing;
+          const tab = st.pending > 0 ? 'waiting' : st.held > 0 ? 'held' : st.rework > 0 ? 'rework' : 'done';
+          out.push({ ...base, id: `${id}|${o.seq}|${l.entryNo}`, what: `Entry ${l.entryNo}`, entryNo: l.entryNo, good: st.good, pending: st.pending, accepted: st.accepted, held: st.held, rework: st.rework, rejected: st.rejected, word: st.word, tab });
+        }
+      }
+    }
+    const rank = (p: string) => (p === 'urgent' ? 0 : p === 'high' ? 1 : 2);
+    return out.sort((a, b) => rank(a.priority) - rank(b.priority) || String(a.dueDate).localeCompare(String(b.dueDate)) || a.woNumber.localeCompare(b.woNumber) || a.seq - b.seq || (a.entryNo ?? 0) - (b.entryNo ?? 0));
+  }
+
+  // ------------------------------------------------------------------ floor supply
+
+  /**
+   * The floor items it still needs brought from the store (owner 2026-11-23: the floor is the production house): a draft
+   * Store → Floor transfer the store moves by submitting it (one per job: a later ask adds to its open draft)
+   */
+  async floorSupply(ctx: Ctx, woId: string, seq: number) {
+    await this.lock(ctx, woId);
+    const view = await this.workOrders.get(ctx, woId);
+    const op = this.opOf(view, seq);
+    if (!ISSUING.includes(view.status)) throw new DomainError(`${view.number} is ${view.status.replace(/_/g, ' ')}: floor supply is asked once it is released`, 409);
+    const mats = (await this.materialsOf(ctx, view, op)).filter((m) => m.source === 'floor' && m.left > 0);
+    if (!mats.length) throw new DomainError(`${op.label} uses nothing more from the floor`, 409);
+    const made = await this.floor.requestForJob(ctx, view.plantId, `${view.number} operation ${seq} ${op.label}`, mats.map((m) => ({ itemId: m.itemId, itemName: m.itemName, uom: m.uom, quantity: m.left, mrLineId: m.mrLineId })));
+    if (!made.length) throw new DomainError(`Nothing to bring: the floor has what ${op.label} still needs (or the store has none of it)`, 409);
+    return { ...(await this.console(ctx, woId, seq)), transfers: made.map((t) => ({ id: t.id, number: (t as { number?: string | null }).number ?? null })) };
+  }
+}
+

@@ -83,11 +83,13 @@ describe('details', () => {
 
 describe('sending', () => {
   const vendor = { name: 'Ajanta Plates', email: 'patelaryan2707+orders-ajantaplates-in@gmail.com' };
-  test('to the vendor and / or typed emails, as ticked; someone must get it, and every one ticked has an email', () => {
+  test('to the vendor and / or typed emails, as ticked; every one ticked has an email; none ticked, no email', () => {
     expect(recipientsOf({ sendToVendor: true, vendor, sendToManual: true, manualEmails: ['hetnpatel2004+cc-parth-in@gmail.com', 'patelaryan2707+orders-ajantaplates-in@gmail.com'] })).toEqual([
       { email: 'patelaryan2707+orders-ajantaplates-in@gmail.com', kind: 'vendor' }, { email: 'hetnpatel2004+cc-parth-in@gmail.com', kind: 'manual' },
     ]);
-    expect(refusal(() => recipientsOf({ sendToVendor: false, vendor, sendToManual: false, manualEmails: ['patelaryan2707+a-b-in@gmail.com'] }))).toBe('Choose who it goes to: the vendor and / or manual emails');
+    // None ticked (owner 2026-12-25): sent with no email; the vendor is still needed
+    expect(recipientsOf({ sendToVendor: false, vendor, sendToManual: false, manualEmails: ['patelaryan2707+a-b-in@gmail.com'] })).toEqual([]);
+    expect(refusal(() => recipientsOf({ sendToVendor: false, vendor: null, sendToManual: false, manualEmails: [] }))).toBe('Choose the vendor (a supplier with the tooling role)');
     expect(refusal(() => recipientsOf({ sendToVendor: true, vendor: null, sendToManual: false, manualEmails: [] }))).toBe('Choose the vendor (a supplier with the tooling role)');
     // The current app marked it "Sent to Vendor" with no email gone out
     expect(refusal(() => recipientsOf({ sendToVendor: true, vendor: { name: 'Shiv Dies', email: null }, sendToManual: false, manualEmails: [] }))).toBe('Shiv Dies has no email: add it on the supplier, or send to a manual email instead');
@@ -173,7 +175,7 @@ describe('the team\'s modes, drafts and the die drawing\'s type (owner decision 
 
   test('a die drawing\'s type: auto (made from the sheet) unless said, manual; a step saved before the modes and the type: new and auto', () => {
     expect([drawingTypeOf('Manual'), drawingTypeOf('auto')]).toEqual(['manual', 'auto']);
-    expect(refusal(() => drawingTypeOf('cad'))).toBe('The die drawing\'s type is auto or manual');
+    expect(refusal(() => drawingTypeOf('cad'))).toBe('The die drawing\'s type is auto, manual or repeat');
     expect(defaultDetails('die_drawing', [row({ dieCut: true })])).toEqual({ kind: 'die_drawing', reference: null, revisions: [], drawingType: 'auto' });
     const manual = defaultDetails('die_drawing', [row({ dieCut: true })], { drawingType: 'manual' });
     expect([manual.kind === 'die_drawing' && manual.drawingType, checkDetails(manual, { drawingType: 'AUTO' })]).toEqual(['manual', { kind: 'die_drawing', reference: null, revisions: [], drawingType: 'auto' }]);

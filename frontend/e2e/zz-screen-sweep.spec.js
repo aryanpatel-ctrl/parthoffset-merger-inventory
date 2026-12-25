@@ -1,6 +1,6 @@
 /**
- * Screen sweep (robustness check 2026-11-03, before manufacturing): every screen of the menus (orders, SOBs, ArtWork,
- * process steps, Job Sheets, Job Cards, dispatch, inventory, stock, store, QC, masters, reports) opened as the Super
+ * Screen sweep (robustness check 2026-11-03; production after the Job Sheet removed 2026-12-24): every screen of the
+ * menus (orders, SOBs, ArtWork, Job Sheets, dispatch, inventory, stock, store, QC, masters, reports) opened as the Super
  * Admin, and the document pages of an MR, a PO, a GRN and its QC made here. On none may the page crash (an error
  * boundary, an uncaught error), a request fail on the server (5xx) or the console log an error. Writes what it saw to
  * PW_OUT/screen-sweep.json.
@@ -12,25 +12,21 @@ import { test, expect } from "./fixtures";
 
 const SCREENS = [
   // Orders and the order flow
-  "/admin/order-received", "/admin/sales-order-booking", "/admin/art-work", "/admin/job-sheet-preparation", "/admin/job-card-generate", "/admin/manufacturing/jobs",
-  "/admin/manufacturing/operation-cards", "/admin/manufacturing/quality", "/admin/manufacturing/downtime", "/admin/manufacturing/downtime/new", "/admin/manufacturing/downtime-analysis",
-  "/admin/manufacturing/planning", "/admin/manufacturing/floor", "/admin/manufacturing/job-work", "/admin/manufacturing/scrap", "/admin/manufacturing/qc-check-lists", "/admin/manufacturing/reports/itc04", "/admin/manufacturing/reports/jobs", "/admin/manufacturing/reports/operations", "/admin/manufacturing/reports/waste", "/admin/manufacturing/reports/material", "/admin/manufacturing/reports/wip", "/admin/manufacturing/reports/loss", "/admin/manufacturing/reports/qc", "/admin/manufacturing/reports/poorQuality", "/admin/manufacturing/reports/production",
-  "/admin/printing-plate", "/admin/coating-plate", "/admin/die-drawing", "/admin/foils", "/admin/emboss", "/admin/dispatch", "/admin/shipping-label",
+  "/admin/order-received", "/admin/sales-order-booking", "/admin/art-work", "/admin/job-sheet-preparation", "/admin/dispatch", "/admin/shipping-label",
   // Inventory, stock, store, QC
   "/admin/inventory/dashboard", "/admin/inventory/material-requisition", "/admin/inventory/review", "/admin/inventory/vendor-rfq", "/admin/inventory/quotation-review",
   // Their other views (were break/06-console's own list walk)
   "/admin/inventory/vendor-rfq?view=waiting", "/admin/inventory/vendor-rfq?view=all", "/admin/inventory/purchase-order?view=all",
   "/admin/inventory/purchase-order", "/admin/inventory/gate-entry", "/admin/inventory/grn", "/admin/inventory/quality-check", "/admin/inventory/purchase-return",
-  "/admin/inventory/debit-note", "/admin/inventory/supplier-terms", "/admin/inventory/material-issue", "/admin/inventory/stock-transfer", "/admin/inventory/stock-adjustment",
-  "/admin/inventory/low-stock", "/admin/inventory/stock-aging", "/admin/inventory/quarantine", "/admin/inventory/stock-reconcile", "/admin/manufacturing/tracking",
+  "/admin/inventory/debit-note", "/admin/inventory/supplier-terms", "/admin/manufacturing/material-issue", "/admin/inventory/stock-transfer", "/admin/inventory/stock-adjustment",
+  "/admin/inventory/stock-aging", "/admin/inventory/quarantine", "/admin/inventory/stock-reconcile", "/admin/manufacturing/tracking",
   "/admin/inventory/batch-trace", "/admin/inventory/batch-trace?q=SW",
   // Masters
   "/admin/paper", "/admin/ink-and-chemical", "/admin/supplier", "/admin/vendor", "/admin/client", "/admin/product", "/admin/category", "/admin/paper-type",
-  "/admin/machine", "/admin/offset-die", "/admin/emboss-block", "/admin/foils-block", "/admin/department", "/admin/designation", "/admin/user", "/admin/role",
+  "/admin/machine", "/admin/qc-check-lists", "/admin/offset-die", "/admin/emboss-block", "/admin/foils-block", "/admin/department", "/admin/designation", "/admin/user", "/admin/role",
   // Reports and the rest
   "/admin/dashboard", "/admin/orderReceivedreport", "/admin/salesorderbookingreport", "/admin/artworkreport", "/admin/jobSheetpreparationreport",
-  "/admin/jobcardschedullingreport", "/admin/pendingqtyreport", "/admin/printingplatereport", "/admin/coatingplatereport", "/admin/diedrawingreport",
-  "/admin/embossreport", "/admin/foilsreport", "/admin/detailedproductwiseprogressreport", "/admin/reports/cancelled-records", "/admin/audit-logs",
+  "/admin/pendingqtyreport", "/admin/detailedproductwiseprogressreport", "/admin/reports/cancelled-records", "/admin/audit-logs",
   "/admin/notifications", "/admin/profile",
 ];
 
@@ -72,7 +68,7 @@ const visit = async (page, seen, url) => {
 const day = (n) => new Date(Date.now() + n * 864e5).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
 const idOf = (d) => d?.data?._id || d?._id || d?.id;
 
-test("every menu screen, an MR / PO / GRN / QC page and the order flow's documents (order, SOB, ArtWork, Job Sheet, Job Card): no crash, no server error, no console error", async ({ page, api, seed }) => {
+test("every menu screen and an MR / PO / GRN / QC page: no crash, no server error, no console error", async ({ page, api, seed }) => {
   test.setTimeout(900_000);
   const seen = watch(page);
   const results = [];
@@ -102,8 +98,21 @@ test("every menu screen, an MR / PO / GRN / QC page and the order flow's documen
     results.push(r);
   }
 
-  // The order flow's documents (inventory's are walked in every status by break/06-console): a real Job Card made by
-  // the test server (order → SOB → ArtWork approved → Job Sheet complete → Job Card), each page with every tab clicked
+  const bad = results.filter((r) => r.crashed || r.pageErrors.length || r.serverErrors.length || r.consoleErrors.length);
+  const out = process.env.PW_OUT || "test-results";
+  fs.mkdirSync(out, { recursive: true });
+  fs.writeFileSync(path.join(out, "screen-sweep.json"), JSON.stringify({ screens: results.length, bad }, null, 2));
+  console.log(`screens opened: ${results.length}; with a problem: ${bad.length}`);
+  for (const b of bad) console.log(`  ${b.url}${b.crashed ? " CRASH" : ""} ${[...b.pageErrors, ...b.serverErrors, ...b.consoleErrors].join(" | ")}`);
+  expect(bad).toEqual([]);
+});
+
+// needs the rebuilt production step (2026-12-24): its documents come from the test server's Job Card seed
+test.skip("the order flow's documents (order, SOB, ArtWork, Job Sheet): no crash, no server error, no console error", async ({ page, api, seed }) => {
+  const seen = watch(page);
+  const results = [];
+  // The order flow's documents (inventory's are walked in every status by break/06-console): made by the test
+  // server's Job Card seed (order → SOB → ArtWork approved → Job Sheet complete), each page with every tab clicked
   await seed.seedOrderMasters();
   const card = await seed.seedJobCard({ sheets: 1000 });
   const first = async (listPath) => idOf((await api.get(listPath, { limit: 5, page: 1 }))?.data?.[0] ?? (await api.get(listPath, { limit: 5, page: 1 }))?.[0]);
@@ -111,10 +120,8 @@ test("every menu screen, an MR / PO / GRN / QC page and the order flow's documen
   const sobId = await first("/sales-order-booking");
   const artworkId = await first("/art-work");
   for (const url of [
-    `/admin/order-received/view/${orderId}`, `/admin/sales-order-booking/view/${sobId}`, `/admin/art-work/view/${artworkId}`,
-    `/admin/job-sheet-preparation/view/${card.sheetId}`, `/admin/job-card-generate/view/${card.id}`,
-    // Backward from the Job Card: the batches its MRs were issued (none yet)
-    `/admin/inventory/batch-trace?job=${card.id}`,
+    `/admin/order-received/update/${orderId}`, `/admin/sales-order-booking/view/${sobId}`, `/admin/art-work/view/${artworkId}`,
+    `/admin/job-sheet-preparation/view/${card.sheetId}`,
   ]) {
     const r = await visit(page, seen, url);
     for (const tab of await page.getByRole("tab").all()) {
@@ -125,10 +132,5 @@ test("every menu screen, an MR / PO / GRN / QC page and the order flow's documen
   }
 
   const bad = results.filter((r) => r.crashed || r.pageErrors.length || r.serverErrors.length || r.consoleErrors.length);
-  const out = process.env.PW_OUT || "test-results";
-  fs.mkdirSync(out, { recursive: true });
-  fs.writeFileSync(path.join(out, "screen-sweep.json"), JSON.stringify({ screens: results.length, bad }, null, 2));
-  console.log(`screens opened: ${results.length}; with a problem: ${bad.length}`);
-  for (const b of bad) console.log(`  ${b.url}${b.crashed ? " CRASH" : ""} ${[...b.pageErrors, ...b.serverErrors, ...b.consoleErrors].join(" | ")}`);
   expect(bad).toEqual([]);
 });

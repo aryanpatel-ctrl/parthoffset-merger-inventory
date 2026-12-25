@@ -278,11 +278,10 @@ export default function ProductDetailReport() {
 
   // Stage to ERP module view routes
   const STAGE_VIEW_ROUTES = {
-    1: "/order-received/view",
+    1: "/order-received/update",
     2: "/sales-order-booking/view",
     3: "/art-work/view",
     4: "/job-sheet-preparation/view",
-    5: "/job-card-generate/view",
   };
 
   const STAGE_MODULE_ROUTES = {
@@ -290,7 +289,6 @@ export default function ProductDetailReport() {
     2: "/sales-order-booking",
     3: "/art-work",
     4: "/job-sheet-preparation",
-    5: "/job-card-generate",
     6: "/dispatch",
   };
 
@@ -318,55 +316,8 @@ export default function ProductDetailReport() {
 
     const prefix = location.pathname.startsWith("/admin") ? "/admin" : "";
 
-    // Dispatch stage: when in Pending Dispatch, the completed document is the Job Card
+    // Dispatch stage: the dispatch list, found by the challan (else the SOB / order)
     if (step === 6) {
-      const isPendingDispatch =
-        !isDispatchDone ||
-        product.dispatchStatus === "pending_dispatch" ||
-        product.dispatchStatusDisplay === "Pending Dispatch" ||
-        stageObj?.status === "Pending Dispatch";
-
-      if (isPendingDispatch) {
-        let targetJobCardId =
-          activeProduct?.stageIds?.[5] ||
-          stageIds?.[5] ||
-          product.stageIds?.[5] ||
-          activeProduct?.jobCardId ||
-          product.jobCardId ||
-          null;
-
-        if (!targetJobCardId && product.id) {
-          const rawId = String(product.id).split('_')[0];
-          if (/^[0-9a-fA-F]{24}$/.test(rawId)) {
-            targetJobCardId = rawId;
-          }
-        }
-        if (targetJobCardId && String(targetJobCardId).includes('_')) {
-          targetJobCardId = String(targetJobCardId).split('_')[0];
-        }
-
-        if (targetJobCardId) {
-          navigate(`${prefix}/job-card-generate/view/${targetJobCardId}`);
-          return;
-        }
-
-        const jcSearchTerm =
-          product.jobCardNo && product.jobCardNo !== "-"
-            ? product.jobCardNo
-            : activeProduct?.sobNo && activeProduct.sobNo !== "-"
-              ? activeProduct.sobNo
-              : product.sobNo && product.sobNo !== "-"
-                ? product.sobNo
-                : "";
-        navigate(`${prefix}/job-card-generate`, {
-          state: {
-            search: jcSearchTerm,
-            filterText: jcSearchTerm,
-          },
-        });
-        return;
-      }
-
       const searchTerm =
         product.challanNo && product.challanNo !== "-"
           ? product.challanNo

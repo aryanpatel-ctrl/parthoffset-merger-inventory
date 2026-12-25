@@ -1,359 +1,231 @@
 import { randomUUID } from 'node:crypto';
-import { EXPORT_PAGING } from '../../common/paging';
-import { likeText } from '../../common/like';
-import { DateRange, onLocalDays } from '../../common/list-filters';
-import { sortOf } from '../../common/list-sort';
 import { Injectable } from '@nestjs/common';
-import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
-import { qualified } from '../../db/sql-helpers';
+import { and, asc, eq, sql } from 'drizzle-orm';
+import { paged } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
-import { diff } from '../../core/audit/diff';
 import { DocumentService } from '../../core/documents/documents.service';
 import { MIN_REASON } from '../../core/documents/lifecycle';
 import { DomainError } from '../../core/domain-error';
-import { addDays, fromLocalDateTime, localToday, toLocalDateTime, DEFAULT_TIME_ZONE } from '../../common/local-dates';
 import type { Ctx } from '../../db/db.service';
-import { companies, documents, downtimeEntries, floorPeople, jobCards, machines, operationCards, plants, reasons, shifts, users } from '../../db/schema';
-import { LIVE_CARD, OperationCardService } from './operation-card.service';
+import { documents, jobWorkOrders, machineDowntimes, machines, reasons, workOrderRunPauses, workOrderRuns } from '../../db/schema';
+import { activeReasonsOf, reasonByCode } from '../masters/reason-views';
+import { BLOCKS_MACHINE, DOWNTIME_BACK, DOWNTIME_NEXT, DOWNTIME_STATUSES, DOWNTIME_WORDS, DowntimeStatus, JOB_WORK_WHILE, minutesBetween } from './domain/job-work-rules';
+import { DOWNTIME, WORK_ORDER } from './manufacturing-types';
+import { machineDownOf, runKey } from './shop-floor-reads';
+import { ShopFloorService } from './shop-floor.service';
 
-/** The Downtime Entry's document type (ERPNext: Downtime Entry) */
-export const DTE = 'DTE';
+export interface DowntimeInput { machineId?: string | null; woId?: string | null; seq?: unknown; reason?: unknown; fault?: unknown }
 
-export interface DowntimeInput {
-  plantId?: string;
-  machineId?: string;
-  reasonId?: string;
-  /** Local date and time at the plant ('YYYY-MM-DDTHH:mm'), or an ISO instant */
-  from?: string;
-  to?: string | null;
-  operatorId?: string | null;
-  shiftId?: string | null;
-  opcId?: string | null;
-  note?: string | null;
-}
-
-/** A minute of slack for a clock a little ahead of the server's */
-const SKEW_MS = 5 * 60 * 1000;
-const minutesBetween = (a: Date, b: Date) => Math.max(0, Math.round((b.getTime() - a.getTime()) / 60000));
-const FIELDS = ['machineId', 'reasonId', 'fromAt', 'toAt', 'operatorId', 'shiftId', 'opcId', 'note'] as const;
+const textOf = (v: unknown, what: string, max = 500): string | null => {
+  const t = typeof v === 'string' ? v.trim() : '';
+  if (t.length > max) throw new DomainError(`${what} is at most ${max} characters`, 422);
+  return t || null;
+};
 
 /**
- * Downtime Entries (backend/docs/manufacturing-erp-flow.md F9; ERPNext: Downtime Entry and its Downtime Analysis): a
- * machine stopped from–to and why, typed at a desk (D5). Running while it has no end (the machine is down now), ended
- * once it has one, cancelled with a reason. A machine is never down twice at once; nothing ends in the future
+ * Machine breakdowns (manufacturing step 11; the 40-page PDF pages 14, 35). A downtime entry MDT-YYYY-#### on an in-house
+ * machine, with its reason (Master › Reasons › Downtime) and fault: the operation running on it is paused with that
+ * reason, its good output and what waits for QC kept as at the stop. Open > Under repair > Tested > Released > Closed,
+ * one button each (Tested says how it was tested); a wrong entry is cancelled while open. Until it is released the
+ * machine takes no new card on the Shop Floor and nothing starts or resumes on it. While open or under repair the
+ * operation's remaining input may go to job work (made from here). Released: the operation's first sheet is asked
+ * again when its process asks one; the operator resumes it
  */
 @Injectable()
 export class DowntimeService {
-  constructor(private readonly docs: DocumentService, private readonly audit: AuditService, private readonly opcs: OperationCardService) {}
-
-  private async plantOf(ctx: Ctx, plantId: string) {
-    const [p] = await ctx.tx.select({ id: plants.id, companyId: plants.companyId, timeZone: companies.timeZone }).from(plants).innerJoin(companies, eq(companies.id, plants.companyId))
-      .where(eq(plants.id, plantId)).limit(1);
-    if (!p) throw new DomainError('Plant not found', 404);
-    return p;
-  }
-
-  /**
-   * The card on each machine with work not entered (owner 2026-12-03): running now, or paused with runs its Complete has
-   * not entered yet; the running one first
-   */
-  async runningOn(ctx: Ctx, machineIds: string[]) {
-    type Run = { opcId: string; number: string; jobNumber: string; state: 'running' | 'paused' };
-    if (!machineIds.length) return new Map<string, Run>();
-    const rows = (await ctx.tx.execute<{ machine_id: string; opc_id: string; number: string; job_number: string; running: boolean }>(sql`
-      select t.machine_id, t.opc_id, d.number, jd.number as job_number, bool_or(t.ended_at is null) as running from operation_card_timers t
-      join documents d on d.id = t.opc_id join operation_cards c on c.id = t.opc_id join documents jd on jd.id = c.card_id
-      where t.row_id is null and d.status not in ('completed', 'cancelled') and t.machine_id in (${sql.join(machineIds.map((m) => sql`${m}`), sql`, `)})
-      group by t.machine_id, t.opc_id, d.number, jd.number order by bool_or(t.ended_at is null) asc`)).rows;
-    return new Map(rows.map((r) => [r.machine_id, { opcId: r.opc_id, number: r.number, jobNumber: r.job_number, state: r.running ? 'running' : 'paused' } as Run]));
-  }
-
-  /** What the form offers at the plant: its machines, downtime reasons, people, shifts and running Operation Cards; now there */
-  async form(ctx: Ctx, plantId: string) {
-    const plant = await this.plantOf(ctx, plantId);
-    const plantMachines = await ctx.tx.select({ id: machines.id, name: machines.name }).from(machines).where(and(eq(machines.plantId, plantId), eq(machines.status, 1))).orderBy(asc(machines.name));
-    const running = await this.runningOn(ctx, plantMachines.map((m) => m.id));
-    return {
-      now: toLocalDateTime(new Date(), plant.timeZone),
-      // Each machine's card running now (owner 2026-12-03): a breakdown is entered once it is completed
-      running: plantMachines.filter((m) => running.has(m.id)).map((m) => ({ machineId: m.id, ...(running.get(m.id) as { opcId: string; number: string; jobNumber: string; state: string }) })),
-      machines: plantMachines,
-      reasons: await ctx.tx.select({ id: reasons.id, label: reasons.label, needsNote: reasons.needsNote }).from(reasons).where(and(eq(reasons.kind, 'downtime'), eq(reasons.status, 1))).orderBy(asc(reasons.label)),
-      people: await ctx.tx.select({ id: floorPeople.id, name: floorPeople.name }).from(floorPeople).where(and(eq(floorPeople.plantId, plantId), eq(floorPeople.status, 1))).orderBy(asc(floorPeople.name)),
-      shifts: await ctx.tx.select({ id: shifts.id, name: shifts.name }).from(shifts).where(and(eq(shifts.plantId, plantId), eq(shifts.status, 1))).orderBy(asc(shifts.name)),
-      operationCards: await ctx.tx.select({ id: operationCards.id, number: documents.number, operation: operationCards.operation, machineId: operationCards.machineId, jobNumber: sql<string>`(select number from documents jd where jd.id = ${qualified(operationCards.cardId)})` })
-        .from(operationCards).innerJoin(documents, eq(documents.id, operationCards.id))
-        .where(and(eq(operationCards.plantId, plantId), inArray(documents.status, LIVE_CARD))).orderBy(desc(documents.createdAt)).limit(200),
-    };
-  }
-
-  /** An instant from the form: a local date and time at the plant, or an ISO instant with its offset */
-  private instant(value: unknown, timeZone: string, what: string): Date {
-    const text = typeof value === 'string' ? value.trim() : '';
-    const at = /[zZ]|[+-]\d{2}:?\d{2}$/.test(text) ? new Date(text) : fromLocalDateTime(text, timeZone);
-    if (!at || Number.isNaN(at.getTime())) throw new DomainError(`${what}: give a date and time (YYYY-MM-DD HH:mm)`, 422);
-    return at;
-  }
-
-  /** The entry's values, checked; `before`: the entry being edited */
-  private async values(ctx: Ctx, plant: { id: string; timeZone: string }, input: DowntimeInput, before?: Awaited<ReturnType<DowntimeService['row']>>) {
-    const pick = <K extends keyof DowntimeInput>(k: K, fallback: unknown) => (input[k] === undefined ? fallback : input[k]);
-    const machineId = String(pick('machineId', before?.machineId) ?? '');
-    const [machine] = machineId ? await ctx.tx.select({ id: machines.id, name: machines.name, plantId: machines.plantId }).from(machines).where(eq(machines.id, machineId)).limit(1) : [];
-    if (!machine) throw new DomainError('Choose the machine that stopped', 422);
-    if (machine.plantId !== plant.id) throw new DomainError(`${machine.name} is at another plant`, 422);
-    const reasonId = String(pick('reasonId', before?.reasonId) ?? '');
-    const [reason] = reasonId ? await ctx.tx.select({ id: reasons.id, label: reasons.label, needsNote: reasons.needsNote, kind: reasons.kind, status: reasons.status }).from(reasons).where(eq(reasons.id, reasonId)).limit(1) : [];
-    if (!reason || reason.kind !== 'downtime') throw new DomainError('Choose why it stopped (a downtime reason)', 422);
-    if (reason.status !== 1 && reason.id !== before?.reasonId) throw new DomainError(`"${reason.label}" is no longer in use: choose another reason`, 422);
-    const now = Date.now();
-    const fromRaw = pick('from', before ? before.fromAt.toISOString() : undefined);
-    const fromAt = this.instant(fromRaw, plant.timeZone, 'From');
-    if (fromAt.getTime() > now + SKEW_MS) throw new DomainError('From is in the future: a downtime is entered once it has begun', 422);
-    const toRaw = pick('to', before?.toAt ? before.toAt.toISOString() : null);
-    const toAt = toRaw === null || toRaw === '' ? null : this.instant(toRaw, plant.timeZone, 'To');
-    if (toAt && toAt.getTime() <= fromAt.getTime()) throw new DomainError('To is not after From', 422);
-    if (toAt && toAt.getTime() > now + SKEW_MS) throw new DomainError('To is in the future: leave it empty while the machine is still down, and end it when it runs again', 422);
-    const note = (pick('note', before?.note ?? null) as string | null)?.trim() || null;
-    // No note asked (owner 2026-12-03: the entry is its workstation, operator, shift, reason, card and times); one sent is kept
-    // Each optional reference of the plant
-    const atPlant = (r: { id: string; plantId: string } | undefined, what: string) => {
-      if (!r) throw new DomainError(`${what} not found`, 404);
-      if (r.plantId !== plant.id) throw new DomainError(`That ${what.toLowerCase()} is of another plant`, 422);
-      return r.id;
-    };
-    const operatorAsked = pick('operatorId', before?.operatorId ?? null) as string | null;
-    const shiftAsked = pick('shiftId', before?.shiftId ?? null) as string | null;
-    const opcAsked = pick('opcId', before?.opcId ?? null) as string | null;
-    const operatorId = operatorAsked ? atPlant((await ctx.tx.select({ id: floorPeople.id, plantId: floorPeople.plantId }).from(floorPeople).where(eq(floorPeople.id, operatorAsked)).limit(1))[0], 'Operator') : null;
-    const shiftId = shiftAsked ? atPlant((await ctx.tx.select({ id: shifts.id, plantId: shifts.plantId }).from(shifts).where(eq(shifts.id, shiftAsked)).limit(1))[0], 'Shift') : null;
-    const opcId = opcAsked ? atPlant((await ctx.tx.select({ id: operationCards.id, plantId: operationCards.plantId }).from(operationCards).where(eq(operationCards.id, opcAsked)).limit(1))[0], 'Operation Card') : null;
-    if (opcId && opcId !== before?.opcId) {
-      const [op] = await ctx.tx.select({ number: documents.number, status: documents.status, machineId: operationCards.machineId, machineName: machines.name }).from(operationCards)
-        .innerJoin(documents, eq(documents.id, operationCards.id)).leftJoin(machines, eq(machines.id, operationCards.machineId)).where(eq(operationCards.id, opcId)).limit(1);
-      if (op.status === 'cancelled') throw new DomainError(`${op.number} is cancelled`, 422);
-      if (op.machineId && op.machineId !== machine.id) throw new DomainError(`${op.number} runs on ${op.machineName}, not ${machine.name}`, 422);
-    }
-    return { machine, reason, fromAt, toAt, operatorId, shiftId, opcId, note };
-  }
-
-  /** A machine is never down twice at once: another live entry of it whose time meets this one is refused, named */
-  private async assertFree(ctx: Ctx, machine: { id: string; name: string }, fromAt: Date, toAt: Date | null, exceptId?: string) {
-    await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`downtime:${ctx.tenantId}:${machine.id}`}, 0))`);
-    const [other] = (await ctx.tx.execute<{ number: string; from_at: Date; to_at: Date | null }>(sql`
-      select d.number, e.from_at, e.to_at from downtime_entries e join documents d on d.id = e.id
-      where e.machine_id = ${machine.id} and d.status <> 'cancelled' ${exceptId ? sql`and e.id <> ${exceptId}` : sql``}
-        and e.from_at < ${toAt ? toAt.toISOString() : 'infinity'}::timestamptz and coalesce(e.to_at, 'infinity'::timestamptz) > ${fromAt.toISOString()}::timestamptz
-      order by e.from_at limit 1`)).rows;
-    if (other) throw new DomainError(`${machine.name} is already down then: ${other.number}${other.to_at ? '' : ' (still running: end it first)'}`, 409);
-  }
-
-  /**
-   * Entered: running while it has no end, ended once it has one. A breakdown entered while a card on the machine runs,
-   * or is paused with its work not entered, is refused (owner 2026-12-03): Complete it first, so what it did before the
-   * breakdown is known
-   */
-  async create(ctx: Ctx, input: DowntimeInput) {
-    if (!input.plantId) throw new DomainError('Give the plant', 422);
-    const plant = await this.plantOf(ctx, input.plantId);
-    const v = await this.values(ctx, plant, input);
-    // From this very minute (the form's "now", to the minute): from this instant, so it never meets one ended moments ago
-    const sinceFrom = Date.now() - v.fromAt.getTime();
-    if (!v.toAt && sinceFrom >= 0 && sinceFrom < 60000) v.fromAt = new Date();
-    // ERPNext's Downtime Entry › Operator (required): one entered by hand names who saw it, where the plant has floor
-    // people (a Pause on the console carries its card's operator)
-    if (!v.operatorId && !v.opcId) {
-      const [anyone] = await ctx.tx.select({ id: floorPeople.id }).from(floorPeople).where(and(eq(floorPeople.plantId, plant.id), eq(floorPeople.status, 1))).limit(1);
-      if (anyone) throw new DomainError('Operator is required: choose who was on the workstation', 422);
-    }
-    await this.assertFree(ctx, v.machine, v.fromAt, v.toAt);
-    if (!v.toAt) {
-      const run = (await this.runningOn(ctx, [v.machine.id])).get(v.machine.id);
-      if (run) throw new DomainError(`${run.number} (${run.jobNumber}) is ${run.state} on ${v.machine.name}: complete it first (enter what it did so far), then enter the downtime`, 409);
-    }
-    const id = randomUUID();
-    await this.docs.register(ctx, { id, docType: DTE, companyId: plant.companyId, plantId: plant.id, ...(v.opcId ? { from: { id: v.opcId, relation: 'downtime' } } : {}) });
-    await ctx.tx.insert(downtimeEntries).values({
-      id, tenantId: ctx.tenantId, companyId: plant.companyId, plantId: plant.id, machineId: v.machine.id, reasonId: v.reason.id, fromAt: v.fromAt, toAt: v.toAt,
-      operatorId: v.operatorId, shiftId: v.shiftId, opcId: v.opcId, note: v.note, createdBy: ctx.userId,
-    });
-    if (v.toAt) await this.docs.transition(ctx, { id, action: 'end' });
-    // The machine is down now: the card running on it (the machine screen, F13) is paused
-    else {
-      // What runs on it is paused: its card on hold
-      const paused = (await ctx.tx.execute<{ opc_id: string }>(sql`update operation_card_timers set ended_at = greatest(started_at, now()), ended_by = ${ctx.userId}, ended_how = 'downtime' where machine_id = ${v.machine.id} and ended_at is null returning opc_id`)).rows;
-      for (const r of paused) await this.opcs.settle(ctx, r.opc_id);
-    }
-    return this.get(ctx, id);
-  }
+  constructor(
+    private readonly docs: DocumentService,
+    private readonly audit: AuditService,
+    private readonly floor: ShopFloorService,
+  ) {}
 
   private async row(ctx: Ctx, id: string) {
-    const res = await ctx.tx.execute(sql`select id from downtime_entries where id = ${id} for update`);
-    if (!res.rows.length) throw new DomainError('Downtime Entry not found', 404);
-    const [r] = await ctx.tx.select().from(downtimeEntries).where(eq(downtimeEntries.id, id)).limit(1);
+    const [r] = await ctx.tx.select().from(machineDowntimes).where(eq(machineDowntimes.id, id)).for('update').limit(1);
+    if (!r) throw new DomainError('Breakdown entry not found', 404);
     return r;
   }
 
-  /** Edited, recorded field by field; given an end it is ended (an ended one's end is never taken off) */
-  async update(ctx: Ctx, id: string, input: DowntimeInput & { reason?: string | null }) {
-    const before = await this.row(ctx, id);
-    const doc = await this.docs.get(ctx, id);
-    if (doc.status === 'cancelled') throw new DomainError(`${doc.label} is cancelled: it is not edited`, 409);
-    if (doc.status === 'ended' && (input.to === null || input.to === '')) throw new DomainError(`${doc.label} is ended: its end can be changed, not taken off`, 422);
-    const plant = await this.plantOf(ctx, before.plantId);
-    const v = await this.values(ctx, plant, input, before);
-    await this.assertFree(ctx, v.machine, v.fromAt, v.toAt, id);
-    const next = { machineId: v.machine.id, reasonId: v.reason.id, fromAt: v.fromAt, toAt: v.toAt, operatorId: v.operatorId, shiftId: v.shiftId, opcId: v.opcId, note: v.note };
-    const changes = diff(before as unknown as Record<string, unknown>, next as unknown as Record<string, unknown>, [...FIELDS]);
-    if (!changes.length) return this.get(ctx, id);
-    await ctx.tx.update(downtimeEntries).set({ ...next, updatedAt: new Date() }).where(eq(downtimeEntries.id, id));
-    if (v.opcId !== before.opcId) {
-      if (before.opcId) await this.docs.unlink(ctx, { fromId: before.opcId, toId: id, relation: 'downtime' });
-      if (v.opcId) await this.docs.link(ctx, { fromId: v.opcId, toId: id, relation: 'downtime' });
+  /**
+   * A machine down (PDF page 14 step 01): an in-house machine with no breakdown open; the operation running or paused on
+   * it (or the one named) is linked, paused with the reason, its figures kept
+   */
+  async create(ctx: Ctx, input: DowntimeInput) {
+    if (!input.machineId) throw new DomainError('Which machine is down?', 422);
+    await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`run-machine:${input.machineId}`}))`);
+    const [m] = await ctx.tx.select({ id: machines.id, name: machines.name, outside: machines.outside, plantId: machines.plantId, status: machines.status }).from(machines).where(eq(machines.id, input.machineId)).limit(1);
+    if (!m) throw new DomainError('Machine not found', 404);
+    if (m.outside) throw new DomainError(`${m.name} is a job worker: its delays are followed on its job work orders`, 422);
+    if (m.status !== 1) throw new DomainError(`${m.name} is turned off (Master › Machines)`, 422);
+    const open = await machineDownOf(ctx, m.id);
+    if (open) throw new DomainError(`${m.name} is down already: ${open.number} is ${open.status.replace(/_/g, ' ')}`, 409);
+    const reason = await reasonByCode(ctx, 'downtime', typeof input.reason === 'string' ? input.reason : null);
+    if (!reason) throw new DomainError('Why is it down? Choose a reason (Master › Reasons › Downtime)', 422);
+    if (!reason.active) throw new DomainError(`"${reason.label}" is turned off (Master › Reasons)`, 422);
+    const fault = textOf(input.fault, 'The fault');
+    if (reason.needsNote && !fault) throw new DomainError(`"${reason.label}" needs a note: say what the fault is`, 422);
+    // The operation it stops: the one running or paused on it now, else the one named
+    const [live] = await ctx.tx.select({ id: workOrderRuns.id, woId: workOrderRuns.woId, seq: workOrderRuns.seq, status: workOrderRuns.status }).from(workOrderRuns)
+      .where(and(eq(workOrderRuns.machineId, m.id), sql`${workOrderRuns.status} <> 'done'`, eq(workOrderRuns.way, 'in_house'))).orderBy(sql`${workOrderRuns.status} = 'running' desc`).limit(1);
+    let woId = live?.woId ?? null;
+    let seq = live?.seq ?? null;
+    if (!live && input.woId) {
+      woId = input.woId;
+      seq = Number(input.seq);
+      if (!Number.isInteger(seq) || seq <= 0) throw new DomainError('Which operation?', 422);
+    } else if (live && input.woId && (input.woId !== live.woId || Number(input.seq) !== live.seq)) {
+      throw new DomainError(`${m.name} runs another operation now: the entry is for that one`, 409);
     }
-    await this.audit.record(ctx, { docType: DTE, docId: id, action: 'update', changes, reason: input.reason?.trim() || undefined });
-    if (doc.status === 'running' && v.toAt) await this.docs.transition(ctx, { id, action: 'end' });
+    let lastGood = 0;
+    let awaitingQc = 0;
+    let plantId = m.plantId;
+    let companyId: string | null = null;
+    if (woId && seq) {
+      await ctx.tx.execute(sql`select id from documents where id = ${woId} for update`);
+      const f = await this.floor.readyFor(ctx, woId, seq);
+      lastGood = f.runs.get(runKey(woId, seq))?.good ?? 0;
+      awaitingQc = f.qc.get(seq)?.pending ?? 0;
+      plantId = f.view.plantId;
+      companyId = (await this.docs.get(ctx, woId)).companyId;
+    }
+    if (!plantId) throw new DomainError(`${m.name} has no plant (Master › Machines)`, 422);
+    companyId ??= (await ctx.tx.execute<{ company_id: string }>(sql`select company_id from plants where id = ${plantId}`)).rows[0]?.company_id ?? null;
+    if (!companyId) throw new DomainError('The machine\'s plant has no company', 422);
+    const id = randomUUID();
+    const doc = await this.docs.register(ctx, { id, docType: DOWNTIME, companyId, plantId, ...(woId ? { from: { id: woId, relation: 'downtime' } } : {}) });
+    await ctx.tx.insert(machineDowntimes).values({ id, tenantId: ctx.tenantId, plantId, machineId: m.id, woId, seq, runId: live?.id ?? null, reasonId: reason.id, fault, lastGood, awaitingQc, createdBy: ctx.userId });
+    // The operation running on it stops (paused with the breakdown's reason; one paused already stays so)
+    if (live?.status === 'running') {
+      await ctx.tx.insert(workOrderRunPauses).values({ tenantId: ctx.tenantId, runId: live.id, reasonId: reason.id, note: `${doc.label}${fault ? `: ${fault}` : ''}`.slice(0, 500), pausedBy: ctx.userId });
+      await ctx.tx.update(workOrderRuns).set({ status: 'paused' }).where(eq(workOrderRuns.id, live.id));
+    }
+    if (woId) await this.audit.record(ctx, { docType: WORK_ORDER, docId: woId, action: 'update', changes: [{ field: `operation ${seq}`, from: live?.status === 'running' ? 'Running' : null, to: `Machine down (${doc.label})` }], reason: `${m.name}: ${reason.label}${fault ? `, ${fault}` : ''}` });
     return this.get(ctx, id);
   }
 
   /**
-   * The machine runs again: ended at `to`; none: this instant (a second after it began at least: a stop of moments, ended
-   * in the minute it began, is still an entry)
+   * Its next step, one button each (PDF page 14 Downtime controls): Start repair, Tested (how it was tested), Release
+   * machine (the operation's first sheet asked again), Close
    */
-  async end(ctx: Ctx, id: string, input: { to?: string | null }) {
+  async step(ctx: Ctx, id: string, action: unknown, input: { note?: unknown }) {
+    const d = await this.row(ctx, id);
     const doc = await this.docs.get(ctx, id);
-    if (doc.status !== 'running') throw new DomainError(`${doc.label} is ${doc.status}: only a running downtime is ended`, 409);
-    const before = await this.row(ctx, id);
-    return this.update(ctx, id, { to: input.to?.trim() || new Date(Math.max(Date.now(), before.fromAt.getTime() + 1000)).toISOString() });
+    const back = DOWNTIME_BACK[doc.status as DowntimeStatus];
+    const note = textOf(input.note, 'The note');
+    const now = new Date();
+    // Failed test (PDF page 17): back under repair, what failed said; tested again later
+    if (back && action === back.action) {
+      if ((note?.length ?? 0) < MIN_REASON) throw new DomainError(`Say what failed in the test (at least ${MIN_REASON} characters)`, 422);
+      await ctx.tx.update(machineDowntimes).set({ testNote: null, testedAt: null }).where(eq(machineDowntimes.id, id));
+      await this.docs.transition(ctx, { id, action: back.action, reason: `Failed test: ${note}` });
+      return this.get(ctx, id);
+    }
+    const next = DOWNTIME_NEXT[doc.status as DowntimeStatus];
+    if (!next || next.action !== action) throw new DomainError(`${doc.label} is ${DOWNTIME_WORDS[doc.status as DowntimeStatus]?.toLowerCase() ?? doc.status}${next ? `: its next step is ${next.label}` : ': nothing more to do'}`, 409);
+    if (next.action === 'repair') await ctx.tx.update(machineDowntimes).set({ repairNote: note, repairAt: now }).where(eq(machineDowntimes.id, id));
+    if (next.action === 'test') {
+      if ((note?.length ?? 0) < MIN_REASON) throw new DomainError(`Say how it was tested (at least ${MIN_REASON} characters)`, 422);
+      await ctx.tx.update(machineDowntimes).set({ testNote: note, testedAt: now }).where(eq(machineDowntimes.id, id));
+    }
+    if (next.action === 'release') {
+      await ctx.tx.update(machineDowntimes).set({ releasedAt: now }).where(eq(machineDowntimes.id, id));
+      // The operation it stopped asks its first sheet again (when its process asks one): a sheet from now on
+      if (d.runId) await ctx.tx.update(workOrderRuns).set({ firstSheetSince: now }).where(and(eq(workOrderRuns.id, d.runId), eq(workOrderRuns.qcFirstSheet, true), sql`${workOrderRuns.status} <> 'done'`));
+    }
+    if (next.action === 'close') await ctx.tx.update(machineDowntimes).set({ closedAt: now }).where(eq(machineDowntimes.id, id));
+    await this.docs.transition(ctx, { id, action: next.action, ...(note ? { reason: note } : {}) });
+    if (d.woId && next.action === 'release') await this.audit.record(ctx, { docType: WORK_ORDER, docId: d.woId, action: 'update', changes: [{ field: `operation ${d.seq}`, from: `Machine down (${doc.label})`, to: 'Machine released' }], reason: note ?? 'Machine released by maintenance' });
+    return this.get(ctx, id);
   }
 
-  async cancel(ctx: Ctx, id: string, reason: string) {
-    const why = String(reason ?? '').trim();
-    if (why.length < MIN_REASON) throw new DomainError(`Say why the entry is cancelled (at least ${MIN_REASON} characters)`, 422);
+  /** A wrong entry cancelled while open, with why: the machine is free again (the operation stays paused: resume it) */
+  async cancel(ctx: Ctx, id: string, reason: unknown) {
     await this.row(ctx, id);
+    const why = typeof reason === 'string' ? reason.trim() : '';
+    if (why.length < MIN_REASON) throw new DomainError(`Say why it is cancelled (at least ${MIN_REASON} characters)`, 422);
+    const doc = await this.docs.get(ctx, id);
+    if (doc.status !== 'open') throw new DomainError(`${doc.label} is ${DOWNTIME_WORDS[doc.status as DowntimeStatus]?.toLowerCase() ?? doc.status}: only an open entry is cancelled`, 409);
+    const made = await ctx.tx.select({ number: documents.number }).from(jobWorkOrders).innerJoin(documents, eq(documents.id, jobWorkOrders.id)).where(and(eq(jobWorkOrders.downtimeId, id), sql`${documents.status} <> 'cancelled'`));
+    if (made.length) throw new DomainError(`${made.map((x) => x.number).join(', ')} ${made.length === 1 ? 'was' : 'were'} made from it: it stays`, 409);
     await this.docs.transition(ctx, { id, action: 'cancel', reason: why });
     return this.get(ctx, id);
   }
 
+  /** One breakdown: the machine, the operation it stopped, its steps with who and when, how long so far, its job work */
   async get(ctx: Ctx, id: string) {
+    const [d] = await ctx.tx.select().from(machineDowntimes).where(eq(machineDowntimes.id, id)).limit(1);
+    if (!d) throw new DomainError('Breakdown entry not found', 404);
     const doc = await this.docs.get(ctx, id);
-    const [r] = await ctx.tx.select({
-      e: downtimeEntries, machineName: machines.name, reason: reasons.label, needsNote: reasons.needsNote, operatorName: floorPeople.name, shiftName: shifts.name, by: users.name, timeZone: companies.timeZone,
-      opcNumber: sql<string | null>`(select number from documents od where od.id = ${qualified(downtimeEntries.opcId)})`,
-      jobId: sql<string | null>`(select card_id from operation_cards oc where oc.id = ${qualified(downtimeEntries.opcId)})`,
-    }).from(downtimeEntries).innerJoin(machines, eq(machines.id, downtimeEntries.machineId)).innerJoin(reasons, eq(reasons.id, downtimeEntries.reasonId))
-      .innerJoin(companies, eq(companies.id, downtimeEntries.companyId))
-      .leftJoin(floorPeople, eq(floorPeople.id, downtimeEntries.operatorId)).leftJoin(shifts, eq(shifts.id, downtimeEntries.shiftId)).leftJoin(users, eq(users.id, downtimeEntries.createdBy))
-      .where(eq(downtimeEntries.id, id)).limit(1);
-    if (!r) throw new DomainError('Downtime Entry not found', 404);
-    const [job] = r.jobId ? await ctx.tx.select({ number: documents.number }).from(jobCards).innerJoin(documents, eq(documents.id, jobCards.id)).where(eq(jobCards.id, r.jobId)).limit(1) : [];
-    const e = r.e;
-    return {
-      id, number: doc.label, status: doc.status, companyId: e.companyId, plantId: e.plantId, machineId: e.machineId, machineName: r.machineName, reasonId: e.reasonId, reason: r.reason, needsNote: r.needsNote,
-      fromAt: e.fromAt, toAt: e.toAt, from: toLocalDateTime(e.fromAt, r.timeZone), to: e.toAt ? toLocalDateTime(e.toAt, r.timeZone) : null,
-      minutes: minutesBetween(e.fromAt, e.toAt ?? new Date()), operatorId: e.operatorId, operatorName: r.operatorName, shiftId: e.shiftId, shiftName: r.shiftName,
-      opcId: e.opcId, opcNumber: r.opcNumber, jobId: r.jobId, jobNumber: job?.number ?? null, note: e.note, by: r.by ?? null, at: e.createdAt,
-    };
-  }
-
-  /**
-   * The entries, newest first: ?status running / ended / cancelled (none: every live one), or several (a list tab's, owner
-   * 2026-11-17), a machine, a search; counts per status
-   */
-  async list(ctx: Ctx, input: { plantIds: string[]; status?: string | null; statuses?: string[] | null; machineId?: string | null; q?: string | null; page?: number; limit?: number; sort?: string | null; range?: DateRange; all?: boolean }) {
-    const page = Math.max(1, Math.floor(input.page ?? 1));
-    const limit = input.all ? EXPORT_PAGING.limit : Math.min(200, Math.max(1, Math.floor(input.limit ?? 25)));
-    const scope = input.plantIds.length ? inArray(downtimeEntries.plantId, input.plantIds) : sql`false`;
-    const q = input.q?.trim();
-    const like = q ? likeText(q) : null;
-    const text = like ? sql`(${documents.number} ilike ${like} or ${machines.name} ilike ${like} or ${reasons.label} ilike ${like} or ${downtimeEntries.note} ilike ${like})` : sql`true`;
-    // Stopped between two days, in the company's time zone (the list's From / To)
-    const search = and(text, onLocalDays(downtimeEntries.fromAt, downtimeEntries.companyId, input.range ?? { from: null, to: null })) ?? sql`true`;
-    const known = ['running', 'ended', 'cancelled'];
-    const several = (input.statuses ?? []).filter((x) => known.includes(x));
-    const statuses = several.length ? several : known.includes(input.status ?? '') ? [input.status as string] : ['running', 'ended'];
-    const base = and(scope, search, input.machineId ? eq(downtimeEntries.machineId, input.machineId) : undefined);
-    const rows = await ctx.tx.select({
-      id: downtimeEntries.id, number: documents.number, status: documents.status, machineName: machines.name, reason: reasons.label, fromAt: downtimeEntries.fromAt, toAt: downtimeEntries.toAt,
-      operatorName: floorPeople.name, opcNumber: sql<string | null>`(select number from documents od where od.id = ${qualified(downtimeEntries.opcId)})`,
-      jobNumber: sql<string | null>`(select jd.number from operation_cards oc join documents jd on jd.id = oc.card_id where oc.id = ${qualified(downtimeEntries.opcId)})`, createdAt: documents.createdAt, timeZone: companies.timeZone,
-    }).from(downtimeEntries).innerJoin(documents, eq(documents.id, downtimeEntries.id)).innerJoin(machines, eq(machines.id, downtimeEntries.machineId))
-      .innerJoin(reasons, eq(reasons.id, downtimeEntries.reasonId)).innerJoin(companies, eq(companies.id, downtimeEntries.companyId)).leftJoin(floorPeople, eq(floorPeople.id, downtimeEntries.operatorId))
-      .where(and(base, inArray(documents.status, statuses)))
-      .orderBy(...sortOf(input.sort, { number: documents.number, status: documents.status, machine: machines.name, reason: reasons.label, fromAt: downtimeEntries.fromAt, toAt: downtimeEntries.toAt, minutes: sql`coalesce(${downtimeEntries.toAt}, now()) - ${downtimeEntries.fromAt}` }, [desc(downtimeEntries.fromAt), desc(downtimeEntries.id)]))
-      .limit(limit).offset((page - 1) * limit);
-    const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(downtimeEntries).innerJoin(documents, eq(documents.id, downtimeEntries.id))
-      .innerJoin(machines, eq(machines.id, downtimeEntries.machineId)).innerJoin(reasons, eq(reasons.id, downtimeEntries.reasonId)).where(and(base, inArray(documents.status, statuses)));
-    const counts = await ctx.tx.select({ status: documents.status, n: sql<number>`count(*)::int` }).from(downtimeEntries).innerJoin(documents, eq(documents.id, downtimeEntries.id))
-      .innerJoin(machines, eq(machines.id, downtimeEntries.machineId)).innerJoin(reasons, eq(reasons.id, downtimeEntries.reasonId))
-      .where(and(scope, search)).groupBy(documents.status);
-    const machineRows = await ctx.tx.select({ id: machines.id, name: machines.name, n: sql<number>`count(${downtimeEntries.id}) filter (where ${documents.status} = 'running')::int` }).from(machines)
-      .leftJoin(downtimeEntries, eq(downtimeEntries.machineId, machines.id)).leftJoin(documents, eq(documents.id, downtimeEntries.id))
-      .where(input.plantIds.length ? inArray(machines.plantId, input.plantIds) : sql`false`).groupBy(machines.id, machines.name).orderBy(asc(machines.name));
-    const by = (s: string) => counts.find((c) => c.status === s)?.n ?? 0;
-    return {
-      data: rows.map(({ timeZone, ...r }) => ({ ...r, from: toLocalDateTime(r.fromAt, timeZone), to: r.toAt ? toLocalDateTime(r.toAt, timeZone) : null, minutes: minutesBetween(r.fromAt, r.toAt ?? new Date()) })),
-      pagination: { total, page, limit, totalPages: Math.ceil(total / limit), hasNextPage: page * limit < total, hasPrevPage: page > 1 },
-      counts: { running: by('running'), ended: by('ended'), cancelled: by('cancelled'), all: by('running') + by('ended') },
-      machines: machineRows,
-    };
-  }
-
-  /**
-   * Downtime Analysis (ERPNext: the Downtime Analysis report): the live entries' minutes from `from` to `to` (local dates
-   * at the plants, both days whole; a running one up to now; an entry across the edges only its part inside), by machine
-   * and by reason, each with its entries; the machines most down first
-   */
-  async analysis(ctx: Ctx, input: { plantIds: string[]; from?: string | null; to?: string | null; machineId?: string | null }) {
-    const [tz] = input.plantIds.length ? await ctx.tx.select({ timeZone: companies.timeZone }).from(plants).innerJoin(companies, eq(companies.id, plants.companyId)).where(inArray(plants.id, input.plantIds)).limit(1) : [];
-    const timeZone = tz?.timeZone ?? DEFAULT_TIME_ZONE;
-    const today = localToday(timeZone);
-    const day = (v: string | null | undefined, fallback: string) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : fallback);
-    const to = day(input.to, today);
-    const from = day(input.from, addDays(to, -6));
-    if (from > to) throw new DomainError('From is after To', 422);
-    const start = fromLocalDateTime(`${from}T00:00`, timeZone) as Date;
-    const end = fromLocalDateTime(`${addDays(to, 1)}T00:00`, timeZone) as Date;
-    const now = new Date();
-    const rows = input.plantIds.length ? await ctx.tx.select({ id: downtimeEntries.id, number: documents.number, status: documents.status, machineId: downtimeEntries.machineId, machineName: machines.name, reasonId: downtimeEntries.reasonId, reason: reasons.label, fromAt: downtimeEntries.fromAt, toAt: downtimeEntries.toAt, note: downtimeEntries.note, operator: floorPeople.name })
-      .from(downtimeEntries).innerJoin(documents, eq(documents.id, downtimeEntries.id)).innerJoin(machines, eq(machines.id, downtimeEntries.machineId)).innerJoin(reasons, eq(reasons.id, downtimeEntries.reasonId))
-      .leftJoin(floorPeople, eq(floorPeople.id, downtimeEntries.operatorId))
-      .where(and(inArray(downtimeEntries.plantId, input.plantIds), ne(documents.status, 'cancelled'), input.machineId ? eq(downtimeEntries.machineId, input.machineId) : undefined,
-        sql`${downtimeEntries.fromAt} < ${end.toISOString()}::timestamptz`, sql`coalesce(${downtimeEntries.toAt}, now()) > ${start.toISOString()}::timestamptz`)) : [];
-    const byMachine = new Map<string, { machineId: string; machineName: string; minutes: number; entries: number; reasons: Map<string, { reasonId: string; reason: string; minutes: number; entries: number }> }>();
-    const byReason = new Map<string, { reasonId: string; reason: string; minutes: number; entries: number }>();
-    // ERPNext's Downtime Analysis: each entry, its operator, from, to, its minutes in the days, its reason and remarks
-    const entries: { id: string; number: string | null; status: string; machineName: string; reason: string; operator: string | null; from: Date; to: Date | null; minutes: number; note: string | null }[] = [];
-    for (const r of rows) {
-      const a = r.fromAt > start ? r.fromAt : start;
-      const bEnd = r.toAt ?? now;
-      const b = bEnd < end ? bEnd : end;
-      const minutes = minutesBetween(a, b);
-      entries.push({ id: r.id, number: r.number, status: r.status, machineName: r.machineName, reason: r.reason, operator: r.operator, from: r.fromAt, to: r.toAt, minutes, note: r.note });
-      const m = byMachine.get(r.machineId) ?? { machineId: r.machineId, machineName: r.machineName, minutes: 0, entries: 0, reasons: new Map() };
-      m.minutes += minutes; m.entries += 1;
-      const mr = m.reasons.get(r.reasonId) ?? { reasonId: r.reasonId, reason: r.reason, minutes: 0, entries: 0 };
-      mr.minutes += minutes; mr.entries += 1;
-      m.reasons.set(r.reasonId, mr);
-      byMachine.set(r.machineId, m);
-      const rr = byReason.get(r.reasonId) ?? { reasonId: r.reasonId, reason: r.reason, minutes: 0, entries: 0 };
-      rr.minutes += minutes; rr.entries += 1;
-      byReason.set(r.reasonId, rr);
+    const [m] = await ctx.tx.select({ name: machines.name }).from(machines).where(eq(machines.id, d.machineId)).limit(1);
+    const [r] = await ctx.tx.select({ label: reasons.label }).from(reasons).where(eq(reasons.id, d.reasonId)).limit(1);
+    const status = doc.status as DowntimeStatus;
+    let op: { woId: string; woNumber: string; seq: number; label: string; inUnit: string; state: string | null; stillToRun: number; outside: number; productName: string | null } | null = null;
+    if (d.woId && d.seq) {
+      const f = await this.floor.readyFor(ctx, d.woId, d.seq);
+      op = { woId: d.woId, woNumber: f.view.number, seq: d.seq, label: f.op.label, inUnit: f.op.inUnit, state: f.op.state, stillToRun: f.ready, outside: f.outside, productName: f.view.productName };
     }
-    const sorted = <T extends { minutes: number }>(xs: T[]) => xs.sort((x, y) => y.minutes - x.minutes);
-    const machinesOut = sorted([...byMachine.values()]).map((m) => ({ ...m, reasons: sorted([...m.reasons.values()]) }));
-    const machineOptions = input.plantIds.length ? await ctx.tx.select({ id: machines.id, name: machines.name }).from(machines).where(and(inArray(machines.plantId, input.plantIds), eq(machines.status, 1))).orderBy(asc(machines.name)) : [];
+    const jobWork = await ctx.tx.select({ id: jobWorkOrders.id, number: documents.number, status: documents.status, quantity: jobWorkOrders.quantity }).from(jobWorkOrders)
+      .innerJoin(documents, eq(documents.id, jobWorkOrders.id)).where(eq(jobWorkOrders.downtimeId, id)).orderBy(asc(jobWorkOrders.createdAt));
+    const next = DOWNTIME_NEXT[status] ?? null;
+    const end = d.releasedAt ?? (status === 'cancelled' ? doc.updatedAt : new Date());
+    // Its failed tests (PDF page 17), each with the test that failed: from its change log, as the row keeps the last test only
+    const trail = (await ctx.tx.execute<{ action: string; reason: string | null; at: Date }>(sql`select meta->>'action' as action, reason, at from change_log
+      where doc_id = ${id} and meta->>'action' in ('test', 'fail') order by seq`)).rows;
+    const failedTests = trail.flatMap((t, i) => (t.action !== 'fail' ? [] : [{
+      testedAt: trail[i - 1]?.action === 'test' ? trail[i - 1].at : null, testNote: trail[i - 1]?.action === 'test' ? trail[i - 1].reason : null,
+      failedAt: t.at, why: (t.reason ?? '').replace(/^Failed test: /, ''),
+    }]));
     return {
-      from, to, minutes: machinesOut.reduce((t, m) => t + m.minutes, 0), entries: rows.length, machines: machinesOut, reasons: sorted([...byReason.values()]),
-      list: entries.sort((x, y) => y.from.getTime() - x.from.getTime()), machineOptions,
+      id, number: doc.number, label: doc.label, status, statusWord: DOWNTIME_WORDS[status] ?? status,
+      machineId: d.machineId, machineName: m?.name ?? null, reasonLabel: r?.label ?? null, fault: d.fault, lastGood: d.lastGood, awaitingQc: d.awaitingQc,
+      startedAt: d.startedAt, repairAt: d.repairAt, repairNote: d.repairNote, testedAt: d.testedAt, testNote: d.testNote, releasedAt: d.releasedAt, closedAt: d.closedAt,
+      failedTests,
+      minutes: minutesBetween(d.startedAt, end), blocksMachine: BLOCKS_MACHINE.includes(status),
+      op, jobWork: jobWork.map((j) => ({ ...j, quantity: Number(j.quantity) })),
+      next: next ? { action: next.action, label: next.label } : null,
+      back: DOWNTIME_BACK[status] ? { action: DOWNTIME_BACK[status]!.action, label: DOWNTIME_BACK[status]!.label } : null,
+      // Job work from here (PDF page 14 step 02): while open or under repair, for what is still to run
+      jobWorkWhy: !op ? 'It stopped no operation' : !JOB_WORK_WHILE.includes(status) ? `Job work is made while the machine is open or under repair (it is ${DOWNTIME_WORDS[status]?.toLowerCase()})`
+        : op.stillToRun > 0 ? null : `Nothing of ${op.label} is still to run${op.outside ? ` (${op.outside} ${op.inUnit} at job workers)` : ''}`,
+      cancelWhy: status === 'open' ? null : 'Only an open entry is cancelled',
     };
   }
 
-  /** An Operation Card's downtime entries (its page) */
-  async ofOperationCard(ctx: Ctx, opcId: string) {
-    const ids = await ctx.tx.select({ id: downtimeEntries.id }).from(downtimeEntries).innerJoin(documents, eq(documents.id, downtimeEntries.id))
-      .where(and(eq(downtimeEntries.opcId, opcId), ne(documents.status, 'cancelled'))).orderBy(asc(downtimeEntries.fromAt));
-    return Promise.all(ids.map((r) => this.get(ctx, r.id)));
+  /**
+   * The breakdowns (the downtime report): ?tab= a status; ?q= a word of its number, machine, work order or reason;
+   * ?machineId=. Newest first, with how long each was down (to its release; still down: until now) and the totals by machine
+   */
+  async list(ctx: Ctx, query: { tab?: string | null; q?: string | null; machineId?: string | null; page?: number; limit?: number }) {
+    const rows = (await ctx.tx.execute<{ id: string; number: string | null; status: string; machine_id: string; machine_name: string; wo_number: string | null; seq: number | null; reason_label: string; fault: string | null; started_at: Date; released_at: Date | null; updated_at: Date; last_good: number }>(sql`
+      select m.id, d.number, d.status, m.machine_id, mc.name as machine_name, wd.number as wo_number, m.seq, r.label as reason_label, m.fault, m.started_at, m.released_at, d.updated_at, m.last_good
+      from machine_downtimes m join documents d on d.id = m.id join machines mc on mc.id = m.machine_id join reasons r on r.id = m.reason_id
+      left join documents wd on wd.id = m.wo_id
+      ${query.machineId ? sql`where m.machine_id = ${query.machineId}` : sql``}
+      order by m.started_at desc`)).rows;
+    const now = new Date();
+    const all = rows.map((r) => ({
+      id: r.id, number: r.number, status: r.status, statusWord: DOWNTIME_WORDS[r.status as DowntimeStatus] ?? r.status, machineId: r.machine_id, machineName: r.machine_name,
+      woNumber: r.wo_number ? this.docs.labelOf(WORK_ORDER, r.wo_number) : null, seq: r.seq, reasonLabel: r.reason_label, fault: r.fault, startedAt: r.started_at, releasedAt: r.released_at, lastGood: r.last_good,
+      minutes: minutesBetween(new Date(r.started_at), r.released_at ? new Date(r.released_at) : r.status === 'cancelled' ? new Date(r.updated_at) : now),
+    }));
+    const word = query.q?.trim().toLowerCase();
+    const tab = DOWNTIME_STATUSES.find((t) => t === query.tab);
+    const filtered = all.filter((r) => (!tab || r.status === tab) && (!word || [r.number, r.machineName, r.woNumber, r.reasonLabel, r.fault].some((x) => String(x ?? '').toLowerCase().includes(word))));
+    const page = Math.max(1, query.page ?? 1);
+    const limit = Math.min(100, Math.max(1, query.limit ?? 25));
+    const counts: Record<string, number> = { all: all.length };
+    for (const t of DOWNTIME_STATUSES) counts[t] = all.filter((r) => r.status === t).length;
+    const byMachine = [...all.filter((r) => r.status !== 'cancelled').reduce((mp, r) => {
+      const x = mp.get(r.machineId) ?? { machineId: r.machineId, machineName: r.machineName, entries: 0, minutes: 0 };
+      x.entries += 1; x.minutes += r.minutes;
+      return mp.set(r.machineId, x);
+    }, new Map<string, { machineId: string; machineName: string; entries: number; minutes: number }>()).values()].sort((a, b) => b.minutes - a.minutes);
+    return { ...paged(filtered.slice((page - 1) * limit, page * limit), filtered.length, { page, limit }), counts, byMachine };
   }
 
+  /** The downtime reasons and the in-house machines a breakdown is entered on */
+  async options(ctx: Ctx) {
+    const list = await ctx.tx.select({ id: machines.id, name: machines.name }).from(machines).where(and(eq(machines.status, 1), eq(machines.outside, false))).orderBy(asc(machines.name));
+    return { machines: list, reasons: await activeReasonsOf(ctx, 'downtime') };
+  }
 }
+

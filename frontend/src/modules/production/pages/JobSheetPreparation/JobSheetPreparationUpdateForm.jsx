@@ -15,7 +15,6 @@ import FormLayout from "../../../../Admin/layouts/FormLayout";
 import SectionLayout from "../../../../Admin/layouts/SectionLayout";
 import InkCalculatorPanel from "./InkCalculatorPanel";
 import FinishCalculatorPanel from "./FinishCalculatorPanel";
-import SheetChecks from "./SheetChecks";
 import PaperPicker from "./PaperPicker";
 import CoatingPlatesModal from "./CoatingPlatesModal";
 import { fetchStoredFile } from "../../../../hooks/useStoredFile";
@@ -52,6 +51,7 @@ import CustomFormLabel from "../../../../shared/components/forms/CustomFormLabel
 import { CreatedInfoFields } from "../../../../shared/components/forms";
 import CustomInput from "../../../../shared/components/forms/CustomInput";
 import ButtonsLayout from "../../../../Admin/layouts/ButtonsLayout";
+import JobPlanButton from "../../../manufacturing/components/JobPlanButton";
 import CustomButton from "../../../../shared/components/forms/CustomButton";
 import CustomSelect from "../../../../shared/components/forms/CustomSelect";
 import CustomMultiSelect from "../../../../shared/components/forms/CustomMultiSelect";
@@ -62,7 +62,6 @@ import { useUser } from "../../../../Admin/context/UserContext";
 import { normalizeId } from "../../../../utils/dataUtils";
 import { useCustomToast } from "../../../../hooks/useCustomToast";
 import { ReasonDialog } from "../../../../shared/doc";
-import PlanSidePanel from "./PlanSidePanel";
 
 // Helper: Format pending/exceed quantity to match UI mock:
 // - pending > 0  => "X pending" (red)
@@ -264,6 +263,7 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
   const [fileImages, setFileImages] = useState({});
   const [presses, setPresses] = useState([]);
   const [inkBusy, setInkBusy] = useState({});
+  const pdfReading = !!(inkBusy.front || inkBusy.back);
   const [inkErrors, setInkErrors] = useState({});
   const [initialJobSheetPreparation, setInitialJobSheetPreparation] = useState(null);
   const [initialArtWorkDetails, setInitialArtWorkDetails] = useState([]);
@@ -1865,30 +1865,6 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
       }
     });
 
-    // Technical Checks: the pieces in a pack, and a ganged row's separated sheet (all three or none)
-    artWorkDetails.forEach((aw, index) => {
-      const given = (v) => v !== undefined && v !== null && String(v).trim() !== "";
-      const pieces = aw.piecesPerPack;
-      if (given(pieces)) {
-        if (!/^\d+$/.test(String(pieces).trim()) || Number(pieces) < 1) newErrors[`check_${index}_pieces`] = "Pieces in one pack must be a whole number, more than 0.";
-        else if (Number(pieces) > 1000000000) newErrors[`check_${index}_pieces`] = "Pieces in one pack cannot be more than 1,000,000,000.";
-      }
-      if (artWorkDetails.length < 2) return;
-      const parts = [["width", aw.separatedWidthIn], ["length", aw.separatedLengthIn], ["sheets", aw.separatedSheetsPerParent]];
-      const filled = parts.filter(([, v]) => given(v));
-      if (filled.length === 0) return;
-      if (filled.length < 3) {
-        parts.filter(([, v]) => !given(v)).forEach(([key]) => { newErrors[`check_${index}_${key}`] = "Give all three, or leave all three empty."; });
-      }
-      ["width", "length"].forEach((key, k) => {
-        const v = k === 0 ? aw.separatedWidthIn : aw.separatedLengthIn;
-        if (given(v) && !(Number.isFinite(Number(v)) && Number(v) > 0 && Number(v) <= 200)) newErrors[`check_${index}_${key}`] = `${key === "width" ? "Width" : "Length"} must be more than 0 and at most 200 inches.`;
-      });
-      if (given(aw.separatedSheetsPerParent) && !(/^\d+$/.test(String(aw.separatedSheetsPerParent).trim()) && Number(aw.separatedSheetsPerParent) >= 1 && Number(aw.separatedSheetsPerParent) <= 100)) {
-        newErrors[`check_${index}_sheets`] = "Sheets from one printed sheet must be a whole number from 1 to 100.";
-      }
-    });
-
     if (!jobSheetPreparation.status) {
       newErrors.status = "Status is required.";
     }
@@ -1933,11 +1909,6 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
     );
   }, [id, jobSheetPreparation, initialJobSheetPreparation, artWorkDetails, initialArtWorkDetails]);
 
-  // A printed side with no imposed PDF read: the server refuses Complete (its ink would only be estimated, not measured)
-  // until a reason is given; the dialog asks it and the save goes again with it
-  const NO_PDF_REFUSAL = /can't be completed: the (front|back) has no PDF read/;
-  const noPdfReasonRef = useRef(null);
-  const [noPdfAsk, setNoPdfAsk] = useState(null);
   // A complete sheet set back to Pending is reopened, which needs its reason (the server refuses it without)
   const reopenReasonRef = useRef(null);
   const [reopenAsk, setReopenAsk] = useState(false);
@@ -1952,7 +1923,6 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
     validate: () => validate(),
     transformData: (data) => ({
       ...data,
-      ...(noPdfReasonRef.current ? { withoutPdfReason: noPdfReasonRef.current } : {}),
       ...(reopenReasonRef.current ? { reason: reopenReasonRef.current } : {}),
       poDate: data.poDate || null,
       category: normalizeId(data.category) || null,
@@ -2013,7 +1983,7 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
       showSuccess(id ? "Job Sheet saved" : "Job Sheet made", msg || `${jobSheetPreparation?.jobCardNo || "The Job Sheet"} is saved.`);
       navigate(-1);
     },
-    onError: (msg) => (NO_PDF_REFUSAL.test(msg || "") && !noPdfReasonRef.current ? setNoPdfAsk(msg) : showError("Job Sheet not saved", msg || "The server did not save it. Try again.")),
+    onError: (msg) => showError("Job Sheet not saved", msg || "The server did not save it. Try again."),
   });
 
   const handleSubmit = async () => {
@@ -4156,38 +4126,24 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
           </Box>
         )}
 
-        {artWorkDetails.length > 0 && (
-          <SheetChecks
-            id={id}
-            rows={artWorkDetails}
-            readOnly={isReadOnly || isCompleteStatus(initialJobSheetPreparation?.jobSheetStatus)}
-            watch={`${normalizeId(jobSheetPreparation.frontInkReading)}-${normalizeId(jobSheetPreparation.backInkReading)}`}
-            errors={errors}
-            onChange={(index, key, value) => {
-              setArtWorkDetails((prev) => prev.map((row, i) => (i === index ? { ...row, [key]: value } : row)));
-              // The row's checks are looked at again on the next Update: its messages go (all three of a separated sheet go together)
-              setErrors((prev) => {
-                const next = { ...prev };
-                ["pieces", "width", "length", "sheets"].forEach((k) => delete next[`check_${index}_${k}`]);
-                return next;
-              });
-            }}
-          />
-        )}
-
         <ButtonsLayout>
+          {/* The next step's one button (manufacturing step 1): its Job Plan, made from the completed sheet or opened */}
+          {id && <JobPlanButton jobSheetId={id} complete={isCompleteStatus(initialJobSheetPreparation?.jobSheetStatus)} />}
           {!isReadOnly ? (
             <>
-              <CustomButton
-                onClick={handleSubmit}
-                isLoading={loading || isSubmitting}
-                isDisabled={id ? !isDirty : false}
-                style={{ height: "1.5rem", fontSize: "0.75rem" }}
-              >
-                {id
-                  ? "Update Job Sheet Preparation"
-                  : "Create Job Sheet Preparation +"}
-              </CustomButton>
+              {/* Greyed while a PDF is still being read: a press then would save without that side (the hover says why) */}
+              <Tooltip label={pdfReading ? "Wait: the PDF is still being read" : ""} isDisabled={!pdfReading} shouldWrapChildren hasArrow>
+                <CustomButton
+                  onClick={handleSubmit}
+                  isLoading={loading || isSubmitting}
+                  isDisabled={pdfReading || (id ? !isDirty : false)}
+                  style={{ height: "1.5rem", fontSize: "0.75rem" }}
+                >
+                  {id
+                    ? "Update Job Sheet Preparation"
+                    : "Create Job Sheet Preparation +"}
+                </CustomButton>
+              </Tooltip>
               <CustomButton
                 designType={3}
                 onClick={() => navigate(-1)}
@@ -4207,9 +4163,6 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
           )}
         </ButtonsLayout>
       </FormLayout>
-      {/* ERPNext's Production Plan side of the sheet (production planning Phase 3): status, totals, progress, its Sales
-          Orders and rows, connections, the summary and Download Required Materials; a saved sheet only */}
-      {id && <PlanSidePanel sheetId={id} />}
       <ReasonDialog
         isOpen={reopenAsk}
         title="Reopen this Job Sheet?"
@@ -4227,26 +4180,6 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
             setReopenAsk(false);
           } finally {
             reopenReasonRef.current = null;
-          }
-        }}
-      />
-      <ReasonDialog
-        isOpen={!!noPdfAsk}
-        title="Complete without the PDF?"
-        prompt={noPdfAsk}
-        placeholder="e.g. The client sends the back PDF with the next proof"
-        confirmLabel="Complete with the reason"
-        closeLabel="Back"
-        colorScheme="orange"
-        onClose={() => setNoPdfAsk(null)}
-        onConfirm={async (reason) => {
-          noPdfReasonRef.current = reason;
-          try {
-            const res = await submit(jobSheetPreparation);
-            if (!res?.success) throw new Error(res?.message || "The Job Sheet was not completed");
-            setNoPdfAsk(null);
-          } finally {
-            noPdfReasonRef.current = null;
           }
         }}
       />

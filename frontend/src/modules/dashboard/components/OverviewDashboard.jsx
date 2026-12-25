@@ -46,7 +46,6 @@ const OverviewDashboard = () => {
       'sales-order-booking': '/admin/sales-order-booking',
       'art-work': '/admin/art-work',
       'job-sheet-preparation': '/admin/job-sheet-preparation',
-      'job-card-generate': '/admin/manufacturing/production-planning'
     };
     navigate(routeMap[type] || `/admin/${type}`);
   };
@@ -271,12 +270,6 @@ const OverviewDashboard = () => {
           <div className="db-kpi-sub">Job sheets to prepare</div>
           <div className="db-kpi-icon">📄</div>
         </div>
-        <div className="db-kpi-card purple clickable-card" onClick={() => handleCardClick('job-card-generate')}>
-          <div className="db-kpi-label">Pending Jobcard</div>
-          <div className="db-kpi-value">{show(pendingItems.jobcard)}</div>
-          <div className="db-kpi-sub">Ready to generate jobcard</div>
-          <div className="db-kpi-icon">🃏</div>
-        </div>
       </div>
 
       {/* ── PIPELINE SECTION ── */}
@@ -294,9 +287,6 @@ const OverviewDashboard = () => {
         </div>
         <div className="db-pipe-step">
           <div className="db-pipe-num">{show(totalItems.jobsheet)}</div><div className="db-pipe-label">Jobsheet<br />Prepared</div><div className="db-pipe-pending">{show(pendingItems.jobsheet)} Pending</div>
-        </div>
-        <div className="db-pipe-step">
-          <div className="db-pipe-num">{show(totalItems.jobcard)}</div><div className="db-pipe-label">Jobcard<br />Generated</div><div className="db-pipe-pending">{show(pendingItems.jobcard)} Pending</div>
         </div>
         <div
           className="db-pipe-step clickable-card"

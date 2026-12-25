@@ -129,7 +129,7 @@ describe('rows written (in a transaction rolled back)', () => {
   });
 
   test('the line tables number their lines within the parent, in the order written, one statement or several', async () => {
-    const tables = ['customer_return_lines', 'grn_inspection_lines', 'quote_lines', 'review_awards', 'material_issue_lots', 'operation_card_row_materials', 'operation_card_row_waste', 'job_card_materials', 'production_receipt_operations'];
+    const tables = ['customer_return_lines', 'grn_inspection_lines', 'quote_lines', 'review_awards', 'material_issue_lots'];
     const set = (await owner.query(`
       select c.relname from pg_class c
       where c.relname = any($1) and exists (select 1 from pg_attribute a where a.attrelid = c.oid and a.attname = 'line_no' and a.attnotnull)

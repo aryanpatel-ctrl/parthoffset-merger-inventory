@@ -10,7 +10,6 @@ import { ItemsService } from '../src/modules/masters/items.service';
 import { MrService } from '../src/modules/stock/mr.service';
 import { PlanningPolicyService } from '../src/modules/stock/planning-policy.service';
 import { ReorderService } from '../src/modules/stock/reorder.service';
-import { PlanningService } from '../src/modules/planning/planning.service';
 import { policyRowOf } from '../src/modules/stock/planning-policy.service';
 import { materialPlanningPolicies } from '../src/db/schema';
 import { Principal } from '../src/core/authz/authz';
@@ -78,8 +77,6 @@ describe('how an item is bought', () => {
 
 describe('the Buying List follows the whole policy, on an item with a reorder level too', () => {
   const low = async () => (await s.inT((ctx) => app.get(ReorderService).low(ctx, 'all'))).rows.find((r) => r.itemId === s.t.ink);
-  /** Material Planning's proposals for the ink (what replaced the Buying List's MR) */
-  const planned = async () => (await s.inT((ctx) => app.get(PlanningService).run(ctx, { companyId: s.t.companyId }), 'nita')).proposals.filter((p) => p.itemId === s.t.ink);
 
   test('no pack or MOQ in any policy: the reorder quantity, as before', async () => {
     await row({ item_id: s.t.ink, reorder_point: 5, reorder_qty: 30 });
@@ -100,10 +97,9 @@ describe('the Buying List follows the whole policy, on an item with a reorder le
     await row({ item_id: s.t.ink, reorder_point: 5, max_stock: 50 });
     expect((await low())?.suggestedQty).toBe(60);
   });
-  test('Material Planning proposes the same Min-Max quantity the list shows', async () => {
+  test('Min-Max with no pack fills to the Max', async () => {
     await row({ item_id: s.t.ink, reorder_point: 5, max_stock: 35, lot_sizing: 'min_max' });
     expect((await low())?.suggestedQty).toBe(35);
-    expect((await planned()).map((p) => [p.action, p.quantity])).toEqual([['buy', 35]]);
   });
   test('lot for lot buys only the gap to the level', async () => {
     await row({ item_id: s.t.ink, reorder_point: 5, reorder_qty: 30, lot_sizing: 'lot_for_lot' });
@@ -131,11 +127,10 @@ describe('the Buying List follows the whole policy, on an item with a reorder le
     await row({ item_id: s.t.ink, reorder_point: 5, reorder_qty: 30 });
     expect((await low())?.leadTimeDays).toBe(10);
   });
-  test('Material Planning proposes the pack quantity, ordered today and needed in that lead time', async () => {
+  test('the row asks the pack quantity, with the ink default\'s lead time', async () => {
     await row({ item_type: 'ink', pack_multiple: 20, lead_time_days: 10 });
     await row({ item_id: s.t.ink, reorder_point: 5, reorder_qty: 30 });
-    const [buy] = await planned();
-    expect([buy.action, buy.quantity, buy.requiredBy, buy.orderBy]).toEqual(['buy', 40, inDays(10), inDays(0)]);
+    expect(await low()).toMatchObject({ suggestedQty: 40, leadTimeDays: 10 });
   });
 });
 

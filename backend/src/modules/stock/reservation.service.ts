@@ -24,10 +24,13 @@ export const BATCH_ROOT_JOIN = sql`join companies c on c.id = b.company_id
 export const BATCH_USABLE = sql`(r.id is null or (r.status = 'usable' and (r.expiry_date is null or r.expiry_date >= (now() at time zone c.time_zone)::date)))`;
 /** The MR lines that are a job's demand (isJobDemand), on `m` the MR */
 export const JOB_DEMAND = sql`(m.mr_type in ('job', 'supplementary') or (m.mr_type = 'reorder' and m.job_doc_id is not null))`;
-/** A job submitted to production (manufacturing-erp-flow F2: not started, in process, stopped): a wrong receipt taken back can't take what it holds */
-const SUBMITTED = ['not_started', 'in_process', 'stopped'];
-/** With the hold order by need date: a job running in production holds firm (a stopped one no longer: owner 2026-11-17) */
-const FIRM = ['not_started', 'in_process'];
+/**
+ * A job submitted to production (manufacturing-erp-flow F2: not started, in process, stopped; the Work Order since the
+ * rebuild: released, running): a wrong receipt taken back can't take what it holds
+ */
+export const SUBMITTED = ['not_started', 'in_process', 'stopped', 'released', 'running'];
+/** With the hold order by need date: a job running in production holds firm (a stopped one no longer: owner 2026-11-17); a Work Order released or running */
+export const FIRM = ['not_started', 'in_process', 'released', 'running'];
 /** A job stopped, completed or closed holds only the goods bought and received for it, its own (owner 2026-11-17, decision 2) */
 const OWN_ONLY = ['stopped', 'completed', 'closed'];
 
@@ -44,13 +47,11 @@ export type HoldOrder = (typeof HOLD_ORDERS)[number];
 const holdLock = (tenantId: string, itemId: string, plantId: string) => `stock:${tenantId}:${itemId}:${plantId}`;
 
 /**
- * A stopped job's MR, closed when it stopped (JobHoldsService.release) and not opened again yet: still holds its own
- * goods (owner 2026-11-17, decision 2). On `l` the line, `m` its MR, `d` the MR's document, `job` the job's document
+ * A line holding stock: an approved job line of an MR still open. On `l` the line, `m` its MR, `d` the MR's document.
+ * (A stopped job's MR closed when it stopped kept its own goods: that went with the old Job Card on 2026-12-24; the new
+ * Work Order brings its own rule)
  */
-const STOPPED_KEEPS_OWN = sql`(d.status = 'closed' and job.status = 'stopped' and exists (
-  select 1 from job_hold_releases r where r.card_id = m.job_doc_id and r.cause = 'stopped' and r.restored_at is null and r.mr_ids @> to_jsonb(m.id::text)))`;
-/** A line holding stock: an approved job line of an MR still open (or of a stopped job's MR closed when it stopped) */
-const HOLDING = sql`(${JOB_DEMAND} and l.decision = 'approved' and (d.status in ${MR_RESERVING} or ${STOPPED_KEEPS_OWN}))`;
+const HOLDING = sql`(${JOB_DEMAND} and l.decision = 'approved' and d.status in ${MR_RESERVING})`;
 
 /**
  * Stock reservations for jobs, derived (never stored, so they can't drift): an item's usable stock at a plant (not of

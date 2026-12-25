@@ -1,7 +1,7 @@
 /**
  * The inventory part of the sidebar: three sections in the order the work happens.
  *   Inventory  buying (demand → order), receiving (gate → GRN); folder Quality Inspection (QC, return, debit note)
- *   Stores     what the store does with the stock (issue, move, correct)
+ *   Stores     what the store does with the stock (move, correct); Material Issue is in Manufacturing (owner 2026-12-25)
  *   Stock      where the stock stands (balance, ledger, ageing, quarantine, ledger check)
  * Like ERPNext, the daily documents are on the list and the occasional ones sit in a folder that opens by itself
  * when one of its pages is open.
@@ -12,7 +12,7 @@
  */
 import {
   FiAlertTriangle, FiBox, FiCheckCircle, FiCheckSquare, FiClock, FiCornerDownLeft, FiCreditCard,
-  FiEdit3, FiFileText, FiLayers, FiLogIn, FiMail, FiShield, FiRepeat, FiShoppingCart, FiTruck, FiArchive, FiColumns, FiGitBranch,
+  FiEdit3, FiFileText, FiLayers, FiLogIn, FiMail, FiShield, FiRepeat, FiShoppingCart, FiArchive, FiColumns, FiGitBranch,
 } from "react-icons/fi";
 import { BiPackage, BiSolidObjectsHorizontalLeft } from "react-icons/bi";
 import { routeForLink } from "../routesRegistry";
@@ -68,10 +68,6 @@ export const INVENTORY_SECTIONS = [
       // Owner 2026-12-21 (plan.txt step 25): material lots found bad, held wherever they are
       { link: "/inventory/quality-hold", name: "Quality Holds", icon: FiAlertTriangle },
       { link: "/inventory/quarantine", name: "Quarantine", icon: FiAlertTriangle },
-      // Owner 2026-12-02 (ERPNext: finished goods and scrap are stock in their warehouses, no Close-out section):
-      // the finished goods store by order, and the scrap yard with its sales
-      { link: "/manufacturing/fg-stock", name: "Finished Goods Stock", icon: FiLayers },
-      { link: "/manufacturing/scrap", name: "Scrap Yard", icon: FiLayers },
       { link: "/inventory/stock-reconcile", name: "Ledger Check", icon: FiCheckCircle },
     ],
   },

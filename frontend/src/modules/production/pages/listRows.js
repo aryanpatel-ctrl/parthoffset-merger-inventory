@@ -72,7 +72,6 @@ export const sheetRow = (r) => ({
   ...r,
   jobCardNo: r.number,
   jobSheetStatus: r.status === "complete" ? "complete" : "pending",
-  jobCardFlag: r.jobCardFlag === "Done" ? "done" : "pending",
   // The record status the list's actions read (3: cancelled)
   status: r.status === "cancelled" ? 3 : 1,
 });

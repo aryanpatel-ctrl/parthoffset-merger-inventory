@@ -98,7 +98,7 @@ describe('files of documents', () => {
     const { po } = await s.sentPo('local');
     expect((await upload(po.id, 'challan.jpg', PNG, 'nita', 'image/jpeg')).status).toBe(201);
     const [{ id: grnTypeDoc }] = (await owner.query(`select id from documents where doc_type = 'QR' limit 1`)).rows;
-    expect((await upload(grnTypeDoc, 'x.pdf', PDF)).body).toEqual({ status: false, message: 'Files are kept only for MR, PRQ, JMD, RFQ, PO, GRN, JS, AW, CPO, DSP' });
+    expect((await upload(grnTypeDoc, 'x.pdf', PDF)).body).toEqual({ status: false, message: 'Files are kept only for MR, PRQ, RFQ, PO, GRN, JS, AW, CPO, DSP' });
     // A Purchase Requisition opens on the MR page and keeps files with the MR's rights: its maker adds one
     const prq = await s.inT((ctx) => app.get(MrService).create(ctx, { mrType: 'advance', purposeCategory: 'other', purpose: 'Season build', plantId: s.t.ahd, lines: [{ itemId: s.t.ink, quantity: 5 }] }, undefined, { docType: PRQ }), 'ravi');
     expect((await upload(prq.id, 'quote.pdf', PDF, 'ravi', 'application/pdf')).status).toBe(201);

@@ -23,7 +23,7 @@ import { FiTrash2 } from "react-icons/fi";
 import apiClient from "../../../../api/client";
 import { CustomButton, CustomFormLabel, CustomMultiSelect } from "../../../../shared/components/forms";
 import { usePermission } from "../../../../hooks/usePermission";
-import { StatusBadge, StatusTabs } from "../../../manufacturing/components/JobSheetParts";
+import { StatusBadge, StatusTabs } from "../../../../shared/list/StatusParts";
 import { EMOJI } from "../../../../utils/partyValidation";
 import CustomAlertDialog from "../../../../Admin/components/CustomAlertDialog";
 

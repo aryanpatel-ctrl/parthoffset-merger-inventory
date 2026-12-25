@@ -1,7 +1,7 @@
 /**
  * The create forms: an MR for stock typed on the MR form (purpose, department, date, an "Other" item in Kg; owner
  * 2026-11-11: one MR page, Material Planning gone),
- * and a direct PO typed on the PO form for a Job Card's MR (job card → its MR auto-picked → supplier → price). The
+ * and a direct PO typed on the PO form for an approved MR (its MR Reference loaded → supplier → price). The
  * documents the forms save are read back: units in the stock spelling, quantities, links, the MR's figures.
  */
 import { test, expect, pillOf } from "./fixtures";

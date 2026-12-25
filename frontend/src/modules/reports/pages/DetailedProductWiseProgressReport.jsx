@@ -51,7 +51,6 @@ import {
 import { FaSort, FaSortUp, FaSortDown } from "react-icons/fa";
 import { BiBrush } from "react-icons/bi";
 import apiClient from "../../../api/client";
-import JobCardTrackModal from "../components/JobCardTrackModal";
 import Pagination from "../../../Admin/components/Pagination";
 
 // Helper to compute elapsed duration: 0-24h = 1d, 24-48h = 2d, 48-72h = 3d
@@ -1842,15 +1841,6 @@ export default function DetailedProductWiseProgressReport() {
         )}
       </Flex>
 
-      {/* Job Card Process Track Modal */}
-      {/* <JobCardTrackModal
-        isOpen={isTrackModalOpen}
-        onClose={() => {
-          setIsTrackModalOpen(false);
-          setSelectedTrackProduct(null);
-        }}
-        product={selectedTrackProduct}
-      /> */}
     </>
   );
 }

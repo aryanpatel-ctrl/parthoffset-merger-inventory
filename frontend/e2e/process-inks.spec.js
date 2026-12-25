@@ -1,6 +1,5 @@
 /**
- * Process Inks (owner 2026-11-06): the Settings screen links each process colour to its ink item, per plant. Without it a
- * Job Card's demand can't ask C, M, Y or K, and its calculation says so where a person can fix it.
+ * Process Inks (owner 2026-11-06): the Settings screen links each process colour to its ink item, per plant.
  */
 import { test, expect } from "./fixtures";
 
@@ -17,11 +16,4 @@ test("Settings, Process Inks: a colour is linked to its ink, saved and kept afte
   await page.reload();
   await expect(page.getByTestId("ink-c").getByRole("button")).toContainText("Process Cyan");
   await expect(page.getByTestId("ink-m").getByRole("button")).toContainText("No ink set");
-});
-
-test("a Job Card's Material for this job shows its lines, no warning text (owner 2026-12-04)", async ({ page, seed }) => {
-  const card = await seed.seedJobCard({ sheets: 500 });
-  await page.goto(`/admin/manufacturing/production-planning/edit/${card.id}`);
-  await expect(page.getByTestId("job-materials").first()).toBeVisible({ timeout: 30000 });
-  await expect(page.getByTestId("job-material-warning")).toHaveCount(0);
 });

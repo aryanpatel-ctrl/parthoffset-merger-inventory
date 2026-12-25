@@ -8,7 +8,8 @@ const day = (n) => new Date(Date.now() + n * 864e5).toLocaleDateString("en-CA", 
 const idOf = (d) => d.data?._id || d._id;
 const other = (itemName, quantity) => ({ itemType: "other", itemName, quantity, unit: "Nos" });
 
-test("an advance purchase coming covers a job's line: Review shows To RFQ 0 and which RFQ covers it", async ({ pageAs, api, seed }) => {
+// needs the rebuilt production step (2026-12-24): only a job's MR counts what is coming
+test.skip("an advance purchase coming covers a job's line: Review shows To RFQ 0 and which RFQ covers it", async ({ pageAs, api, seed }) => {
   const adv = await api.post("/inventory/material-requisition", { origin: "advance_purchase", purpose: { category: "bulk_discount", text: "for the floor" }, requestingDepartment: "production", requiredDate: day(10), items: [other("Coming glue", 50)] });
   const advId = idOf(adv);
   await api.post(`/inventory/material-requisition/${advId}/submit`);

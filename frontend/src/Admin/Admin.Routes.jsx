@@ -14,7 +14,7 @@ import { RestoreListState } from "./layouts/listUrlMemory";
 import { useUser } from "./context/UserContext";
 import { Center, Spinner } from "@chakra-ui/react";
 
-// Redirects old /admin/inventory/* URLs of pages that moved to the Manufacturing module
+// Redirects old /admin/inventory/tracking to the stock list's path (/admin/manufacturing/tracking, kept for bookmarks)
 const RedirectToManufacturing = () => {
   const { pathname, search } = useLocation();
   return <Navigate to={pathname.replace("/admin/inventory/", "/admin/manufacturing/") + search} replace />;
@@ -114,12 +114,10 @@ const TEAM_ROUTES = [
   { path: "/sales-order-booking/view/:id", component: P.SalesOrderBookingUpdateForm, permission: "salesOrderBooking_read", props: { isReadOnly: true } },
   { path: "/art-work/view/:id", component: P.ArtWorkUpdateForm, permission: "artWork_read", props: { isReadOnly: true } },
   { path: "/job-sheet-preparation/view/:id", component: P.JobSheetPreparationUpdateForm, permission: "jobSheetPreparation_read", props: { isReadOnly: true } },
-  { path: "/job-card-generate/view/:id", component: P.JobCardGenerateForm, permission: "jobcardgenerate_read", props: { isReadOnly: true } },
 
   { path: "/notifications", component: P.Notifications, permission: ["notification_read", "notification"] },
 
   // Reports
-  { path: "/jobcardschedullingreport", component: P.JobCardSchedullingreport, permission: ["jobcardgenerate_read", "jobcardgeneratereport_read"] },
   // Owner 2026-11-21: the report's own right (the server's productWiseProgress_read), never a role's name
   { path: "/detailedproductwiseprogressreport", component: P.DetailedProductWiseProgressReport, permission: "productWiseProgress_read" },
   { path: "/detailedproductwiseprogressreport/detail", component: P.ProductDetailReport, permission: "productWiseProgress_read" },
@@ -204,7 +202,6 @@ export default function AdminRoutes() {
       {/* Module roots and moved / retired URLs */}
       <Route path="/inventory" element={<Navigate to="/admin/inventory/dashboard" replace />} />
       <Route path="/inventory/tracking" element={<RedirectToManufacturing />} />
-      <Route path="/manufacturing" element={<Navigate to="/admin/manufacturing/jobs" replace />} />
       {/* Returns / debit notes are created by the GRN quality check, not by hand */}
       <Route path="/inventory/purchase-return/create" element={<Navigate to="/admin/inventory/purchase-return" replace />} />
       <Route path="/inventory/debit-note/create" element={<Navigate to="/admin/inventory/debit-note" replace />} />

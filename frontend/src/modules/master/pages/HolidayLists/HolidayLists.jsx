@@ -10,7 +10,7 @@ import apiClient from "../../../../api/client";
 import { useCustomToast } from "../../../../hooks/useCustomToast";
 import { usePermission } from "../../../../hooks/usePermission";
 import { formatDate } from "../../../../shared/doc/format.js";
-import { StatusBadge, StatusTabs } from "../../../manufacturing/components/JobSheetParts";
+import { StatusBadge, StatusTabs } from "../../../../shared/list/StatusParts";
 import CustomAlertDialog from "../../../../Admin/components/CustomAlertDialog";
 import MasterHistory from "../../components/MasterHistory";
 

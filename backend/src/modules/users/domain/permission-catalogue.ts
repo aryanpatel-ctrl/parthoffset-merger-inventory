@@ -127,6 +127,11 @@ export const RIGHTS: RightDef[] = [
     ['salesOrderBooking_read', 'See SOBs'], ['salesOrderBooking_update', 'Edit and complete SOBs, update quantities'], ['salesOrderBooking_approve', 'Approve SOBs, when an approval rule asks it'], ['salesOrderBooking_delete', 'Cancel SOBs'],
     ['artWork_read', 'See ArtWorks'], ['artWork_create', 'Make ArtWorks'], ['artWork_update', 'Send ArtWorks and record decisions'],
     ['artWork_delete', 'Cancel ArtWorks'], ['artWork_revert', 'Revert an ArtWork approval'],
+    // Rev3 §01 step 05: the prepress lead checks the approval evidence and locks the approved file for production
+    ['artWork_lock', 'Lock an approved ArtWork for production (checks the approval evidence)'],
+    // Rev3 §01 step 05 / §10: a change after the lock is a change request; it holds the order until it is decided and verified
+    ['artWork_change', 'Raise a change request on a locked ArtWork (holds its order)'],
+    ['artWork_changeApprove', 'Approve, reject or verify an ArtWork change request (takes the hold off)'],
     // Owner 2026-11-21: what was given by a role's name (Admin, Designer) is a right of its own
     ['completedOrder_edit', 'Change a completed SOB or ArtWork (with a reason)'],
     ['completedStep_edit', 'Change a completed plate, die, foils or emboss step'],
@@ -135,14 +140,18 @@ export const RIGHTS: RightDef[] = [
   ...rights('Production', [
     ['jobSheetPreparation_read', 'See Job Sheets'], ['jobSheetPreparation_create', 'Plan Job Sheets'],
     ['jobSheetPreparation_update', 'Edit and complete Job Sheets'], ['jobSheetPreparation_delete', 'Cancel Job Sheets'],
-    ['jobcardgenerate_read', 'See Job Cards'], ['jobcardgenerate_create', 'Make Job Cards'],
-    ['jobcardgenerate_update', 'Edit and complete Job Cards'], ['jobcardgenerate_delete', 'Cancel and revoke Job Cards'],
-    // Owner 2026-11-22: finished goods written off or moved to another order (Finished Goods Stock), apart from production
-    ['fgStock_adjust', 'Write off finished goods, or move them to another order'],
-    // Owner 2026-11-22 (the ERPNext check: Quality Inspection on its own role): checking and closing apart from production
-    ['fgQc_decide', 'Pass or reject finished goods at their QC (and cancel a check)'],
-    ['processQc_decide', 'Pass or reject a step\'s in-process quality check (and cancel it)'],
-    ['productionJob_close', 'Close a job short, or re-open a closed one'],
+    // The production rights after the Job Sheet (the old team's Job Card rights, kept by name: roles hold them). The Job
+    // Card was removed on 2026-12-24; manufacturing is built again step by step and checks these
+    ['jobcardgenerate_read', 'See production after the Job Sheet (Job Plans, QC check lists)'], ['jobcardgenerate_create', 'Make a Job Plan from a completed Job Sheet'],
+    ['jobcardgenerate_update', 'Change production work (a Job Plan while a draft) and QC check lists'], ['jobcardgenerate_delete', 'Cancel production work'],
+    ['jobPlan_approve', 'Approve a Job Plan (not one they made themselves, unless the setting allows it)'],
+    ['workOrder_release', 'Release a work order to stores and the shop floor (every release check passed), or take it back to scheduling'],
+    ['workOrder_floor', 'Run operations on the shop floor: start, pause and resume, record output, finish, ask floor supply'],
+    ['workOrder_qc', 'Record in-process QC: the first sheet of a run, each lot and the recheck of what was held or reworked'],
+    ['workOrder_jobwork', 'Make, send, receive and close job work orders (an operation at a job worker, on a challan)'],
+    ['workOrder_downtime', 'Record machine breakdowns and move them through repair, test and release'],
+    ['workOrder_extra_issue', 'Approve extra material above the plan and resolve shift handover differences'],
+    ['workOrder_complete', 'Receive a work order\'s finished goods, complete it and close it'],
   ]),
   ...Object.values(STEP_KINDS).flatMap((k) => kindRights('Production', k.right, `${k.label.toLowerCase()} steps`, ['read', 'create', 'update', 'delete'])),
   ...rights('Inventory', [
@@ -203,7 +212,7 @@ export const RIGHTS: RightDef[] = [
     ['pendingQty_read', 'See the Pending Qty report'],
     ['pendingQtyReportUpdated_read', "See the Pending Qty report (the current app's second right for it)"],
     ['pendingQty_update', 'Set a pending quantity to 0, with a reason'],
-    ['productWiseProgress_read', 'See Product-Wise Progress and the Job Card track'],
+    ['productWiseProgress_read', 'See Product-Wise Progress'],
     ['inventoryReport_read', 'See stock aging and stock balance'],
   ]),
 ];

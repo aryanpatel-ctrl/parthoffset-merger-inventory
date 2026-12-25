@@ -15,7 +15,6 @@ import { Ctx } from '../../db/db.service';
 import { clients, companies, customerReturnLines, dispatches, dispatchLines, documents, items, ordersReceived, plants, products, stockBalances, storageLocations } from '../../db/schema';
 import { localToday } from '../../common/local-dates';
 import { idOf, optionalText } from '../../common/fields';
-import { JobCardService } from '../production/job-card.service';
 import { LineSource, StockLedgerService } from '../stock/stock-ledger.service';
 import { DISPATCH, DISPATCHED_AS } from '../production/production-types';
 import { dateOf } from '../../common/fields';
@@ -23,9 +22,7 @@ import type { QuantityChange } from '../sales/order-flow-hooks';
 import { OrdersService } from '../sales/orders.service';
 import { SobService } from '../sales/sob.service';
 import { holdRefusal } from '../sales/domain/holds';
-import {
-  beyondAllowance, boxesOf, canGoOf, optionalChallanNoOf, shareOf, checkChallanDate, checkLine, dispatchQtyOf, dispatchStatusOf, eWayBillOf, grossWeightOf, MAX_LINES, pendingOf, Position, TRANSPORT_FIELDS, transportText,
-} from './domain/dispatch-rules';
+import { beyondAllowance, boxesOf, canGoOf, optionalChallanNoOf, shareOf, checkChallanDate, checkLine, dispatchQtyOf, dispatchStatusOf, eWayBillOf, grossWeightOf, MAX_LINES, pendingOf, TRANSPORT_FIELDS, transportText } from './domain/dispatch-rules';
 import { NumberingService } from '../../core/numbering/numbering.service';
 
 /** The dispatch's document type (named with production, which finds an order's dispatches through the flow) */
@@ -102,7 +99,6 @@ export class DispatchService {
     private readonly outbox: OutboxService,
     private readonly orders: OrdersService,
     private readonly sobs: SobService,
-    private readonly cards: JobCardService,
     private readonly ledger: StockLedgerService,
     private readonly settings: SettingsService,
     private readonly numbering: NumberingService,
@@ -138,7 +134,6 @@ export class DispatchService {
       .where(and(eq(storageLocations.kind, 'fg'), eq(stockBalances.specialStock, 'order'), inArray(stockBalances.specialRef, orderIds), inArray(stockBalances.stockType, ['unrestricted', 'quality'])))
       .groupBy(stockBalances.specialRef, stockBalances.stockType) : [];
     const inFg = (orderId: string, type: string) => Math.floor(Number(stock.find((x) => x.orderId === orderId && x.stockType === type)?.qty ?? 0));
-    const cards = await this.cards.productionOf(ctx, orderIds);
     const dispatched = (orderId: string, batchId: string | null) => went.get(key(orderId, batchId)) ?? 0;
     const fg = (orderId: string) => inFg(orderId, 'unrestricted');
     return {
@@ -146,7 +141,6 @@ export class DispatchService {
       waiting: (orderId: string) => inFg(orderId, 'quality'),
       /** The whole order's (its batches share its stock: counted once) */
       producedOf: (orderId: string, batchIds: (string | null)[]) => batchIds.reduce((t, b) => t + dispatched(orderId, b), 0) + fg(orderId),
-      cards: (orderId: string) => cards.get(orderId)?.cards ?? [],
     };
   }
 
@@ -669,7 +663,7 @@ export class DispatchService {
       orderId: order.id, orderNumber: order.number, status: order.status, clientId: order.clientId, clientName: order.clientName, productName: order.productName, poNo: order.poNo,
       plantId: order.plantId, companyId: order.companyId, ordered: all.ordered, produced: f.producedOf(order.id, positions.map((p) => p.batchId)), dispatched: all.dispatched,
       inStock: f.fg(order.id), waitingQc: f.waiting(order.id),
-      ...pendingOf(all), dispatchStatus: dispatchStatusOf(positions), jobCards: f.cards(order.id),
+      ...pendingOf(all), dispatchStatus: dispatchStatusOf(positions),
       batches: order.batchRequired ? positions.map((p) => ({ batchId: p.batchId, name: p.name, ordered: p.ordered, produced: p.produced, dispatched: p.dispatched, ...pendingOf(p) })) : [],
       dispatches: list,
     };

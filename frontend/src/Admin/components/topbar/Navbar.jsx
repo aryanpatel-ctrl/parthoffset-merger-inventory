@@ -18,11 +18,11 @@ import {
   BiBrush,
   BiPackage,
 } from "react-icons/bi";
-import { FiBarChart2, FiCalendar, FiClipboard, FiCornerDownLeft, FiDroplet, FiFileText, FiLayers, FiPrinter, FiSliders, FiSettings, FiShoppingCart, FiTrash2, FiBox, FiCheckSquare, FiSearch, FiEdit3, FiActivity, FiGitPullRequest, FiSlash, FiFileText as FiDocument } from "react-icons/fi";
+import { FiBarChart2, FiCalendar, FiClipboard, FiClock, FiCornerDownLeft, FiDroplet, FiFileText, FiLayers, FiPrinter, FiSliders, FiSettings, FiShoppingCart, FiTrash2, FiBox, FiCheckSquare, FiSearch, FiEdit3, FiActivity, FiGitPullRequest, FiSlash, FiFileText as FiDocument } from "react-icons/fi";
 import {
   GiCardboardBoxClosed,
-  GiChemicalDrop,
   GiCutDiamond,
+  GiChemicalDrop,
   GiIceShield,
   GiNewspaper,
   GiOfficeChair,
@@ -39,7 +39,7 @@ import { RiShapesLine, RiTextBlock } from "react-icons/ri";
 import { MdDraw, MdPrecisionManufacturing } from "react-icons/md";
 import Navitem from "../Navitem";
 import { inventorySections } from "../../navigation/inventoryMenu";
-import { manufacturingSections } from "../../navigation/manufacturingMenu";
+import { MANUFACTURING_STEPS, manufacturingLink } from "../../../modules/manufacturing/flowSteps";
 import GlobalSearch from "../GlobalSearch";
 import { useIconOnly } from "../../context/IconOnlyContext";
 import { NavLink } from "react-router-dom";
@@ -143,6 +143,22 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
         // Job Card Scheduling became Manufacturing › 1 Production Planning (owner 2026-11-19)
       ],
     },
+
+    // Manufacturing, built again step by step (owner 2026-12-24): every screen of the flow in its order; one not
+    // built yet opens the Coming soon page (flowSteps.js)
+    ...(isSuperAdmin || permissionSet.has("jobcardgenerate_read")
+      ? [{
+        name: "Manufacturing",
+        icon: MdPrecisionManufacturing,
+        link: "/admin",
+        subComponents: MANUFACTURING_STEPS.map((s) => ({
+          name: s.name,
+          icon: s.built ? FiClipboard : FiClock,
+          link: manufacturingLink(s),
+          ...(s.built ? {} : { soon: true }),
+        })),
+      }]
+      : []),
 
     {
       name: "Process Approval",
@@ -267,7 +283,7 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
           ]
           : []),
         // Owner 2026-12-14 (the final flow): the QC templates a Process Master step is checked by
-        ...(isSuperAdmin || permissionSet.has("jobcardgenerate_read") ? [{ name: "QC Templates", icon: FiSliders, link: "/manufacturing/qc-check-lists" }] : []),
+        ...(isSuperAdmin || permissionSet.has("jobcardgenerate_read") ? [{ name: "QC Templates", icon: FiSliders, link: "/qc-check-lists" }] : []),
         // ERPNext's Workstation Type (report 2026-12-01 item 10)
         ...(checkPerms("machineType") ? [{ name: "Workstation Types", icon: MdPrecisionManufacturing, link: "/machine-types" }] : []),
         // ERPNext's Holiday List (report 2026-12-01 item 22): the days capacity planning skips
@@ -428,15 +444,6 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
             },
           ]
           : []),
-        ...(checkPerms("jobcardgenerate") || checkPerms("jobcardgeneratereport")
-          ? [
-            {
-              name: "Job Card Scheduling",
-              icon: AiOutlineFileDone,
-              link: "/jobcardschedullingreport",
-            },
-          ]
-          : []),
         ...(checkPerms("foilsReport")
           ? [
             {
@@ -498,10 +505,6 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
     // Inventory, Stores, Stock: three sections in the order of the work, each link gated by its page's permission
     // (src/Admin/navigation/inventoryMenu.js)
     ...inventorySections({ permissionSet, isSuperAdmin }),
-
-    // Manufacturing, in the order of the work (src/Admin/navigation/manufacturingMenu.js); its setup pages are in its
-    // Setup folder (they were under Settings)
-    ...manufacturingSections({ permissionSet, isSuperAdmin }),
 
     {
       name: "Settings",

@@ -18,7 +18,7 @@ import { OutboxService } from '../../core/events/outbox.service';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
 import {
-  documents, items, jobCards, jobCardSubmissions, processStepResponses, processStepReviews, processStepRounds, processSteps, processStepTokens, suppliers, tenants, tools, users,
+  changeLog, documents, items, processStepResponses, processStepReviews, processStepRounds, processSteps, processStepTokens, suppliers, tenants, tools, users,
 } from '../../db/schema';
 import type { DrawingType, RoundSnapshot, StepDetails } from '../../db/schema/process-steps';
 import { TOOL_KINDS } from '../masters/domain/production-masters';
@@ -27,15 +27,16 @@ import { MachinesService } from '../masters/machines.service';
 import { ProcessOptionsService } from '../masters/process-options.service';
 import { SuppliersService } from '../masters/suppliers.service';
 import { ToolsService } from '../masters/tools.service';
-import { SheetArtworksRemoved } from '../production/job-sheet-hooks';
+import { SheetArtworksRemoved, SheetCancelled, SheetCompleted } from '../production/job-sheet-hooks';
 import { JobSheetService } from '../production/job-sheet.service';
 import { inScope, DataScope } from '../../core/authz/data-scope';
 import { SobService } from '../sales/sob.service';
 import {
-  assertKindAllows, checkDetails, checkFile, CLOSED_STATUSES, defaultDetails, designersIn, DRAFT_KINDS, drawingTypeOf, emailsOf, isRepeat, modesOf, needs, needsNone, normalDetails, platesForCoating,
-  NOT_SENT, plateStatusOf, recipientsOf, RecipientKind, REVIEW_ACTION, reviewOf, reusableTool, RowProcess, sidesOf, STEP_KINDS, StepKind, stepKindOf, toolForRepeat, withMode,
+  assertKindAllows, CANCEL_BEFORE_SENT, checkDetails, checkFile, CLOSED_STATUSES, defaultDetails, designersIn, DRAFT_KINDS, drawingTypeOf, emailsOf, isRepeat, modesOf, needs, needsNone, normalDetails,
+  platesForCoating, platesOf, NOT_SENT, plateStatusOf, recipientsOf, RecipientKind, REVIEW_ACTION, reviewOf, reusableTool, RowProcess, sidesOf, STEP_KINDS, StepKind, stepKindOf, toolForRepeat, withMode,
 } from './domain/process-step-rules';
 import { linkPathOf, newSecret } from './domain/tokens';
+import { reuseBlockedWhy } from '../masters/domain/tool-cycle';
 import { sobPrintSql } from '../sales/sob-views';
 
 export const PS = 'PS';
@@ -46,7 +47,11 @@ export const PS_RESPONSE = 'PS.response';
 export const PS_REVIEW = 'PS.designer_action';
 
 /** An edit; draft: true saves a foils or emboss step as a draft (not sent: the current app's foilsStatus / embossStatus "draft") */
-export interface StepEditInput { supplierId?: string | null; machineId?: string | null; designerId?: string | null; details?: Record<string, unknown>; draft?: boolean; reason?: string }
+/**
+ * An edit; draft: true saves a foils or emboss step as a draft (not sent: the current app's foilsStatus / embossStatus
+ * "draft"); complete: true finishes it (the forms' Complete: done, as Mark Received)
+ */
+export interface StepEditInput { supplierId?: string | null; machineId?: string | null; designerId?: string | null; details?: Record<string, unknown>; draft?: boolean; complete?: boolean; reason?: string }
 /** The current app's send-plate body (emailRecipients, plateFileUrl, plateRequirements) or ours */
 export interface SendInput {
   supplierId?: string | null;
@@ -62,7 +67,7 @@ export interface SendInput {
   designerId?: string | null;
 }
 export interface ReviewInput { action?: string; decision?: string; comments?: string | null; fileUrl?: string | null; fileName?: string | null }
-export interface ToolRegistration { code?: string; name?: string; productId?: string | null; ups?: number | null; dieType?: string | null; reference?: string | null; remark?: string | null }
+export interface ToolRegistration { code?: string; name?: string; productId?: string | null; ups?: number | null; dieType?: string | null; reference?: string | null; remark?: string | null; revision?: string | null }
 /** What a link sent now is: who, which kind, where (raw token inside), until when */
 export interface SentLink { email: string; kind: RecipientKind; linkPath: string; expiresAt: string }
 
@@ -79,7 +84,15 @@ export type SheetRow = RowProcess & {
 };
 
 /** The process step list's filters (the current app's Foils, Emboss, Die Drawing, Printing Plate and Coating Plate reports') */
-export type ProcessStepListQuery = ListFilterQuery & { kind?: string; jobSheetId?: string; supplierId?: string; artworkId?: string; orderId?: string; plantId?: string; sentFrom?: string; sentTo?: string };
+/**
+ * memberStatuses: the statuses an entry's other steps are listed in (the old team's tabs never show its draft_child /
+ * complete_child records: []); left out, they are listed as any step
+ */
+export type ProcessStepListQuery = ListFilterQuery & {
+  kind?: string; jobSheetId?: string; supplierId?: string; artworkId?: string; orderId?: string; plantId?: string; sentFrom?: string; sentTo?: string; memberStatuses?: string[];
+};
+/** A step that is in an entry but not its first step */
+const isMember = () => sql`(${qualified(processSteps.groupId)} is not null and ${qualified(processSteps.groupId)} <> ${qualified(processSteps.id)})`;
 /** The process approval reports' words: complete is done */
 const STEP_STATUS_ALIASES = { ...STATUS_ALIASES, complete: 'done', completed: 'done', done: 'done' };
 /** The process step list's tabs for its counts: a step's statuses (its kind's report: pending, complete is done, deleted is cancelled) */
@@ -126,7 +139,14 @@ const reportFields = () => {
   const sobs = namedOf('sob_id', ps.sobId);
   const orders = namedOf('order_id', ps.orderId);
   const extras = sql`(${ps.details}->'extras')`;
-  const extraCount = sql`(case ${ps.kind} when 'printing_plate' then coalesce(jsonb_array_length(${extras}), 0) when 'coating_plate' then (select coalesce(sum((e->>'count')::int), 0) from jsonb_array_elements(coalesce(${extras}, '[]'::jsonb)) e) end)`;
+  // A printing plate line's plates (extraPlatesIn of the rules): its quantity, a Pantone line's inks, a moved line's typed
+  // number, else 1; a coating plate's extras their counts
+  const extraCount = sql`(case ${ps.kind} when 'printing_plate' then (select coalesce(sum(case
+      when (e->>'qty') ~ '^[0-9]+$' then (e->>'qty')::int
+      when e->>'colour' = 'pantone' and jsonb_array_length(coalesce(e->'inkIds', '[]'::jsonb)) > 0 then jsonb_array_length(e->'inkIds')
+      when trim(coalesce(e->>'detail', '')) ~ '^[0-9]{1,2}$' and trim(e->>'detail')::int >= 1 then trim(e->>'detail')::int
+      else 1 end), 0) from jsonb_array_elements(coalesce(${extras}, '[]'::jsonb)) e)
+    when 'coating_plate' then (select coalesce(sum((e->>'count')::int), 0) from jsonb_array_elements(coalesce(${extras}, '[]'::jsonb)) e) end)`;
   const colours = (side: 'front' | 'back') => {
     return sql<string[]>`(case when ${ps.kind} = 'printing_plate' then array(select q.x from (
         select v.x, v.o from (values ('C', 1, 'c'), ('M', 2, 'm'), ('Y', 3, 'y'), ('K', 4, 'k')) v(x, o, key)
@@ -167,7 +187,7 @@ const reportFields = () => {
  * emails with the file and one tracking link per recipient (only their hashes kept; the mailer sends from a business
  * event); answered on the vendor's page (see ProcessStepLinksService); done, or a die drawing approved / sent back
  * by the designer after the response; cancelled and reinstated; a repeat order's die or block reused, and a new one
- * registered as a tool. A step never blocks the Job Card; a Job Sheet edit never revives or rewrites a cancelled one.
+ * registered as a tool. A step never blocks production; a Job Sheet edit never revives or rewrites a cancelled one.
  */
 @Injectable()
 export class ProcessStepsService {
@@ -218,6 +238,18 @@ export class ProcessStepsService {
   }
 
   /**
+   * The steps of a sheet of a kind that are not cancelled (open or finished): a sheet has one per kind (a coating plate
+   * one per coating, foils and emboss one per ArtWork). A finished one is kept: more plates are its extra plates
+   */
+  private async liveOf(ctx: Ctx, sheetId: string, kind?: StepKind) {
+    return ctx.tx.select({
+      id: processSteps.id, number: documents.number, status: documents.status, kind: processSteps.kind, artworkId: processSteps.artworkId, coatingId: processSteps.coatingId,
+      groupId: processSteps.groupId, currentRound: processSteps.currentRound, details: processSteps.details,
+    }).from(processSteps).innerJoin(documents, eq(documents.id, processSteps.id))
+      .where(and(eq(processSteps.sheetId, sheetId), kind ? eq(processSteps.kind, kind) : undefined, sql`${documents.status} <> 'cancelled'`)).orderBy(asc(documents.createdAt), asc(documents.number));
+  }
+
+  /**
    * "Send to process approval" (the current app's, per kind): the sheet's step of this kind, or for foils and emboss
    * one per ArtWork on it that has them; an ArtWork with an open one keeps it (said in the notes). A repeat order's
    * die drawing, foils or emboss is made reused when its tool exists. The sheet is locked: one open step per key. A die
@@ -234,16 +266,29 @@ export class ProcessStepsService {
     const wanted = rows.filter((r) => needs(kind, r));
     if (!wanted.length) throw new DomainError(needsNone(kind, sheet.number), 422);
     const coatingPlates = this.coatingPlatesAsked(kind, input.coatingPlates, wanted);
-    const open = await this.openOf(ctx, sheet.id, kind);
+    // Open or finished: a sheet's step is made once (a cancelled one does not count)
+    const live = await this.liveOf(ctx, sheet.id, kind);
     const what = STEP_KINDS[kind].label.toLowerCase();
     const made: string[] = [];
     const notes: string[] = [];
-    if (!STEP_KINDS[kind].perArtwork) {
-      if (open.length) throw new DomainError(`${sheet.number} already has ${open[0].number} (${label(open[0].status)}) for its ${what}`, 409);
+    if (kind === 'coating_plate') {
+      // One step per coating that needs its own plate (the old team's Drip Off / UV Matte records); a step made before
+      // 0329 is for all of the sheet's coatings
+      const whole = live.find((o) => !o.coatingId);
+      if (whole) throw new DomainError(`${sheet.number} already has ${whole.number} (${label(whole.status)}) for its ${what}s`, 409);
+      const coatings = [...new Map(wanted.flatMap((r) => r.plateCoatings ?? []).map((c) => [c.id, c.name])).entries()];
+      for (const [coatingId, name] of coatings) {
+        const mine = live.find((o) => o.coatingId === coatingId);
+        if (mine) notes.push(`${name} already has ${mine.number} (${label(mine.status)})`);
+        else made.push(await this.make(ctx, sheet, kind, wanted.filter((r) => r.plateCoatings?.some((c) => c.id === coatingId)), null, notes, undefined, coatingPlates, coatingId));
+      }
+      if (!made.length) throw new DomainError(`Every coating on ${sheet.number} that needs a plate already has its step: ${notes.join('; ')}`, 409);
+    } else if (!STEP_KINDS[kind].perArtwork) {
+      if (live.length) throw new DomainError(`${sheet.number} already has ${live[0].number} (${label(live[0].status)}) for its ${what}`, 409);
       made.push(await this.make(ctx, sheet, kind, wanted, null, notes, drawingType, coatingPlates));
     } else {
       for (const r of wanted) {
-        const mine = open.find((o) => o.artworkId === r.artworkId);
+        const mine = live.find((o) => o.artworkId === r.artworkId);
         if (mine) notes.push(`${r.artworkNumber} already has ${mine.number} (${label(mine.status)})`);
         else made.push(await this.make(ctx, sheet, kind, [r], r, notes));
       }
@@ -274,17 +319,17 @@ export class ProcessStepsService {
     return out;
   }
 
-  private async make(ctx: Ctx, sheet: Sheet, kind: StepKind, rows: SheetRow[], artwork: SheetRow | null, notes: string[], drawingType?: DrawingType, coatingPlates?: Record<string, number>) {
+  private async make(ctx: Ctx, sheet: Sheet, kind: StepKind, rows: SheetRow[], artwork: SheetRow | null, notes: string[], drawingType?: DrawingType, coatingPlates?: Record<string, number>, coatingId?: string) {
     const id = randomUUID();
     const plate = kind === 'printing_plate' || kind === 'coating_plate';
     // The sheet's machine, when it is still active (an inactive machine stays on old steps, never on a new one)
     const linked = plate && sheet.machineId ? await this.machines.get(ctx, sheet.machineId) : null;
     const machine = linked?.status === 1 ? linked : null;
-    const details = defaultDetails(kind, rows, { drawingType, coatingPlates });
+    const details = defaultDetails(kind, rows, { drawingType, coatingPlates, coatingId });
     await this.docs.register(ctx, { id, docType: PS, companyId: sheet.companyId, plantId: sheet.plantId, from: { id: sheet.id, relation: 'processed_as' } });
     await ctx.tx.insert(processSteps).values({
       id, tenantId: ctx.tenantId, companyId: sheet.companyId, plantId: sheet.plantId, kind, sheetId: sheet.id, artworkId: artwork?.artworkId ?? null, sobId: artwork?.sobId ?? null,
-      orderId: artwork?.orderId ?? null, machineId: machine?.id ?? null, details, createdBy: ctx.userId,
+      orderId: artwork?.orderId ?? null, machineId: machine?.id ?? null, coatingId: coatingId ?? null, details, createdBy: ctx.userId,
     });
     const toolKind = STEP_KINDS[kind].tool;
     // Only a repeat order (every order of the step) looks for its tool
@@ -353,8 +398,22 @@ export class ProcessStepsService {
   async update(ctx: Ctx, id: string, input: StepEditInput) {
     const st = await this.locked(ctx, id);
     const { row, doc } = st;
-    if (CLOSED.includes(doc.status)) throw new DomainError(`${doc.label} is ${doc.status}: it can't be edited`, 409);
+    if (CLOSED.includes(doc.status)) {
+      // A plate received (done) still takes extra plates: a plate damaged on the press is made again (the old team's
+      // Extra Plate entries); nothing else of it changes until its receipt is taken back
+      const plate = row.kind === 'printing_plate' || row.kind === 'coating_plate';
+      const extrasOnly = plate && doc.status === 'done' && input.supplierId === undefined && input.machineId === undefined && input.designerId === undefined
+        && !input.draft && !input.complete && (input.details === undefined || (!!input.details && typeof input.details === 'object' && Object.keys(input.details).every((k) => k === 'extras')));
+      if (!extrasOnly) {
+        throw new DomainError(plate && doc.status === 'done'
+          ? `${doc.label} is received: only its extra plates are added now. Take the receipt back (Undo) to change the rest`
+          : `${doc.label} is ${doc.status}: it can't be edited`, 409);
+      }
+    }
     if (input.draft !== undefined && input.draft !== true) throw new DomainError('draft: true saves the step as a draft (else leave it out)', 422);
+    if (input.complete !== undefined && input.complete !== true) throw new DomainError('complete: true finishes the step (else leave it out)', 422);
+    if (input.complete && input.draft) throw new DomainError('A step is saved as a draft or completed, not both', 422);
+    if (input.complete) this.allowed(st, 'mark_done');
     const toDraft = input.draft === true && doc.status !== 'draft';
     if (input.draft === true) {
       if (!DRAFT_KINDS.includes(row.kind)) throw new DomainError(`Only a foils or emboss step is saved as a draft: ${doc.label} is a ${STEP_KINDS[row.kind].label.toLowerCase()} step`, 422);
@@ -393,7 +452,89 @@ export class ProcessStepsService {
       await this.audit.record(ctx, { docType: PS, docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
     }
     if (toDraft) await this.docs.transition(ctx, { id, action: 'save_draft' });
+    // An entry's other steps follow its vendor, designer and mode (the old team's sibling sync), and its draft
+    if (row.groupId === id) await this.membersFollow(ctx, id);
+    if (input.complete) return this.markDone(ctx, id, { note: optionalText(input.reason, 'Reason') });
     return this.get(ctx, id);
+  }
+
+  /** The other steps of an entry (group): every step whose group is this main step, but the main itself */
+  private async membersOf(ctx: Ctx, mainId: string) {
+    return ctx.tx.select({ id: processSteps.id, status: documents.status, number: documents.number }).from(processSteps).innerJoin(documents, eq(documents.id, processSteps.id))
+      .where(and(eq(processSteps.groupId, mainId), sql`${processSteps.id} <> ${mainId}`)).orderBy(asc(documents.number));
+  }
+
+  /**
+   * An entry's other steps take its vendor, designer and mode, and its status: pending with it, draft while it is a
+   * draft or with the vendor, done once it is done (the old team's draft_child / complete_child)
+   */
+  private async membersFollow(ctx: Ctx, mainId: string, reason?: string) {
+    const main = await this.state(ctx, mainId);
+    const members = await this.membersOf(ctx, mainId);
+    for (const m of members) {
+      const st = await this.locked(ctx, m.id);
+      const details = withMode(st.row.details, main.row.details.kind === st.row.details.kind ? (isRepeat(main.row.details) ? 'repeat' : 'new') : 'new');
+      const after = { ...st.row, supplierId: main.row.supplierId, designerId: main.row.designerId, details };
+      const changes = diff(st.row, after, ['supplierId', 'designerId', 'details']);
+      if (changes.length) {
+        await ctx.tx.update(processSteps).set({ supplierId: after.supplierId, designerId: after.designerId, details, updatedAt: new Date() }).where(eq(processSteps.id, m.id));
+        await this.audit.record(ctx, { docType: PS, docId: m.id, action: 'update', changes, reason: `With ${main.doc.label}` });
+      }
+      const want = main.doc.status === 'pending' ? 'pending' : CLOSED.includes(main.doc.status) ? 'done' : 'draft';
+      const why = reason ?? `With ${main.doc.label}`;
+      if (want === 'draft' && st.doc.status === 'pending') await this.docs.transition(ctx, { id: m.id, action: 'group_draft', reason: why });
+      else if (want === 'done' && NOT_SENT_YET.includes(st.doc.status)) {
+        await this.docs.transition(ctx, { id: m.id, action: 'group_done', reason: why });
+        await this.toolFromStep(ctx, m.id);
+      } else if (want === 'draft' && st.doc.status === 'done') await this.docs.transition(ctx, { id: m.id, action: 'group_undo', reason: why });
+      else if (want === 'pending' && st.doc.status === 'draft') await this.docs.transition(ctx, { id: m.id, action: 'group_leave', reason: why });
+    }
+  }
+
+  /**
+   * One foils or emboss entry of several Job Sheets' steps (the old team's selectedEmbossIds / selectedFoilIds): the
+   * main step and the others, all of its kind, plant, not sent and not finished, none in another entry. Steps taken out
+   * of the entry are on their own again (a draft one pending). The others follow the main (membersFollow)
+   */
+  async setGroup(ctx: Ctx, mainId: string, memberIds: string[]) {
+    const main = await this.locked(ctx, mainId);
+    if (!DRAFT_KINDS.includes(main.row.kind)) throw new DomainError(`Only foils and emboss steps are put together in one entry: ${main.doc.label} is a ${STEP_KINDS[main.row.kind].label.toLowerCase()} step`, 422);
+    const wanted = [...new Set(memberIds.filter((m) => m !== mainId))];
+    for (const m of wanted) {
+      const st = await this.locked(ctx, m);
+      if (st.row.kind !== main.row.kind) throw new DomainError(`${st.doc.label} is a ${STEP_KINDS[st.row.kind].label.toLowerCase()} step: ${main.doc.label} takes ${STEP_KINDS[main.row.kind].label.toLowerCase()} steps`, 422);
+      if (st.row.plantId !== main.row.plantId) throw new DomainError(`${st.doc.label} is another plant's`, 422);
+      if (st.row.groupId && st.row.groupId !== mainId) throw new DomainError(`${st.doc.label} is already in another entry`, 409);
+      if (st.row.groupId !== mainId && !NOT_SENT_YET.includes(st.doc.status)) throw new DomainError(`${st.doc.label} is ${label(st.doc.status)}: only a pending or draft step joins an entry`, 409);
+    }
+    if (wanted.length && !NOT_SENT_YET.includes(main.doc.status) && main.row.groupId !== mainId) throw new DomainError(`${main.doc.label} is ${label(main.doc.status)}: steps are put together before it is sent`, 409);
+    const before = (await this.membersOf(ctx, mainId)).map((m) => m.id);
+    const out = before.filter((m) => !wanted.includes(m));
+    for (const m of out) await this.leaveGroup(ctx, m, `Taken out of ${main.doc.label}`);
+    const added = wanted.filter((m) => !before.includes(m));
+    if (added.length || (wanted.length && main.row.groupId !== mainId)) {
+      await ctx.tx.update(processSteps).set({ groupId: mainId, updatedAt: new Date() }).where(inArray(processSteps.id, [mainId, ...added]));
+      for (const m of added) await this.audit.record(ctx, { docType: PS, docId: m, action: 'update', changes: [{ field: 'groupId', from: null, to: mainId }], reason: `Put with ${main.doc.label}` });
+      if (main.row.groupId !== mainId) await this.audit.record(ctx, { docType: PS, docId: mainId, action: 'update', changes: [{ field: 'groupId', from: null, to: mainId }], reason: `${added.length + 1} steps in one entry` });
+    }
+    if (!wanted.length && main.row.groupId === mainId) await ctx.tx.update(processSteps).set({ groupId: null, updatedAt: new Date() }).where(eq(processSteps.id, mainId));
+    if (wanted.length) await this.membersFollow(ctx, mainId);
+    return this.get(ctx, mainId);
+  }
+
+  /** A step out of its entry: on its own again; a draft one (it was a draft with the entry) pending */
+  private async leaveGroup(ctx: Ctx, id: string, reason: string) {
+    const st = await this.locked(ctx, id);
+    if (!st.row.groupId) return;
+    await ctx.tx.update(processSteps).set({ groupId: null, updatedAt: new Date() }).where(eq(processSteps.id, id));
+    await this.audit.record(ctx, { docType: PS, docId: id, action: 'update', changes: [{ field: 'groupId', from: st.row.groupId, to: null }], reason });
+    if (st.doc.status === 'draft' && st.row.groupId !== id) await this.docs.transition(ctx, { id, action: 'group_leave', reason });
+  }
+
+  /** An entry broken up (its draft thrown away, the main cancelled): every step on its own again */
+  private async ungroup(ctx: Ctx, mainId: string, reason: string) {
+    for (const m of await this.membersOf(ctx, mainId)) await this.leaveGroup(ctx, m.id, reason);
+    await ctx.tx.update(processSteps).set({ groupId: null }).where(eq(processSteps.id, mainId));
   }
 
   /** What goes out with a round: the sheet, the rows the step is for, the machine, the colours and the step's details then */
@@ -430,7 +571,7 @@ export class ProcessStepsService {
    * Send to the vendor (the current app's Send Plate): to a supplier with the tooling role (its email) and / or typed
    * emails, as ticked; with the file (a plate's or die drawing's a CDR or PDF) and the requirements. A new round, its
    * details frozen; one link per recipient valid for the company's days; the earlier links withdrawn. Only this makes
-   * a step sent, and only when someone gets it. The links come back to the sender and in the event; only their hashes
+   * a step sent (with no one ticked: sent with no email and no link, the vendor told another way). The links come back to the sender and in the event; only their hashes
    * are kept.
    */
   async send(ctx: Ctx, id: string, input: SendInput) {
@@ -439,8 +580,11 @@ export class ProcessStepsService {
     const { row, doc } = st;
     // A repeat reuses a block made before: nothing is made, nothing is sent (the current app hides Send for a repeat)
     if (isRepeat(row.details)) {
-      throw new DomainError(`${doc.label} is a repeat: its block is reused, not made. Choose the block (reuse), or set the mode to new to send it to a vendor`, 409);
+      throw new DomainError(row.kind === 'die_drawing'
+        ? `${doc.label} is a repeat: the die of ${row.details.kind === 'die_drawing' && row.details.reference ? row.details.reference : 'the earlier job'} is used again, nothing is sent. Mark it received, or set it to new to send it to a vendor`
+        : `${doc.label} is a repeat: its block is reused, not made. Choose the block (reuse), or set the mode to new to send it to a vendor`, 409);
     }
+    if (row.groupId && row.groupId !== id) throw new DomainError(`${doc.label} goes with its entry: send the entry's first step`, 409);
     const ticked = input.emailRecipients ?? {};
     const sendToVendor = (input.sendToVendor ?? ticked.sendToVendor) === true;
     const sendToManual = (input.sendToManual ?? ticked.sendToManual) === true;
@@ -462,7 +606,7 @@ export class ProcessStepsService {
     const { value: days } = await this.settings.get<number>(ctx, PS_LINK_DAYS, { companyId: row.companyId, plantId: row.plantId });
     const expiresAt = new Date(Date.now() + days * 864e5);
     const issued = recipients.map((r) => ({ ...r, secret: newSecret() }));
-    await ctx.tx.insert(processStepTokens).values(issued.map((r) => ({ tenantId: ctx.tenantId, stepId: id, roundId: round.id, kind: r.kind, email: r.email, tokenHash: r.secret.hash, expiresAt })));
+    if (issued.length) await ctx.tx.insert(processStepTokens).values(issued.map((r) => ({ tenantId: ctx.tenantId, stepId: id, roundId: round.id, kind: r.kind, email: r.email, tokenHash: r.secret.hash, expiresAt })));
     const after = { ...row, supplierId: vendor?.id ?? null, designerId, ...file, requirements, currentRound: roundNo };
     await ctx.tx.update(processSteps).set({ supplierId: after.supplierId, designerId, ...file, requirements, currentRound: roundNo, updatedAt: new Date() }).where(eq(processSteps.id, id));
     await this.audit.record(ctx, {
@@ -486,19 +630,23 @@ export class ProcessStepsService {
 
   /** Finished (the plate, block or die came in), sent through the app or ordered by phone */
   async markDone(ctx: Ctx, id: string, input: { note?: string | null }) {
-    await this.locked(ctx, id);
+    const st = await this.locked(ctx, id);
+    if (st.row.groupId && st.row.groupId !== id) throw new DomainError(`${st.doc.label} goes with its entry: mark the entry's first step received`, 409);
     const note = optionalText(input.note, 'Note', 500);
     await this.docs.transition(ctx, { id, action: 'mark_done', reason: note ?? undefined });
     await ctx.tx.update(processSteps).set({ updatedAt: new Date() }).where(eq(processSteps.id, id));
     await this.toolFromStep(ctx, id);
+    const [g] = await ctx.tx.select({ groupId: processSteps.groupId }).from(processSteps).where(eq(processSteps.id, id));
+    if (g.groupId === id) await this.membersFollow(ctx, id);
     return this.get(ctx, id);
   }
 
   /**
    * The tool a received step made goes into the Tool master by itself (owner 2026-11-19: the plate, die or block, coded
-   * with the step's number), so a repeat order finds it: when the step is for one product (a ganged sheet's shared tool
-   * is entered on the Tools page, saying which product it is for). The one it made before (its Received taken back)
-   * comes back active
+   * with the step's number), so a repeat order finds it and the work order sees it ready. A sheet with several products
+   * (an old ganged sheet, from before one product a Job Sheet on 2026-12-02): the first product's, the order its work
+   * order makes, the others named in its remark (the Tools page changes it). The one it made before (its Received taken
+   * back) comes back active
    */
   private async toolFromStep(ctx: Ctx, id: string) {
     const { row, doc } = await this.state(ctx, id);
@@ -510,26 +658,36 @@ export class ProcessStepsService {
       await ctx.tx.update(processSteps).set({ toolId: before.id, updatedAt: new Date() }).where(eq(processSteps.id, id));
       return;
     }
-    const { rows } = await this.stepRows(ctx, row);
-    if (new Set(rows.map((r) => r.productId)).size !== 1) return;
+    const { sheet, rows } = await this.stepRows(ctx, row);
+    if (!rows.length) return;
     // A code taken by hand already: left to the Tools page
     const [taken] = await ctx.tx.select({ id: tools.id }).from(tools).where(and(eq(tools.kind, toolKind), sql`lower(${tools.code}) = lower(${doc.label})`)).limit(1);
     if (taken) return;
+    const others = [...new Set(rows.filter((r) => r.productId !== rows[0].productId).map((r) => r.productName))];
+    // Shared: it prints the whole sheet, every product's UPS
+    const shared = others.length ? { productId: rows[0].productId, ups: rows.reduce((t, r) => t + r.ups, 0), remark: `Shared on ${sheet.number} with ${others.join(', ')}`.slice(0, 500) } : {};
     // A block (foils, emboss) is the ArtWork's, whatever the sheet prints at a time; a plate or die is the sheet's layout
-    await this.registerTool(ctx, id, { code: doc.label as string, ...(STEP_KINDS[row.kind].perArtwork ? { ups: null } : {}) });
+    await this.registerTool(ctx, id, { code: doc.label as string, ...shared, ...(STEP_KINDS[row.kind].perArtwork ? { ups: null } : {}) });
   }
 
   /**
-   * A wrong Received taken back, with a reason: not once a job went into production with it or is complete, nor once its
-   * tool is kept. A job submitted without this tool (it warned at its submit) never relied on it
+   * A wrong Received taken back, with a reason: not once its tool is kept (registered by hand, or reused by another step).
+   * The production check (a job running or complete with it) was the removed Job Card's (2026-12-24): manufacturing is
+   * built again step by step
    */
   async undoDone(ctx: Ctx, id: string, reason: string) {
-    const { row, doc } = await this.locked(ctx, id);
-    const jobs = await ctx.tx.select({ number: documents.number, status: documents.status, checks: jobCardSubmissions.checks }).from(jobCards).innerJoin(documents, eq(documents.id, jobCards.id))
-      .leftJoin(jobCardSubmissions, and(eq(jobCardSubmissions.cardId, jobCards.id), isNull(jobCardSubmissions.withdrawnAt)))
-      .where(and(eq(jobCards.sheetId, row.sheetId), inArray(documents.status, ['not_started', 'in_process', 'stopped', 'completed', 'closed'])));
-    const job = jobs.find((j) => ['completed', 'closed'].includes(j.status) || j.checks?.find((c) => c.key === `tool:${STEP_KINDS[row.kind as StepKind].label}`)?.state !== 'warn');
-    if (job) throw new DomainError(`Can't take back ${doc.label}: Job Card ${job.number} is ${label(job.status)}`, 409);
+    const { sheet, st } = await this.sheetThenStep(ctx, id);
+    const { row, doc } = st;
+    this.allowed(st, row.currentRound ? 'undo_done' : 'undo_done_unsent', reason);
+    if (row.groupId && row.groupId !== id) throw new DomainError(`${doc.label} goes with its entry: take back the entry's first step`, 409);
+    // Taken back only where it could be made again: its sheet not cancelled, its ArtWork still on it, no other step open for it
+    if (sheet.status === 'cancelled') throw new DomainError(`Can't take back ${doc.label}: ${sheet.number} is cancelled`, 409);
+    if (row.artworkId && !sheet.rows.some((r) => r.artworkId === row.artworkId)) {
+      const aw = await this.docs.get(ctx, row.artworkId);
+      throw new DomainError(`Can't take back ${doc.label}: ${aw.label} is no longer on ${sheet.number}`, 409);
+    }
+    const other = await this.otherOpen(ctx, row);
+    if (other) throw new DomainError(`Can't take back ${doc.label}: ${other.number} (${label(other.status)}) is already open for it`, 409);
     if (row.toolId) {
       // The tool it made by itself goes back out of use with it, unless another step reused it since
       const [t] = await ctx.tx.select({ id: tools.id, code: tools.code, sourceStepId: tools.sourceStepId }).from(tools).where(eq(tools.id, row.toolId));
@@ -538,9 +696,20 @@ export class ProcessStepsService {
       await ctx.tx.update(processSteps).set({ toolId: null }).where(eq(processSteps.id, id));
       await this.tools.setStatus(ctx, t.id, 0, `${doc.label}: its Received taken back`);
     }
-    await this.docs.transition(ctx, { id, action: row.currentRound ? 'undo_done' : 'undo_done_unsent', reason });
+    await this.docs.transition(ctx, { id, action: row.currentRound ? await this.undoActionOf(ctx, id, row.currentRound) : 'undo_done_unsent', reason });
     await ctx.tx.update(processSteps).set({ updatedAt: new Date() }).where(eq(processSteps.id, id));
+    if (row.groupId === id) await this.membersFollow(ctx, id, `${doc.label}: its Received taken back`);
     return this.get(ctx, id);
+  }
+
+  /** Where a sent step goes back to when its Received is taken back: answered on its last round, opened, or sent */
+  private async undoActionOf(ctx: Ctx, id: string, roundNo: number): Promise<'undo_done' | 'undo_done_viewed' | 'undo_done_responded'> {
+    const [round] = await ctx.tx.select({ id: processStepRounds.id }).from(processStepRounds).where(and(eq(processStepRounds.stepId, id), eq(processStepRounds.roundNo, roundNo))).limit(1);
+    if (!round) return 'undo_done';
+    const [answered] = await ctx.tx.select({ id: processStepResponses.id }).from(processStepResponses).where(eq(processStepResponses.roundId, round.id)).limit(1);
+    if (answered) return 'undo_done_responded';
+    const [opened] = await ctx.tx.select({ id: processStepTokens.id }).from(processStepTokens).where(and(eq(processStepTokens.roundId, round.id), sql`${processStepTokens.openedAt} is not null`)).limit(1);
+    return opened ? 'undo_done_viewed' : 'undo_done';
   }
 
   /**
@@ -552,7 +721,8 @@ export class ProcessStepsService {
     const st = await this.locked(ctx, id);
     const { row, doc, current } = st;
     assertKindAllows(row.kind, 'review', doc.label);
-    if (doc.status !== 'responded' || !current) throw new DomainError(`The designer decides on ${doc.label} only after the vendor's response (it is ${label(doc.status)})`, 409);
+    // After the vendor's response; a decision may be changed until it is approved (the old team's designer action)
+    if (!['responded', 'correction_required', 'rejected'].includes(doc.status) || !current) throw new DomainError(`The designer decides on ${doc.label} only after the vendor's response (it is ${label(doc.status)})`, 409);
     const decision = reviewOf(input.action ?? input.decision);
     const comments = optionalText(input.comments, 'Comments', 2000);
     this.allowed(st, REVIEW_ACTION[decision], comments ?? undefined);
@@ -560,6 +730,8 @@ export class ProcessStepsService {
     await ctx.tx.insert(processStepReviews).values({ tenantId: ctx.tenantId, stepId: id, roundId: current.id, decision, comments, fileUrl: file?.fileUrl ?? null, decidedBy: ctx.userId });
     await this.docs.transition(ctx, { id, action: REVIEW_ACTION[decision], reason: comments ?? undefined });
     await ctx.tx.update(processSteps).set({ updatedAt: new Date() }).where(eq(processSteps.id, id));
+    // The die approved goes into the Tool master, as a received one (a repeat order finds it)
+    if (decision === 'approved') await this.toolFromStep(ctx, id);
     const to = await ctx.tx.select({ email: processStepTokens.email, kind: processStepTokens.kind }).from(processStepTokens).where(eq(processStepTokens.roundId, current.id)).orderBy(asc(processStepTokens.createdAt));
     await this.outbox.publish(ctx, {
       type: PS_REVIEW, docType: PS, docId: id,
@@ -584,6 +756,9 @@ export class ProcessStepsService {
     const tool = await this.tools.get(ctx, idOf(input.toolId, 'tool'));
     if (tool.kind !== toolKind) throw new DomainError(`${tool.code} is a ${tool.kindLabel.toLowerCase()}: ${doc.label} needs a ${TOOL_KINDS[toolKind].label.toLowerCase()}`, 422);
     if (tool.status !== 1) throw new DomainError(`${TOOL_KINDS[toolKind].label} ${tool.code} is inactive`, 422);
+    // The tool cycle (0330): a damaged tool is blocked until repaired and inspected again
+    const blocked = reuseBlockedWhy(tool.code, tool.condition);
+    if (blocked) throw new DomainError(blocked, 409);
     const { rows } = await this.stepRows(ctx, row);
     const ups = rows.reduce((t, r) => t + r.ups, 0);
     if (tool.ups !== null && tool.ups !== ups) throw new DomainError(`${tool.code} has ${tool.ups} UPS and ${doc.label} prints ${ups}`, 422);
@@ -642,10 +817,16 @@ export class ProcessStepsService {
     await ctx.tx.update(processSteps).set({ supplierId: null, details: after.details, updatedAt: new Date() }).where(eq(processSteps.id, id));
     await this.audit.record(ctx, { docType: PS, docId: id, action: 'update', changes: diff(row, after, ['supplierId', 'details']), reason: optionalText(reason, 'Reason', 500) });
     await this.docs.transition(ctx, { id, action: 'discard_draft', reason });
+    // The old team's draft cancel reverts the whole entry to pending; a step of an entry leaves it
+    if (row.groupId === id) await this.ungroup(ctx, id, `${st.doc.label}'s draft thrown away: ${reason}`);
+    else if (row.groupId) await ctx.tx.update(processSteps).set({ groupId: null }).where(eq(processSteps.id, id));
     return this.get(ctx, id);
   }
 
   private async cancelLocked(ctx: Ctx, id: string, reason: string) {
+    const [g] = await ctx.tx.select({ groupId: processSteps.groupId }).from(processSteps).where(eq(processSteps.id, id));
+    if (g?.groupId === id) await this.ungroup(ctx, id, `Its entry's first step cancelled: ${reason}`);
+    else if (g?.groupId) await ctx.tx.update(processSteps).set({ groupId: null }).where(eq(processSteps.id, id));
     await this.docs.transition(ctx, { id, action: 'cancel', reason });
     await this.revoke(ctx, eq(processStepTokens.stepId, id), 'cancelled');
     await ctx.tx.update(processSteps).set({ cancelReason: reason.trim(), updatedAt: new Date() }).where(eq(processSteps.id, id));
@@ -653,7 +834,10 @@ export class ProcessStepsService {
 
   /** Cancelled with a reason from any open status (the current app's cancel-pending); every link stops */
   async cancel(ctx: Ctx, id: string, reason: string) {
-    await this.locked(ctx, id);
+    const st = await this.locked(ctx, id);
+    if (CANCEL_BEFORE_SENT.includes(st.row.kind) && !NOT_SENT_YET.includes(st.doc.status) && !CLOSED.includes(st.doc.status)) {
+      throw new DomainError(`${st.doc.label} is ${label(st.doc.status)}: a ${STEP_KINDS[st.row.kind].label.toLowerCase()} step is cancelled only before it is sent`, 409);
+    }
     await this.cancelLocked(ctx, id, reason);
     return this.get(ctx, id);
   }
@@ -671,9 +855,17 @@ export class ProcessStepsService {
       const aw = await this.docs.get(ctx, row.artworkId);
       throw new DomainError(`Can't reinstate ${doc.label}: ${aw.label} is no longer on ${sheet.number}`, 409);
     }
-    const other = await this.otherOpen(ctx, row);
-    if (other) throw new DomainError(`Can't reinstate ${doc.label}: ${other.number} (${label(other.status)}) is the open ${STEP_KINDS[row.kind].label.toLowerCase()} step${row.artworkId ? ' of its ArtWork' : ''} on ${sheet.number}`, 409);
-    await this.docs.transition(ctx, { id, action: 'reinstate', reason: optionalText(reason, 'Reason', 500) ?? undefined });
+    // A sheet's step is made once: any other one not cancelled (open or finished) holds it
+    const other = (await this.liveOf(ctx, row.sheetId, row.kind)).find((o) => o.id !== id && o.artworkId === row.artworkId && (row.kind !== 'coating_plate' || !o.coatingId || !row.coatingId || o.coatingId === row.coatingId)) ?? null;
+    if (other) throw new DomainError(`Can't reinstate ${doc.label}: ${other.number} (${label(other.status)}) is the ${STEP_KINDS[row.kind].label.toLowerCase()} step${row.artworkId ? ' of its ArtWork' : ''} on ${sheet.number}`, 409);
+    // Back to the status it had (the old team's previousStatus): pending or a draft as it was; one that was with the
+    // vendor is sent (its links stay withdrawn: send it again for a new one). A moved step whose status is not known: pending
+    const [last] = await ctx.tx.select({ changes: changeLog.changes }).from(changeLog).where(and(eq(changeLog.docId, id), eq(changeLog.action, 'cancel'))).orderBy(sql`${changeLog.seq} desc`).limit(1);
+    const before = ((last?.changes ?? []) as { field: string; from: unknown }[]).find((c) => c.field === 'status')?.from;
+    const why = optionalText(reason, 'Reason', 500) ?? undefined;
+    if (typeof before === 'string' && before !== 'cancelled' && before !== 'pending') {
+      await this.docs.restore(ctx, { id, reason: why ?? 'Reinstated', to: (b) => (b === 'draft' ? 'draft' : row.currentRound > 0 ? 'sent' : 'pending') });
+    } else await this.docs.transition(ctx, { id, action: 'reinstate', reason: why });
     await ctx.tx.update(processSteps).set({ cancelReason: null, updatedAt: new Date() }).where(eq(processSteps.id, id));
     return this.get(ctx, id);
   }
@@ -704,6 +896,9 @@ export class ProcessStepsService {
       kind: toolKind, code: input.code, name, productId, artworkNumber: at.designNumber, supplierId: current?.supplierId ?? row.supplierId,
       ups: input.ups === undefined ? rows.filter((r) => r.productId === productId).reduce((t, r) => t + r.ups, 0) : input.ups,
       dieType: input.dieType, reference: input.reference === undefined && row.details.kind === 'die_drawing' ? row.details.reference : input.reference, remark: input.remark,
+      // A die by its drawing revision (the PDF): the designer's last revision, else the rounds it was sent in
+      revision: input.revision !== undefined ? input.revision : row.details.kind === 'die_drawing'
+        ? (row.details.revisions.length ? `Rev ${row.details.revisions[row.details.revisions.length - 1].revisionNo}` : row.currentRound ? `Rev ${row.currentRound}` : null) : null,
     }, id);
     await ctx.tx.update(processSteps).set({ toolId: tool.id, updatedAt: new Date() }).where(eq(processSteps.id, id));
     await this.audit.record(ctx, { docType: PS, docId: id, action: 'update', changes: [{ field: 'toolId', from: null, to: tool.id }], reason: `${TOOL_KINDS[toolKind].label} ${tool.code} registered` });
@@ -725,6 +920,103 @@ export class ProcessStepsService {
   }
 
   /**
+   * A Job Sheet cancelled (production's hook, in its transaction): its open steps are cancelled with it, whatever their
+   * status (a block with the vendor too: taken back with the vendor), in the old team's words. Finished steps stay
+   */
+  async sheetCancelled(ctx: Ctx, e: SheetCancelled) {
+    const open = (await this.liveOf(ctx, e.sheetId)).filter((s) => !CLOSED.includes(s.status));
+    for (const s of open) {
+      await this.locked(ctx, s.id);
+      const [still] = await ctx.tx.select({ status: documents.status }).from(documents).where(eq(documents.id, s.id));
+      if (still && !CLOSED.includes(still.status)) await this.cancelLocked(ctx, s.id, `Job Sheet ${e.sheetNumber} cancelled: ${e.reason}`.slice(0, 500));
+    }
+  }
+
+  /**
+   * A Job Sheet completed again after a change (the old team's sheet stays editable after Move to Process, and its steps
+   * follow it): for every kind already moved to process, an artwork or coating that needs it now gets its step; an open
+   * step not sent yet that the sheet no longer needs is cancelled, with why; a printing plate not sent yet takes the new
+   * plate counts, a foils step not sent yet the SOB's foils. A step sent or finished is kept as it is
+   */
+  async sheetCompleted(ctx: Ctx, e: SheetCompleted) {
+    const live = await this.liveOf(ctx, e.sheetId);
+    const sheet = await this.sheets.get(ctx, e.sheetId);
+    const why = `No longer needed on ${sheet.number} after its change`;
+    // The steps a change of the sheet cancelled come back when it needs them again; one cancelled by hand does not
+    const cancelled = await ctx.tx.select({ kind: processSteps.kind, artworkId: processSteps.artworkId, coatingId: processSteps.coatingId, reason: processSteps.cancelReason }).from(processSteps)
+      .innerJoin(documents, eq(documents.id, processSteps.id)).where(and(eq(processSteps.sheetId, e.sheetId), eq(documents.status, 'cancelled'))).orderBy(asc(documents.createdAt));
+    const followed = cancelled.filter((c) => c.reason === why);
+    // The last cancelled step of a key (kind, ArtWork, coating) was cancelled by hand: it is not made again by itself
+    const byHand = (kind: string, artworkId: string | null, coatingId: string | null) => {
+      const last = cancelled.filter((c) => c.kind === kind && c.artworkId === artworkId && c.coatingId === coatingId).at(-1);
+      return !!last && last.reason !== why;
+    };
+    if (!live.length && !followed.length) return;
+    await this.sheets.locked(ctx, e.sheetId);
+    const rows = await this.rowsOf(ctx, sheet);
+    const notes: string[] = [];
+    const unsent = (s: (typeof live)[number]) => NOT_SENT_YET.includes(s.status) && (!s.groupId || s.groupId === s.id);
+    for (const kind of [...new Set([...live, ...followed].map((s) => s.kind as StepKind))]) {
+      const mine = live.filter((s) => s.kind === kind);
+      const wanted = rows.filter((r) => needs(kind, r));
+      if (STEP_KINDS[kind].perArtwork) {
+        for (const s of mine) if (unsent(s) && !wanted.some((r) => r.artworkId === s.artworkId)) await this.cancelStep(ctx, s.id, why);
+        // An ArtWork new on the sheet (the kind moved to process for the sheet), or one its change had taken off
+        const anyLive = mine.length > 0;
+        for (const r of wanted) {
+          if (mine.some((s) => s.artworkId === r.artworkId) || byHand(kind, r.artworkId, null)) continue;
+          if (anyLive || followed.some((f) => f.kind === kind && f.artworkId === r.artworkId)) await this.make(ctx, sheet, kind, [r], r, notes);
+        }
+        if (kind === 'foils') {
+          for (const s of mine.filter(unsent)) {
+            const r = wanted.find((x) => x.artworkId === s.artworkId);
+            const d = s.details as StepDetails;
+            if (!r || d.kind !== 'foils') continue;
+            const fresh = defaultDetails('foils', [r]);
+            if (fresh.kind !== 'foils') continue;
+            const next = { ...d, front: { ...d.front, on: fresh.front.on, colours: fresh.front.colours }, back: { ...d.back, on: fresh.back.on, colours: fresh.back.colours } };
+            await this.followSheet(ctx, s.id, d, next, sheet.number);
+          }
+        }
+      } else if (kind === 'coating_plate') {
+        const needed = new Map(wanted.flatMap((r) => r.plateCoatings ?? []).map((c) => [c.id, c.name]));
+        for (const s of mine) if (unsent(s) && s.coatingId && !needed.has(s.coatingId)) await this.cancelStep(ctx, s.id, why);
+        if (!wanted.length) for (const s of mine) if (unsent(s) && !s.coatingId) await this.cancelStep(ctx, s.id, why);
+        if (!mine.some((s) => !s.coatingId)) {
+          for (const [coatingId] of needed) if (!mine.some((s) => s.coatingId === coatingId) && !byHand(kind, null, coatingId)) await this.make(ctx, sheet, kind, wanted.filter((r) => r.plateCoatings?.some((c) => c.id === coatingId)), null, notes, undefined, undefined, coatingId);
+        }
+      } else {
+        // The sheet's step its change had cancelled, needed again
+        if (!mine.length && wanted.length && followed.some((f) => f.kind === kind) && !byHand(kind, null, null)) await this.make(ctx, sheet, kind, wanted, null, notes);
+        for (const s of mine) {
+          if (!unsent(s)) continue;
+          if (!wanted.length) { await this.cancelStep(ctx, s.id, why); continue; }
+          const d = s.details as StepDetails;
+          if (kind === 'printing_plate' && d.kind === 'printing_plate') {
+            const sides = sidesOf(wanted);
+            await this.followSheet(ctx, s.id, d, { ...d, frontPlates: platesOf(sides.front), backPlates: platesOf(sides.back) }, sheet.number);
+          }
+        }
+      }
+    }
+  }
+
+  /** A step's details taken from its sheet after a change, when they differ */
+  private async followSheet(ctx: Ctx, id: string, before: StepDetails, after: StepDetails, sheetNumber: string) {
+    const changes = diff({ details: before }, { details: after }, ['details']);
+    if (!changes.length) return;
+    await this.locked(ctx, id);
+    await ctx.tx.update(processSteps).set({ details: after, updatedAt: new Date() }).where(eq(processSteps.id, id));
+    await this.audit.record(ctx, { docType: PS, docId: id, action: 'update', changes, reason: `${sheetNumber} changed` });
+  }
+
+  /** A step cancelled by its sheet's change (locked first) */
+  private async cancelStep(ctx: Ctx, id: string, reason: string) {
+    await this.locked(ctx, id);
+    await this.cancelLocked(ctx, id, reason);
+  }
+
+  /**
    * A foils or emboss step the team set to repeat, not sent yet: the block it would reuse (when one is registered) or
    * why there is none, to choose it (reuse). Reads only; null for any other step
    */
@@ -736,11 +1028,6 @@ export class ProcessStepsService {
     return { tool: tool ? { id: tool.id, code: tool.code, ups: tool.ups } : null, why };
   }
 
-  /** The Job Cards of a sheet (the steps are shown with them; they never wait for the steps) */
-  private async cardsOf(ctx: Ctx, sheetId: string) {
-    return (await this.docs.flow(ctx, sheetId)).filter((f) => f.depth === 1 && f.docType === 'JC').map((f) => ({ id: f.id, number: f.label, status: f.status }));
-  }
-
   /** The step with its sheet and rows now, its vendor, machine, tool, every round with its links, responses and the designer's decision, and its flow. Reads only */
   async get(ctx: Ctx, id: string) {
     const { row, doc, rounds } = await this.state(ctx, id);
@@ -748,19 +1035,24 @@ export class ProcessStepsService {
     const rows = this.forStep(row.kind, row.artworkId, await this.rowsOf(ctx, sheet));
     const tokens = await ctx.tx.select().from(processStepTokens).where(eq(processStepTokens.stepId, id)).orderBy(asc(processStepTokens.createdAt));
     const responses = await ctx.tx.select().from(processStepResponses).where(eq(processStepResponses.stepId, id)).orderBy(asc(processStepResponses.receivedAt));
-    const reviews = await ctx.tx.select().from(processStepReviews).where(eq(processStepReviews.stepId, id));
+    // A round's decision is its latest (a decision changed later is a new one)
+    const reviews = await ctx.tx.select().from(processStepReviews).where(eq(processStepReviews.stepId, id)).orderBy(desc(processStepReviews.decidedAt));
     const supplier = row.supplierId ? await this.suppliers.get(ctx, row.supplierId) : null;
     const machine = row.machineId ? await this.machines.get(ctx, row.machineId) : null;
     const tool = row.toolId ? await this.tools.get(ctx, row.toolId) : null;
     const artwork = row.artworkId ? rows[0] ?? null : null;
     const { tenantId: _t, ...rest } = row;
+    const coatingName = row.coatingId ? (await this.options.getMany(ctx, [row.coatingId]))[0]?.name ?? null : null;
     return {
+      coatingName, entry: await this.entryOf(ctx, row), history: await this.movedHistory(ctx, id),
       ...rest, number: doc.label, status: doc.status, plateStatus: plateStatusOf(doc.status), kindLabel: STEP_KINDS[row.kind].label,
       sheet: { id: sheet.id, number: sheet.number, status: sheet.status, machineName: sheet.machineName, jobSize: sheet.jobSize, paperName: sheet.paperName, sheetQuantity: sheet.sheetQuantity },
       artwork: row.artworkId ? { id: row.artworkId, number: artwork?.artworkNumber ?? (await this.docs.get(ctx, row.artworkId)).label, onSheet: !!artwork } : null,
       rows: rows.map((r) => ({
         artworkId: r.artworkId, artworkNumber: r.artworkNumber, sobNumber: r.sobNumber, orderNumber: r.orderNumber, productName: r.productName, clientName: r.clientName,
         designNumber: r.designNumber, repeat: r.repeat, ups: r.ups,
+        // Its SOB's process: each side's colours and Pantone inks (the Printing Plate form shows them per artwork)
+        front: r.front, back: r.back, dieCut: r.dieCut, emboss: r.emboss,
       })),
       // The sheet's colours now (a printing plate's); what went out is in each round
       sides: row.kind === 'printing_plate' ? sidesOf(rows) : null,
@@ -778,12 +1070,46 @@ export class ProcessStepsService {
           review: review ? { decision: review.decision, comments: review.comments, fileUrl: review.fileUrl, decidedBy: review.decidedBy, decidedAt: review.decidedAt } : null,
         };
       }),
-      jobCards: await this.cardsOf(ctx, row.sheetId),
       flow: await this.docs.flow(ctx, id),
     };
   }
 
-  /** A sheet's steps (every one, cancelled too) and which kinds it needs, shown with the sheet and its Job Card */
+  /**
+   * The foils / emboss entry a step is in: its first step, and every step of it (the first first) with its sheet, ArtWork,
+   * SOB, product, UPS, reference and kinds (the old team's selectedEmbossIds / selectedFoilIds). Null: on its own
+   */
+  private async entryOf(ctx: Ctx, row: { id: string; groupId: string | null }) {
+    if (!row.groupId) return null;
+    const ids = (await ctx.tx.select({ id: processSteps.id }).from(processSteps).innerJoin(documents, eq(documents.id, processSteps.id))
+      .where(eq(processSteps.groupId, row.groupId)).orderBy(sql`${processSteps.id} <> ${row.groupId}`, asc(documents.number))).map((r) => r.id);
+    const steps = [];
+    for (const sid of ids) {
+      const st = await this.state(ctx, sid);
+      const sheet = await this.sheets.get(ctx, st.row.sheetId);
+      const r = this.forStep(st.row.kind, st.row.artworkId, await this.rowsOf(ctx, sheet))[0] ?? null;
+      const d = st.row.details;
+      steps.push({
+        id: sid, number: st.doc.label, status: st.doc.status, sheetId: sheet.id, sheetNumber: sheet.number, artworkId: st.row.artworkId, artworkNumber: r?.artworkNumber ?? null,
+        sobId: r?.sobId ?? null, sobNumber: r?.sobNumber ?? null, productId: r?.productId ?? null, productName: r?.productName ?? null, ups: r?.ups ?? null,
+        reference: d.kind === 'foils' || d.kind === 'emboss' ? d.reference ?? null : null, types: d.kind === 'emboss' ? d.types ?? [] : [],
+      });
+    }
+    return { mainId: row.groupId, isMain: row.groupId === row.id, steps };
+  }
+
+  /**
+   * What a step moved from the current app had before the platform (its plate logs and the vendors' emailed responses,
+   * kept in its change log at the move), oldest first; none for a step made here
+   */
+  private async movedHistory(ctx: Ctx, id: string) {
+    const rows = await ctx.tx.select({ at: changeLog.at, userId: changeLog.userId, changes: changeLog.changes, reason: changeLog.reason }).from(changeLog)
+      .where(and(eq(changeLog.docId, id), sql`(${changeLog.changes} @> '[{"field": "currentAppLog"}]'::jsonb or ${changeLog.changes} @> '[{"field": "vendorResponse"}]'::jsonb)`)).orderBy(asc(changeLog.seq));
+    return rows.flatMap((r) => ((r.changes ?? []) as { field: string; to: Record<string, string | null> }[]).filter((c) => c.field === 'currentAppLog' || c.field === 'vendorResponse').map((c) => (c.field === 'currentAppLog'
+      ? { type: 'log' as const, at: r.at, userId: r.userId, action: c.to?.action ?? '', by: c.to?.by ?? null, role: c.to?.role ?? null, fileUrl: c.to?.fileUrl ?? null, comments: (r.reason ?? '').replace(/^Current app: [^(]*\(?/, '').replace(/\)$/, '') || null }
+      : { type: 'response' as const, at: r.at, userId: null, action: 'Vendor Response Received', by: c.to?.from ?? null, role: 'Vendor', fileUrl: c.to?.fileUrl ?? null, comments: c.to?.comments ?? null })));
+  }
+
+  /** A sheet's steps (every one, cancelled too) and which kinds it needs, shown with the sheet */
   async ofSheet(ctx: Ctx, sheetId: string) {
     const sheet = await this.sheets.get(ctx, sheetId);
     const rows = await this.rowsOf(ctx, sheet);
@@ -797,16 +1123,7 @@ export class ProcessStepsService {
         open: steps.filter((s) => s.kind === kind && !CLOSED.includes(s.status)).map((s) => s.number),
       })),
       steps,
-      jobCards: await this.cardsOf(ctx, sheetId),
     };
-  }
-
-  /** A Job Card's steps: its sheet's (they never hold the card up) */
-  async ofCard(ctx: Ctx, cardId: string) {
-    const [card] = await ctx.tx.select({ sheetId: jobCards.sheetId }).from(jobCards).where(eq(jobCards.id, cardId)).limit(1);
-    if (!card) throw new DomainError('Job Card not found', 404);
-    const doc = await this.docs.get(ctx, cardId);
-    return { jobCardId: cardId, jobCardNumber: doc.label, jobCardStatus: doc.status, ...(await this.ofSheet(ctx, card.sheetId)) };
   }
 
   private async rowsList(ctx: Ctx, where: SQL | undefined, order: SQL[], paging?: { limit: number; offset: number }) {
@@ -820,6 +1137,7 @@ export class ProcessStepsService {
       // own vendor, machine, designer, details and last file (the current screens' list columns read them)
       ...(paging ? {
         ...reportFields(), supplierId: processSteps.supplierId, machineId: processSteps.machineId, designerId: processSteps.designerId, details: processSteps.details,
+        groupId: processSteps.groupId, coatingId: processSteps.coatingId, coatingName: sql<string | null>`(select o.name from process_options o where o.id = ${qualified(processSteps.coatingId)})`,
         fileUrl: processSteps.fileUrl, machineName: sql<string | null>`(select m.name from machines m where m.id = ${qualified(processSteps.machineId)})`,
       } : {}),
     }).from(processSteps).innerJoin(documents, eq(documents.id, processSteps.id)).leftJoin(suppliers, eq(suppliers.id, processSteps.supplierId))
@@ -839,7 +1157,7 @@ export class ProcessStepsService {
    * or a number / vendor / sheet number searched (the current app's five process approval reports)
    */
   async list(ctx: Ctx, query: ProcessStepListQuery & { kinds: StepKind[]; scopes?: Partial<Record<StepKind, DataScope>> }, paging: Paging = parsePaging(query)) {
-    const where = and(this.listWhere(query), oneOf(documents.status, statusesOf(query.status, STEP_STATUS_ALIASES)));
+    const where = and(this.listWhere(query), this.statusWhere(query));
     // A column header's sort (the old team's report and list headers), the newest first after it
     const sheetNo = sql`(select number from documents sd where sd.id = ${qualified(processSteps.sheetId)})`;
     const order = sortOf(query.sort, {
@@ -852,10 +1170,17 @@ export class ProcessStepsService {
     return paged(rows, total, paging);
   }
 
+  /** The statuses asked; an entry's other steps in their own (memberStatuses), when asked */
+  private statusWhere(query: ProcessStepListQuery) {
+    const asked = oneOf(documents.status, statusesOf(query.status, STEP_STATUS_ALIASES));
+    if (query.memberStatuses === undefined) return asked;
+    return or(and(sql`not ${isMember()}`, asked), query.memberStatuses.length ? and(isMember(), inArray(documents.status, query.memberStatuses)) : sql`false`);
+  }
+
   /** The list's counts per status (GET /admin/process-steps/counts): the same kinds and query but its status */
   async counts(ctx: Ctx, query: ProcessStepListQuery & { kinds: StepKind[]; scopes?: Partial<Record<StepKind, DataScope>> }): Promise<TabCounts> {
     const rows = await ctx.tx.select({ status: documents.status, n: sql<number>`count(*)::int` }).from(processSteps).innerJoin(documents, eq(documents.id, processSteps.id))
-      .leftJoin(suppliers, eq(suppliers.id, processSteps.supplierId)).where(this.listWhere(query)).groupBy(documents.status);
+      .leftJoin(suppliers, eq(suppliers.id, processSteps.supplierId)).where(and(this.listWhere(query), query.memberStatuses?.length === 0 ? sql`not ${isMember()}` : undefined)).groupBy(documents.status);
     return statusCountsOf(rows, STEP_TABS);
   }
 
@@ -865,7 +1190,8 @@ export class ProcessStepsService {
     const sheetNo = sql`(select number from documents sd where sd.id = ${qualified(processSteps.sheetId)})`;
     const range = dateRangeOf(query);
     const sentRange = dateRangeOf({ fromDate: query.sentFrom, toDate: query.sentTo });
-    const firstSent = sql`(select min(r.sent_at) from process_step_rounds r where r.step_id = ${qualified(processSteps.id)})`;
+    // The day it was first sent, or made when it is not sent yet (the die drawing report's Sending Date, on screen and in Excel)
+    const firstSent = sql`coalesce((select min(r.sent_at) from process_step_rounds r where r.step_id = ${qualified(processSteps.id)}), ${qualified(processSteps.createdAt)})`;
     return and(
       inArray(processSteps.kind, query.kinds.length ? query.kinds : ['-']),
       // Each kind within the companies and plants where its read right is held
@@ -876,7 +1202,7 @@ export class ProcessStepsService {
       oneOf(processSteps.orderId, idsOf(query.orderId, 'order')),
       oneOf(processSteps.plantId, idsOf(query.plantId, 'plant')),
       onLocalDays(processSteps.createdAt, processSteps.companyId, range),
-      sentRange.from || sentRange.to ? and(sql`${firstSent} is not null`, onLocalDays(firstSent, processSteps.companyId, sentRange)) : undefined,
+      sentRange.from || sentRange.to ? onLocalDays(firstSent, processSteps.companyId, sentRange) : undefined,
       q ? or(ilike(documents.number, likeText(q)), sql`${sheetNo} ilike ${likeText(q)}`, ilike(suppliers.name, likeText(q)),
         // As the old team's lists searched: its status, its ArtWork / SOB / order numbers and design's Art Work number, its
         // designer, and its own details (plate coatings, colours, foils …)

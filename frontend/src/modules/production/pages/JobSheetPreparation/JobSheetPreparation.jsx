@@ -24,16 +24,11 @@ import {
   Button,
   Tooltip,
 } from "@chakra-ui/react";
-import { useNavigate } from "react-router-dom";
 import { Helmet } from "react-helmet";
 import JobSheetPreparationUpdateForm from "./JobSheetPreparationUpdateForm";
 import { useCustomToast } from "../../../../hooks/useCustomToast";
 import apiClient from "../../../../api/client";
-import { ReasonDialog } from "../../../../shared/doc";
 import { rowsUrl, sheetRow } from "../listRows";
-
-// The server's refusal of Complete when a printed side has no PDF read (the form asks the same reason)
-const NO_PDF_REFUSAL = /can't be completed: the (front|back) has no PDF read/;
 
 const formatPendingExceedQty = (orderQty, productionQty) => {
   const difference = Number(productionQty || 0) - Number(orderQty || 0);
@@ -52,11 +47,6 @@ const displayVal = (val) => {
 const isCompleteStatus = (value) => {
   const status = String(value || "").trim().toLowerCase();
   return status === "complete" || status === "completed";
-};
-
-const isDoneFlag = (value) => {
-  const normalized = String(value || "").trim().toLowerCase();
-  return normalized === "done" || normalized === "true" || normalized === "completed" || value === true;
 };
 
 // row: the Job Sheet the detail is on (its paper is the last fallback; it was used here without being passed)
@@ -381,10 +371,6 @@ const JobSheetExpandedBatchTable = ({ row, showPendExceed = true }) => {
 export default function JobSheetPreparation() {
   const { permission } = useUser();
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [isJobCardModalOpen, setIsJobCardModalOpen] = useState(false);
-  // { row, message }: Complete refused for a side with no PDF, asking its reason
-  const [noPdfAsk, setNoPdfAsk] = useState(null);
-  const navigate = useNavigate();
   const { showSuccess, showError } = useCustomToast();
 
   const [selectedRow, setSelectedRow] = useState(null);
@@ -417,22 +403,6 @@ export default function JobSheetPreparation() {
     };
     fetchFiltersData();
   }, []);
-
-  const handleCreateJobCard = async () => {
-    setIsJobCardModalOpen(false);
-    if (selectedRow?._id) {
-      try {
-        const response = await jobSheetService.createJobCardFromSheet(selectedRow._id);
-        if (response.status) {
-          showSuccess("Job Card created", `${response?.data?.jobCardNo || "The Job Card"} is made from ${selectedRow.jobCardNo || "the Job Sheet"}.`);
-          navigate("/job-card-generate");
-        }
-      } catch (err) {
-        console.error("Error creating job card:", err);
-        showError("Job Card not created", err?.message || "The server did not make it. Try again.");
-      }
-    }
-  };
 
   return (
     <>
@@ -543,59 +513,6 @@ export default function JobSheetPreparation() {
               );
             },
           },
-          {
-            name: "Job Card Flag",
-            value: (row) => {
-              const isComplete = isCompleteStatus(row.jobSheetStatus);
-              const isDone = isDoneFlag(row.jobCardFlag);
-
-              const { allReady: isAllReady } = readinessOf(row);
-              const withClient = Number(row.artworksWithClient) > 0;
-              // Why it can't be made yet, on hover (TEAM's words)
-              const why = !isComplete ? "Job Sheet Status must be Complete"
-                : withClient ? "Approval Pending for associated ArtWorks"
-                  : !isAllReady ? "All Artworks must be approved" : undefined;
-
-              // Show "Create Job Card" button if not already done
-              if (!isDone && row.status !== 3) {
-                return (
-                    <Tooltip label={why || ""} isDisabled={!why} hasArrow placement="top" shouldWrapChildren>
-                      <CustomButton
-                        size="xs"
-                        bg="#EE9D01"
-                        color="white"
-                        isDisabled={!isComplete || !isAllReady}
-                        onClick={() => {
-                          setSelectedRow(row);
-                          setIsJobCardModalOpen(true);
-                        }}
-                        _hover={{
-                          bg: "#d88b01",
-                          boxShadow: "md",
-                        }}
-                      >
-                        {withClient ? "Approval Pending" : "Job Card"}
-                      </CustomButton>
-                    </Tooltip>
-                );
-              }
-
-              // Otherwise show status
-              return (
-                <CustomButton
-                  size="xs"
-                  bg={isDone ? "#275B9B" : "#9ca3af"}
-                  color="white"
-                  isDisabled
-                  _hover={{
-                    bg: isDone ? "#1e497d" : "#9ca3af",
-                  }}
-                >
-                  {isDone ? "Done" : "Pending"}
-                </CustomButton>
-              );
-            },
-          },
           { name: "Status", value: "status" },
         ]}
         url="/job-sheet-preparation"
@@ -683,8 +600,6 @@ export default function JobSheetPreparation() {
         deletePermission={permission?.includes("jobSheetPreparation_delete")}
         viewPermission={true}
         ViewComponent={JobSheetPreparationUpdateForm}
-        disableEditCondition={(row) => isDoneFlag(row.jobCardFlag)}
-        disableDeleteCondition={(row) => isDoneFlag(row.jobCardFlag)}
         moduleName="jobSheetPreparation"
       />
       {/* job sheet preparation */}
@@ -717,9 +632,7 @@ export default function JobSheetPreparation() {
                     setReload((prev) => prev + 1); // refresh table
                   } catch (err) {
                     console.error("Error updating job sheet status", err);
-                    // A printed side with no PDF read: completed only with the reason, as the form asks it
-                    if (NO_PDF_REFUSAL.test(err?.message || "")) setNoPdfAsk({ row: selectedRow, message: err.message });
-                    else showError("Status not changed", err?.message || "The server did not change it. Try again.");
+                    showError("Status not changed", err?.message || "The server did not change it. Try again.");
                   }
                 }
               }}
@@ -740,63 +653,7 @@ export default function JobSheetPreparation() {
         </ModalContent>
       </Modal>
 
-      <ReasonDialog
-        isOpen={!!noPdfAsk}
-        title="Complete without the PDF?"
-        prompt={noPdfAsk?.message}
-        placeholder="e.g. The client sends the back PDF with the next proof"
-        confirmLabel="Complete with the reason"
-        closeLabel="Back"
-        colorScheme="orange"
-        onClose={() => setNoPdfAsk(null)}
-        onConfirm={async (reason) => {
-          const row = noPdfAsk?.row;
-          try {
-            await jobSheetService.update(row._id, { jobSheetStatus: "complete", withoutPdfReason: reason });
-            showSuccess("Job Sheet completed", `${row.jobCardNo || "The Job Sheet"} is complete, without the PDF: ${reason}`);
-            setNoPdfAsk(null);
-            setReload((prev) => prev + 1);
-          } catch (err) {
-            showError("Not completed", err?.message || "The server did not complete it. Try again.");
-          }
-        }}
-      />
 
-      {/* Modal for creating Job Card */}
-      <Modal
-        isOpen={isJobCardModalOpen}
-        onClose={() => setIsJobCardModalOpen(false)}
-        closeOnOverlayClick={false}
-      >
-        <ModalOverlay />
-        <ModalContent>
-          <ModalHeader>Create Job Card</ModalHeader>
-          <ModalBody>
-            Do you want to create a Job Card for this Job Sheet?
-          </ModalBody>
-          <ModalFooter>
-            <CustomButton
-              size="sm"
-              bg="#275B9B"
-              color="white"
-              onClick={handleCreateJobCard}
-            >
-              Yes, Create
-            </CustomButton>
-
-            <CustomButton
-              size="sm"
-              bg="#1BC5BD"
-              color="white"
-              ml={3}
-              onClick={() => setIsJobCardModalOpen(false)}
-            >
-              Cancel
-            </CustomButton>
-
-          </ModalFooter>
-        </ModalContent>
-      </Modal>
     </>
   );
 }

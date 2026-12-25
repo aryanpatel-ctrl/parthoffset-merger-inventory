@@ -48,24 +48,6 @@ import { isDraftDoc, viewUrlOf, docUrlOf, returnedDocId } from "../utils/docLife
 import { getErrorMessage } from "../../../api/query/queryClient";
 import { issueMaxOf, remainingOf, stockHint } from "../utils/materialIssue.js";
 
-// Helper function to get Job Card number from nested structure
-const getJobCardNumber = (jobCard) => {
-  if (!jobCard) return null;
-  // Handle nested structure: jobCard.jobCardNo.jobCardNo (JobCardGenerate → JobSheetPreparation → string)
-  if (typeof jobCard.jobCardNo === "object" && jobCard.jobCardNo?.jobCardNo) {
-    return jobCard.jobCardNo.jobCardNo;
-  }
-  // Handle direct string: jobCard.jobCardNo
-  if (typeof jobCard.jobCardNo === "string") {
-    return jobCard.jobCardNo;
-  }
-  // Handle alternate field name
-  if (jobCard.jobCardNumber) {
-    return jobCard.jobCardNumber;
-  }
-  return null;
-};
-
 // Server message for a failed request (the one reader: api/query getErrorMessage)
 const serverMessage = (error, fallback) => getErrorMessage(error, fallback);
 
@@ -192,46 +174,11 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
 
   const { materialRequisitions = [], users = [] } = dropdowns;
   const [selectedMR, setSelectedMR] = useState(null);
-  const [selectedJobCard, setSelectedJobCard] = useState("");
 
-  // Extract unique Job Cards from approved MRs (exclude fully issued ones). Material goes to a job submitted to production
-  // (manufacturing F3): one not submitted yet (or stopped) isn't offered, and the form says how many wait for that
-  const { jobCardsWithMR, notSubmitted } = useMemo(() => {
-    const jobCardMap = new Map();
-    const waiting = new Set();
-    (Array.isArray(materialRequisitions) ? materialRequisitions : []).forEach((mr) => {
-      if (mr.jobCard && mr.jobCard._id) {
-        // Check if this MR has any items with remaining quantity to issue
-        const hasRemainingItems = (mr.items || []).some(item => {
-          const quantity = item.quantity || 0;
-          const issuedQty = item.issuedQty || 0;
-          return quantity > issuedQty;
-        });
-
-        if (hasRemainingItems && mr.jobCard.jobCardStatus && !["not_started", "in_process"].includes(mr.jobCard.jobCardStatus)) {
-          waiting.add(mr.jobCard._id);
-        } else if (hasRemainingItems) {
-          const jobCardNo = getJobCardNumber(mr.jobCard);
-          if (!jobCardMap.has(mr.jobCard._id)) {
-            jobCardMap.set(mr.jobCard._id, {
-              _id: mr.jobCard._id,
-              jobCardNo: jobCardNo || "Unknown",
-              jobCard: mr.jobCard,
-            });
-          }
-        }
-      }
-    });
-    return { jobCardsWithMR: Array.from(jobCardMap.values()), notSubmitted: waiting.size };
-  }, [materialRequisitions]);
-
-  // Filter MRs based on selected Job Card
-  const filteredMRs = useMemo(() => {
-    if (!selectedJobCard) return [];
-    return (Array.isArray(materialRequisitions) ? materialRequisitions : []).filter(
-      (mr) => mr.jobCard && mr.jobCard._id === selectedJobCard
-    );
-  }, [materialRequisitions, selectedJobCard]);
+  // The approved MRs with something left to issue
+  const filteredMRs = useMemo(() => (Array.isArray(materialRequisitions) ? materialRequisitions : []).filter(
+    (mr) => (mr.items || []).some((item) => (item.quantity || 0) > (item.issuedQty || 0)),
+  ), [materialRequisitions]);
 
   const [formData, setFormData] = useState({
     materialRequisition: "",
@@ -314,11 +261,6 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
     onDoc: (raw) => {
       setIssueData(raw);
       setSelectedMR(raw.materialRequisition);
-      // Set Job Card selection for edit/view mode
-      const jobCardId = raw.jobCard?._id || raw.materialRequisition?.jobCard?._id;
-      if (jobCardId) {
-        setSelectedJobCard(jobCardId);
-      }
       if (isReturnRoute && raw.items) {
         const opened = {
           returnDate: getTodayForInput(),
@@ -358,9 +300,11 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
         setSelectedMR(mr);
         // What was typed while the MR was loading stays (2026-12-04: a quantity typed in the draft's first second was
         // put back to the draft's): only lines nobody touched take the draft's figures
+        // A work order operation's slip carries only that operation's lines (owner 2026-12-25): not the rest of its MR
+        const own = issueData.workOrder ? new Set((issueData.items || []).map((l) => l.mrItemIndex)) : null;
         setFormData((prev) => ({
           ...prev,
-          items: linesFromMr(mr, issueData.items || []).map((line) => {
+          items: linesFromMr(mr, issueData.items || []).filter((line) => !own || own.has(line.mrItemIndex)).map((line) => {
             const typed = (prev.items || []).find((x) => x.touched && x.mrItemIndex === line.mrItemIndex);
             return typed ? { ...line, issuedQuantity: typed.issuedQuantity, fromLocation: typed.fromLocation, locationName: typed.locationName, touched: true } : line;
           }),
@@ -390,11 +334,6 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
         const mr = response.data;
         setSelectedMR(mr);
 
-        // Also set the Job Card selection
-        if (mr.jobCard?._id) {
-          setSelectedJobCard(mr.jobCard._id);
-        }
-
         // Lines with something left to issue (each keeps its MR line index)
         const itemsWithRemaining = linesFromMr(mr);
 
@@ -422,32 +361,6 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
     }
   };
 
-  // Handle Job Card selection
-  const handleJobCardChange = async (jobCardId) => {
-    setSelectedJobCard(jobCardId);
-    // Clear MR selection when Job Card changes
-    setSelectedMR(null);
-    setFormData((prev) => ({
-      ...prev,
-      materialRequisition: "",
-      jobCard: jobCardId,
-      items: []
-    }));
-    if (errors.jobCard) {
-      setErrors((prev) => ({ ...prev, jobCard: null }));
-    }
-
-    // Auto-select MR if only one MR exists for this Job Card
-    if (jobCardId) {
-      const mrsForJobCard = (Array.isArray(materialRequisitions) ? materialRequisitions : []).filter(
-        (mr) => mr.jobCard && mr.jobCard._id === jobCardId
-      );
-      if (mrsForJobCard.length === 1) {
-        // Auto-select the only MR
-        await loadMRDetails(mrsForJobCard[0]._id);
-      }
-    }
-  };
 
   const handleMRChange = async (mrId) => {
     if (!mrId) {
@@ -496,7 +409,6 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
   // Validate form
   const validateForm = () => {
     const newErrors = {};
-    if (!selectedJobCard && !formData.jobCard) newErrors.jobCard = "Job Card is required";
     if (!formData.materialRequisition) newErrors.materialRequisition = "Material Requisition is required";
     if (!formData.issueDate) newErrors.issueDate = "Issue Date is required";
     if (!formData.issuedTo) newErrors.issuedTo = "Please select who the material is issued to";
@@ -589,7 +501,7 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
       showSuccess("Saved as draft", `${issueData?.issueNumber || "The issue"} is saved: Issue it when the goods leave the store`);
       // The saved draft opens on its document page (issuing it is the next click there)
       const savedId = id || returnedDocId(res);
-      navigate(savedId ? docUrlOf("issue", savedId) : "/admin/inventory/material-issue", { replace: !id });
+      navigate(savedId ? docUrlOf("issue", savedId) : "/admin/manufacturing/material-issue", { replace: !id });
     },
     onError: (msg) => showError("Issue not saved", msg),
   });
@@ -764,19 +676,17 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
             onLinkClick={(field) => {
               const mrId = idOf(issueData.materialRequisition);
               if (field.label === "Linked MRN" && mrId) window.open(viewUrlOf("mr", mrId), "_blank");
+              if (field.label === "Work Order" && issueData.workOrder) window.open(`/admin/work-order/view/${issueData.workOrder._id}`, "_blank");
             }}
           />
         )}
 
-        {/* Job Card & MR Info Alert (new issue; a saved one shows them on the info card) */}
-        {!issueData && (selectedJobCard || selectedMR) && (
+        {/* The MR (new issue; a saved one shows it on the info card) */}
+        {!issueData && selectedMR && (
           <Alert status="info" borderRadius="md" mb={3} py={2}>
             <AlertIcon />
             <Text fontSize="0.75rem">
-              Job Card: <strong>{getJobCardNumber(selectedMR?.jobCard) || jobCardsWithMR.find(jc => jc._id === selectedJobCard)?.jobCardNo || "-"}</strong>
-              {selectedMR && (
-                <> | MR: <strong>{selectedMR.requisitionNo || selectedMR.mrNumber}</strong></>
-              )}
+              MR: <strong>{selectedMR.requisitionNo || selectedMR.mrNumber}</strong>
             </Text>
           </Alert>
         )}
@@ -785,42 +695,9 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
         {!isReturnMode && (
           <SectionLayout>
             <SimpleGrid columns={{ base: 1, sm: 2, md: 4 }} spacing={2} w="100%">
-              {/* Job Card Dropdown - First */}
-              <FormControl isRequired isInvalid={errors.jobCard} isDisabled={isViewMode || isEditMode}>
-                <CustomFormLabel>Job Card</CustomFormLabel>
-                {isViewMode || isEditMode ? (
-                  <CustomInput
-                    value={getJobCardNumber(selectedMR?.jobCard) || getJobCardNumber(issueData?.jobCard) || "-"}
-                    isReadOnly
-                    style={{ height: "1.5rem", fontSize: "0.75rem" }}
-                  />
-                ) : (
-                  <CustomSelect
-                    placeholder="Select Job Card"
-                    value={selectedJobCard}
-                    onChange={(e) => handleJobCardChange(e.target.value)}
-                    isLoading={dropdownsLoading}
-                    style={{ height: "1.5rem", fontSize: "0.75rem" }}
-                  >
-                    {jobCardsWithMR.map((jc) => (
-                      <option key={jc._id} value={jc._id}>
-                        {jc.jobCardNo}
-                      </option>
-                    ))}
-                  </CustomSelect>
-                )}
-                {!id && notSubmitted > 0 && (
-                  <Text fontSize="xs" color="fg.subtle" mt={1} data-testid="issue-not-submitted">
-                    {notSubmitted} more {notSubmitted > 1 ? "jobs have" : "job has"} an approved MR but {notSubmitted > 1 ? "are" : "is"} not submitted to production yet: submit in Manufacturing, Production Jobs first.
-                  </Text>
-                )}
-                {errors.jobCard && (
-                  <FormErrorMessage fontSize="xs">{errors.jobCard}</FormErrorMessage>
-                )}
-              </FormControl>
-
-              {/* Material Requisition Dropdown - Second (filtered by Job Card) */}
-              <FormControl isRequired isInvalid={errors.materialRequisition} isDisabled={isViewMode || isEditMode || !selectedJobCard}>
+              {/* Material Requisition (a work order operation's slip names its work order on the card above) */}
+              {!issueData?.workOrder && (
+              <FormControl isRequired isInvalid={errors.materialRequisition} isDisabled={isViewMode || isEditMode}>
                 <CustomFormLabel>Material Requisition</CustomFormLabel>
                 {isViewMode || isEditMode ? (
                   <CustomInput
@@ -830,7 +707,7 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
                   />
                 ) : (
                   <CustomSelect
-                    placeholder={selectedJobCard ? "Select MR" : "Select Job Card first"}
+                    placeholder="Select MR"
                     value={formData.materialRequisition}
                     onChange={(e) => {
                       handleMRChange(e.target.value);
@@ -852,6 +729,7 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
                   <FormErrorMessage fontSize="xs">{errors.materialRequisition}</FormErrorMessage>
                 )}
               </FormControl>
+              )}
 
               <DateInputField
                 label="Issue Date"
@@ -1108,8 +986,8 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
           </SectionLayout>
         </Box>
 
-        {/* Remarks */}
-        {!isReturnMode && (
+        {/* Remarks (a work order operation's slip: its card above says what it is for) */}
+        {!isReturnMode && !issueData?.workOrder && (
           <Box w="100%" mt={3}>
             <FormControl>
               <CustomFormLabel>Remarks</CustomFormLabel>
@@ -1155,7 +1033,7 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
           <CustomButton
             leftIcon={<FiX />}
             designType={3}
-            onClick={() => onClose ? onClose() : navigate("/admin/inventory/material-issue")}
+            onClick={() => onClose ? onClose() : navigate("/admin/manufacturing/material-issue")}
             style={{ height: "1.5rem", fontSize: "0.75rem" }}
           >
             {isViewMode ? "Close" : "Cancel"}

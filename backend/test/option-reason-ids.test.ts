@@ -28,14 +28,13 @@ beforeEach(async () => {
 
 const FKS = [
   'sales_order_bookings_box_style_fk', 'sales_order_bookings_label_type_fk', 'products_box_style_fk',
-  'fg_moves_reason_fk', 'stock_adjustments_reason_fk', 'customer_returns_reason_fk', 'material_requisitions_purpose_fk',
+  'stock_adjustments_reason_fk', 'customer_returns_reason_fk', 'material_requisitions_purpose_fk',
   'grn_inspection_lines_reason_fk', 'purchase_return_lines_reason_fk', 'supply_moves_reason_fk',
-  'operation_card_rows_not_accounted_reason_fk', 'operation_card_rows_over_waste_reason_fk',
 ];
 
 const OLD_COLUMNS: [string, string][] = [
   ['sales_order_bookings', 'box_style'], ['sales_order_bookings', 'label_type'], ['products', 'box_style'], ['artworks', 'nvz'],
-  ['fg_moves', 'reason_code'], ['stock_adjustments', 'reason_code'], ['customer_returns', 'reason_code'],
+  ['stock_adjustments', 'reason_code'], ['customer_returns', 'reason_code'],
   ['material_requisitions', 'purpose_category'], ['grn_inspection_lines', 'rejection_reason'], ['purchase_return_lines', 'rejection_reason'],
   ['supply_moves', 'reason'],
 ];

@@ -228,24 +228,8 @@ const ordersClosedStep: Step = {
   },
 };
 
-/**
- * Manufacturing F7: the current app kept no finished goods stock, and a dispatch now takes its pieces from the
- * finished goods store. Each order still open for dispatch gets what its moved jobs produced and did not dispatch, as
- * opening finished goods stock (the platform's FinishedGoodsOpeningService; after the orders dispatched in full are closed)
- */
-const finishedGoodsOpeningStep: Step = {
-  type: 'finished-goods-opening',
-  label: 'Moved jobs\' pieces still to dispatch: opening finished goods stock',
-  plan: (m) => {
-    const b = m.builder('finished-goods-opening', 'Moved jobs\' pieces still to dispatch: opening finished goods stock');
-    b.run('opening finished goods stock, per order, by the platform', async (tx, tenantId) => {
-      await m.platform().openingFinishedGoods(tx, tenantId);
-    });
-    return b.build();
-  },
-};
 
-export { settingsStep, gateStep, stockDocumentsStep, ordersClosedStep, finishedGoodsOpeningStep };
+export { settingsStep, gateStep, stockDocumentsStep, ordersClosedStep };
 
 /** The current app's audit log models → the moved record's collection and the platform's change-document type */
 export const AUDIT_MODELS: Record<string, [string, string]> = {
@@ -253,7 +237,7 @@ export const AUDIT_MODELS: Record<string, [string, string]> = {
   PurchaseOrder: ['purchaseorders', 'PO'], GRN: ['grns', 'GRN'], PurchaseReturn: ['purchasereturns', 'PRET'], DebitNote: ['debitnotes', 'DN'], StockAdjustment: ['stockadjustments', 'ADJ'],
   InventoryAudit: ['inventoryaudits', 'AUD'], GateEntry: ['gateentries', 'GATE'], StockTransfer: ['stocktransfers', 'TRF'], MaterialIssue: ['materialissues', 'MI'],
   OrderReceived: ['orderreceiveds', 'OR'], SalesOrderBooking: ['salesorderbookings', 'SOB'], ArtWork: ['artworks', 'AW'], JobSheetPreparation: ['jobsheetpreparations', 'JS'],
-  JobCardGenerate: ['jobcardgenerates', 'JC'], Dispatch: ['dispatches', 'DSP'], PrintingPlate: ['printingplates', 'PS'], CoatingPlate: ['coatingplates', 'PS'], DieDrawing: ['diedrawings', 'PS'],
+  Dispatch: ['dispatches', 'DSP'], PrintingPlate: ['printingplates', 'PS'], CoatingPlate: ['coatingplates', 'PS'], DieDrawing: ['diedrawings', 'PS'],
   Foils: ['foils', 'PS'], Emboss: ['embosses', 'PS'], Supplier: ['suppliers', 'SUPPLIER'], Paper: ['paper', 'ITEM'], InkAndChemical: ['inkandchemicals', 'ITEM'], Client: ['clients', 'CLIENT'],
   Product: ['products', 'PRODUCT'], Category: ['categories', 'CATEGORY'], PaperType: ['papertypes', 'PAPER_TYPE'], OrderMode: ['ordermodes', 'ORDER_MODE'], Machine: ['machines', 'MACHINE'],
   User: ['users', 'USER'], Role: ['roles', 'ROLE'], Department: ['departments', 'DEPARTMENT'], Designation: ['designations', 'DESIGNATION'],

@@ -245,15 +245,14 @@ describe('dashboard, reports and the small shared routes', () => {
     expect((await as('bina').get('/dashboard/summary-counts')).status).toBe(403);
   });
 
-  test('Pending Qty, Product-Wise Progress, the Job Card track, Set to 0 and the downloads', async () => {
+  test('Pending Qty, Product-Wise Progress, Set to 0 and the downloads', async () => {
     const pending = (await as('root').get('/report-pending-qty/pending-qty?categoryIds=&paperTypeIds=&sort=-updatedAt&status=all&page=1&limit=10')).body;
     expect(pending).toEqual({ status: true, message: 'Pending quantity report fetched successfully', data: [], pagination: { total: 0, page: 1, limit: 10, totalPages: 0, hasNextPage: false, hasPrevPage: false } });
     const progress = (await as('root').get('/report-product-progress/list?limit=5')).body;
     expect(progress).toMatchObject({ status: true, message: 'Product-wise progress fetched successfully', data: [], summary: { total: 0, clients: [] }, pagination: { total: 0 } });
-    expect((await as('root').get('/report-product-progress/job-card-track?id=0123456789abcdef01234567')).body.data).toMatchObject({ success: false, processes: [] });
     expect((await as('root').post('/report-pending-qty/set-pending-zero', { jobSheetId: '0123456789abcdef01234567', setToZeroReason: 'Testing' })).body).toMatchObject({ status: false, message: 'Job sheet not found.' });
     for (const path of ['/report-pending-qty/pending-qty-download?showClosedHistory=true', '/order-received-download/order-received?status=pending', '/report-artwork/artwork?status=all',
-      '/report-foils/foils?status=complete', '/report-die-drawing/die-drawing?status=active&fromDate=2026-10-01&toDate=2026-10-31', '/report-jobcard/job-card?status=deleted']) {
+      '/report-foils/foils?status=complete', '/report-die-drawing/die-drawing?status=active&fromDate=2026-10-01&toDate=2026-10-31']) {
       const res = await as('root').get(path);
       expect([path, res.status, res.headers['content-type']]).toEqual([path, 200, XLSX_MIME]);
     }

@@ -120,8 +120,16 @@ export class SobService {
     return this.get(ctx, id);
   }
 
-  /** The product's last approved SOB (another order's), as a repeat order takes it */
+  /**
+   * The product's last approved SOB (another order's), as a repeat order takes it: the SOB of the design approved last
+   * (its ArtWork approved, the locked one first; Rev3 §01 repeat order), else the last completed one
+   */
   private async lastApprovedOf(ctx: Ctx, productId: string, exceptOrderId: string) {
+    const approved = await ctx.tx.execute(sql`select s.id from sales_order_bookings s join orders_received o on o.id = s.order_id
+      join artworks a on a.sob_id = s.id join documents d on d.id = a.id
+      where o.product_id = ${productId} and s.order_id <> ${exceptOrderId} and d.status = 'approved'
+      order by a.locked_at desc nulls last, a.approved_at desc nulls last limit 1`);
+    if (approved.rows.length) return this.get(ctx, String((approved.rows[0] as { id: string }).id));
     const [row] = await ctx.tx.select({ id: salesOrderBookings.id }).from(salesOrderBookings)
       .innerJoin(ordersReceived, eq(ordersReceived.id, salesOrderBookings.orderId)).innerJoin(documents, eq(documents.id, salesOrderBookings.id))
       .where(and(eq(ordersReceived.productId, productId), eq(documents.status, 'complete'), ne(salesOrderBookings.orderId, exceptOrderId)))

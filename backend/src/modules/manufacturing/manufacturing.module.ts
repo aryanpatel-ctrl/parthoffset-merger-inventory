@@ -1,283 +1,196 @@
 import { Module, OnModuleInit } from '@nestjs/common';
 import { z } from 'zod';
-import { zId } from '../../common/fields';
 import { DocumentTypeRegistry } from '../../core/documents/document-types';
 import { defineLifecycle } from '../../core/documents/lifecycle';
 import { SettingsService } from '../../core/settings/settings.service';
 import { MastersModule } from '../masters/masters.module';
+import { DEFAULT_GLUE_RATES } from '../production/domain/glue-rules';
 import { ProcessStepsModule } from '../process-steps/process-steps.module';
 import { ProductionModule } from '../production/production.module';
-import { StockModule } from '../stock/stock.module';
 import { MrJobHooks } from '../stock/mr-job-hooks';
-import { JC } from '../production/production-types';
-import { DESK_TIME_CHECK, ENFORCE_TIME_LOGS, FINAL_ENTRY_FLOOR_USE, OperationCardService, START_NEEDS_FLOOR_SHARE, WASTE_OVER_ALLOWANCE } from './operation-card.service';
-import { ProductionPlanService } from './production-plan.service';
-import { OperationReadinessService, START_EACH_OPERATION } from './operation-readiness.service';
-import { OPC, ProductionJobService, REOPEN_CLOSED, CLOSE_NEEDS_LEFTOVERS_BACK, SUBMIT_NEEDS_STOCK_COMPLETE } from './production-job.service';
-import { EXTRA_PIECES, FG_QC_SKIP_CATEGORIES, OVER_PRODUCTION_PCT, PRD, ProductionReceiptService, REWORK_COST_IN_FG } from './production-receipt.service';
-import { ReworkService } from './rework.service';
-import { ALLOW_OVERTIME, FLOOR_SUPPLY_ON_SUBMIT, MINS_BETWEEN_OPERATIONS, MachinePlanningService, JOB_WORK_DAYS, NO_SLOT, NO_SLOT_ACTIONS, PLANNING_DAYS, PLAN_ON_SUBMIT, PRODUCTION_ON_HOLIDAYS, STOP_RELEASES_BOOKINGS, WORKING_DAYS } from './machine-planning.service';
-import { ProductionPriorityService } from './production-priority.service';
-import { MachineScreenService } from './machine-screen.service';
-import { JobHoldsService } from './job-holds.service';
-import { PQC, ProcessQualityService } from './process-quality.service';
-import { IPQC, QcRequestService } from './qc-request.service';
-import { FirstPieceService } from './first-piece.service';
-import { JobReconciliationService } from './job-reconciliation.service';
-import { WTR, WipTransferService } from './wip-transfer.service';
-import { QcCheckListService } from './qc-check-list.service';
-import { JobWorkService, JWC } from './job-work.service';
-import { SCO, SCR, SubcontractingService } from './subcontracting.service';
-import { RJN, RejectionNoteService } from './rejection-note.service';
-import { FgPackService } from './fg-pack.service';
-import { LCL, LossClaimService } from './loss-claim.service';
-import { SCRAP_ITEM, ScrapService, SCS } from './scrap.service';
-import { FGM, FgStockService } from './fg-stock.service';
-import { PlanSideService } from './plan-side.service';
-import { FgQualityService, FQC, FG_QC_NOT_BY_RECEIVER } from './fg-quality.service';
-import { FinishedGoodsOpeningService } from './fg-opening.service';
-import { DowntimeService, DTE } from './downtime.service';
-import { CHECK_ACTIONS, CHECK_BY, CHECK_BY_WAYS, CHECK_MISSING, CHECK_REJECTED, PROCESS_FLOW, PROCESS_FLOW_FROM } from './domain/in-process-check';
-import { QC_COUNTS_ONLY } from './domain/qc-readings';
-import { JobCostService } from './job-cost.service';
-import { ManufacturingReportsService } from './manufacturing-reports.service';
+import { StockModule } from '../stock/stock.module';
+import { JobPlanService } from './job-plan.service';
+import { ScheduleService } from './schedule.service';
+import { DowntimeService } from './downtime.service';
+import { InProcessQcService } from './in-process-qc.service';
+import { CompletionService } from './completion.service';
+import { FloorMaterialService } from './floor-material.service';
+import { JobWorkService } from './job-work.service';
+import { ShopFloorService } from './shop-floor.service';
+import { WorkOrderService } from './work-order.service';
+import { NEXT_STARTS, RELEASE_LATE_RULES, TOOL_KINDS } from './domain/work-order-rules';
+import { DOWNTIME, FG_RECEIPT, FINAL_QC, GLUE_RATES, JOB_PLAN, JOB_WORK, JOB_PLAN_ALLOWANCE, MAKER_MAY_APPROVE, NEXT_STEP_STARTS, PLACE_AFTER_DONE, START_WAITS_FOR_FLOOR, RELEASE_AFTER_DAYS, RELEASE_LATE, RELEASE_TOOLS, STANDARD_PRODUCTION_DAYS, WORK_ORDER, QC_EVERY_PROCESS, FIRST_SHEET_AT_START } from './manufacturing-types';
 
 /**
- * Manufacturing, rebuilt on ERPNext's flow (backend/docs/manufacturing-erp-flow.md): a Job Card as the Work Order once
- * submitted to production, and its Operation Cards. Above production, process steps and stock: it asks them, none knows of it
+ * Manufacturing, built again from scratch one step at a time (owner 2026-12-24; backend/docs/manufacturing-plan-2026-12-24.md,
+ * the owner's PDF "Job sheet to shop floor"). Step 1: the Job Plan from a completed Job Sheet; step 2: the Work Order
+ * from an approved plan, with its process orders and its one MR
  */
 @Module({
   imports: [MastersModule, ProductionModule, ProcessStepsModule, StockModule],
-  providers: [OperationReadinessService, ProductionPlanService, QcCheckListService, ProcessQualityService, JobHoldsService, ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService, DowntimeService, JobCostService, ManufacturingReportsService, ReworkService, MachinePlanningService, MachineScreenService, ProductionPriorityService, JobWorkService, ScrapService, FgStockService, PlanSideService, SubcontractingService, RejectionNoteService, LossClaimService, FgPackService, QcRequestService, WipTransferService, FirstPieceService, JobReconciliationService],
-  exports: [OperationReadinessService, ProductionPlanService, QcCheckListService, ProcessQualityService, JobHoldsService, ProductionJobService, OperationCardService, ProductionReceiptService, FgQualityService, FinishedGoodsOpeningService, DowntimeService, JobCostService, ManufacturingReportsService, ReworkService, MachinePlanningService, MachineScreenService, ProductionPriorityService, JobWorkService, ScrapService, FgStockService, PlanSideService, SubcontractingService, RejectionNoteService, LossClaimService, FgPackService, QcRequestService, WipTransferService, FirstPieceService, JobReconciliationService],
+  providers: [JobPlanService, WorkOrderService, ScheduleService, ShopFloorService, InProcessQcService, JobWorkService, DowntimeService, FloorMaterialService, CompletionService],
+  exports: [JobPlanService, WorkOrderService, ScheduleService, ShopFloorService, InProcessQcService, JobWorkService, DowntimeService, FloorMaterialService, CompletionService],
 })
 export class ManufacturingModule implements OnModuleInit {
-  constructor(private readonly types: DocumentTypeRegistry, private readonly settings: SettingsService, private readonly mrHooks: MrJobHooks, private readonly opcs: OperationCardService) {}
+  constructor(
+    private readonly types: DocumentTypeRegistry, private readonly settings: SettingsService,
+    private readonly workOrders: WorkOrderService, private readonly mrHooks: MrJobHooks,
+  ) {}
 
   onModuleInit(): void {
-    // A job's paper goes back to the store only while still blank (owner 2026-12-12): what its steps took was used
-    this.mrHooks.onReturnable(JC, async (ctx, jobId) => {
-      const p = await this.opcs.paperUse(ctx, jobId);
-      return p.itemIds.length ? [{ itemIds: p.itemIds, most: p.blank, why: `its steps used ${p.taken} of the ${p.issued} issued (printed or wasted there)` }] : [];
+    this.settings.define({
+      key: QC_EVERY_PROCESS, label: 'In-process QC: every process is checked (the first sheet in house, each lot it makes, before it goes on), or only as each process asks on the Process Master',
+      schema: z.boolean(), default: false, scopes: ['tenant', 'company', 'plant'],
     });
-    // Operation Cards (ERPNext: Job Card): made open at the job's submit; work in progress once started on its machine or
-    // from its first entry; on hold while paused (its runs not entered yet); completed by its final entry (back with its
-    // reversal); cancelled when the job goes back to open. OperationCardService.settle keeps it right
+    this.settings.define({
+      key: FIRST_SHEET_AT_START, label: 'In-process QC: the first sheet is checked at Start (its result in the Start dialog; it starts once a first sheet passes), or after it starts',
+      schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'],
+    });
+    this.settings.define({
+      key: JOB_PLAN_ALLOWANCE, label: 'A Job Plan counts losses as the Job Sheet\'s wastage (one combined allowance), or by each step\'s yield and setup loss',
+      schema: z.enum(['job_sheet', 'steps']), default: 'job_sheet', scopes: ['tenant', 'company', 'plant'],
+    });
+    this.settings.define({
+      key: MAKER_MAY_APPROVE, label: 'The one who made a Job Plan may approve it too', schema: z.boolean(), default: false, scopes: ['tenant', 'company', 'plant'],
+    });
+    this.settings.define({
+      key: GLUE_RATES, label: 'Pasting glue by the glue seam: the bead width (mm), wet glue a m² of bead (g/m²) and the glue flap added to the carton height (mm)',
+      schema: z.object({ beadWidthMm: z.number().positive().max(50), gsm: z.number().positive().max(1000), flapMm: z.number().min(0).max(200) }).strict(),
+      default: DEFAULT_GLUE_RATES, scopes: ['tenant', 'company', 'plant'],
+    });
+    // Job Plans: draft (the route and figures change, worked out on each save) → approved (frozen) → cancelled with a reason
     this.types.register({
-      type: OPC,
-      label: 'Operation Card',
+      type: JOB_PLAN,
+      label: 'Job Plan',
       readRights: ['jobcardgenerate_read'],
-      numberPattern: 'OPC-{YYYY}-{####}',
+      numberPattern: 'JP-{YYYY}-{####}',
       lifecycle: defineLifecycle({
-        initial: 'open',
+        initial: 'draft',
         closed: ['cancelled'],
         actions: {
-          start: { from: ['open'], to: 'work_in_progress', label: 'start' },
-          hold: { from: ['work_in_progress'], to: 'on_hold', label: 'pause' },
-          resume: { from: ['on_hold'], to: 'work_in_progress', label: 'resume' },
-          unstart: { from: ['work_in_progress', 'on_hold'], to: 'open', label: 'back to open' },
-          complete: { from: ['work_in_progress', 'on_hold'], to: 'completed', label: 'complete' },
-          reopen: { from: ['completed'], to: 'work_in_progress', label: 're-open', requiresReason: true },
-          cancel: { from: ['open'], to: 'cancelled', label: 'cancel', requiresReason: true },
-          // Back with its job's re-open after a close cancelled it untouched (F8)
-          restore: { from: ['cancelled'], to: 'open', label: 'restore', requiresReason: true },
+          approve: { from: ['draft'], to: 'approved', label: 'approve' },
+          cancel: { from: ['draft', 'approved'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
         },
       }),
     });
-    // D2 (owner 2026-11-05 kept): no job is submitted short of material; off, a shortage only warns (ERPNext's default)
-    // Production Receipts (ERPNext: a Manufacture stock entry): posted; cancelled (its postings reversed) while its goods are untouched
-    this.types.register({
-      type: PRD,
-      label: 'Production Receipt',
-      readRights: ['jobcardgenerate_read'],
-      numberPattern: 'PRD-{YYYY}-{####}',
-      // Owner 2026-12-02 (ERPNext: Finish makes a draft Manufacture entry): a draft first, its Submit posts it
-      lifecycle: defineLifecycle({ initial: 'draft', closed: ['cancelled'], actions: {
-        submit: { from: ['draft'], to: 'posted', label: 'submit' },
-        cancel: { from: ['draft', 'posted'], to: 'cancelled', label: 'cancel', requiresReason: true },
-      } }),
+    this.settings.define({
+      key: STANDARD_PRODUCTION_DAYS, label: 'Standard production days: a work order\'s material is needed this many days before its due date (the need-by date proposed)',
+      schema: z.number().int().min(0).max(365), default: 7, scopes: ['tenant', 'company', 'plant'],
     });
-    // Downtime Entries (F9; ERPNext: Downtime Entry): running while the machine is down (no end yet), ended once it has
-    // one; cancelled with a reason
+    // Release (PDF page 8): plates Ready at release, the die and blocks before their operation; a day for final
+    // inspection and dispatch; a late finish shown, not stopping (the planner raises the priority or sales agree a date)
+    this.settings.define({
+      // Released operation by operation (owner 2026-12-24): each checks its own tools, so every kind by default
+      key: RELEASE_TOOLS, label: 'Release: the tools that must be Ready when their operation is released (the others before it starts)',
+      schema: z.array(z.enum(TOOL_KINDS)).max(TOOL_KINDS.length), default: [...TOOL_KINDS], scopes: ['tenant', 'company', 'plant'],
+    });
+    this.settings.define({
+      key: RELEASE_AFTER_DAYS, label: 'Release: days after the last operation for final inspection and dispatch (the finish compared with the due date)',
+      schema: z.number().int().min(0).max(60), default: 1, scopes: ['tenant', 'company', 'plant'],
+    });
+    this.settings.define({
+      key: RELEASE_LATE, label: 'Release: a work order finishing after its due date is released with it shown (allow) or kept back (stop)',
+      schema: z.enum(RELEASE_LATE_RULES), default: 'allow', scopes: ['tenant', 'company', 'plant'],
+    });
+    // One operation at a time on the floor (owner 2026-12-24): the next starts once the one before is finished
+    this.settings.define({
+      key: NEXT_STEP_STARTS, label: 'Shop Floor: the next operation starts once the one before is finished (finished), or once it has good output (output)',
+      schema: z.enum(NEXT_STARTS), default: 'finished', scopes: ['tenant', 'company', 'plant'],
+    });
+    // Owner 2026-12-25: the next operation is placed on the Shop Floor (and released) only once the one before is finished and its QC passed
+    this.settings.define({
+      key: PLACE_AFTER_DONE, label: 'Shop Floor: an operation is placed and released once every operation before it is finished and its QC passed (off: placed and released ahead, in route order)',
+      schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'],
+    });
+    // Owner 2026-12-25: the start waits until the floor has what the step uses from it (off: it starts, entries use what is there)
+    this.settings.define({
+      key: START_WAITS_FOR_FLOOR, label: 'Shop Floor: an operation starts once the production floor has the inks, coatings and glue it still needs',
+      schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'],
+    });
+    // Work Orders (PDF page 4): created → material pending (its MR sent to procurement; back when the MR is cancelled) →
+    // ready to schedule (every MR line fully reserved, its button) → released (the release checks, page 8) →
+    // running (its first operation started, pages 10-11) → the later statuses come with their steps; cancelled with a reason (its draft MR with it)
     this.types.register({
-      type: DTE,
-      label: 'Downtime Entry',
+      type: WORK_ORDER,
+      label: 'Work Order',
       readRights: ['jobcardgenerate_read'],
-      numberPattern: 'DTE-{YYYY}-{####}',
+      numberPattern: 'WO-{YYYY}-{####}',
       lifecycle: defineLifecycle({
-        initial: 'running',
-        closed: ['ended', 'cancelled'],
+        initial: 'created',
+        closed: ['cancelled', 'closed'],
         actions: {
-          end: { from: ['running'], to: 'ended', label: 'end' },
-          cancel: { from: ['running', 'ended'], to: 'cancelled', label: 'cancel', requiresReason: true },
+          send_mr: { from: ['created'], to: 'material_pending', label: 'send the MR of' },
+          // Every MR line fully reserved: its one button (PDF page 24 Scheduling gate)
+          ready: { from: ['material_pending'], to: 'ready_to_schedule', label: 'make ready to schedule' },
+          mr_back: { from: ['material_pending', 'ready_to_schedule'], to: 'created', label: 'take back the MR of', requiresReason: true },
+          // Every release check passed (PDF page 8), by the production manager's right; back to scheduling with why
+          release: { from: ['ready_to_schedule'], to: 'released', label: 'release' },
+          unrelease: { from: ['released'], to: 'ready_to_schedule', label: 'take back to scheduling', requiresReason: true },
+          // Its first operation started on the shop floor (PDF page 10)
+          start: { from: ['released'], to: 'running', label: 'start' },
+          // Step 13: completed (every operation done, its pieces received) → closed (every receipt decided by Final QC)
+          complete: { from: ['running'], to: 'completed', label: 'complete' },
+          close: { from: ['completed'], to: 'closed', label: 'close' },
+          cancel: { from: ['created', 'material_pending', 'ready_to_schedule', 'released'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
         },
       }),
     });
-    // Job Work Challans (section 5; GST Rule 55): sent to the job worker; partly received; received (all back or used up
-    // there), and back as an inward is cancelled; cancelled with a reason while nothing came back
+    // Finished goods receipts (step 13): posted (waiting for Final QC) → checked; cancelled with why while waiting
     this.types.register({
-      type: JWC,
-      label: 'Job Work Challan',
+      type: FG_RECEIPT,
+      label: 'Finished Goods Receipt',
       readRights: ['jobcardgenerate_read'],
-      numberPattern: 'JWC-{YYYY}-{####}',
+      numberPattern: 'FGR-{YYYY}-{####}',
       lifecycle: defineLifecycle({
-        // Owner 2026-11-26: a draft first (nothing moves), sent by its Submit
+        initial: 'posted',
+        closed: ['checked', 'cancelled'],
+        actions: {
+          check: { from: ['posted'], to: 'checked', label: 'decide the Final QC of' },
+          cancel: { from: ['posted'], to: 'cancelled', label: 'cancel', requiresReason: true },
+        },
+      }),
+    });
+    this.settings.define({
+      key: FINAL_QC, label: 'A work order\'s finished goods wait for Final QC before they may be dispatched (off: they come in usable)',
+      schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'],
+    });
+    // Job work orders (step 10; PDF page 13): draft (changed, cancelled with why) → sent on its challan → closed once
+    // nothing is outside and QC has taken every receipt
+    this.types.register({
+      type: JOB_WORK,
+      label: 'Job Work Order',
+      readRights: ['jobcardgenerate_read'],
+      numberPattern: 'JWO-{YYYY}-{####}',
+      lifecycle: defineLifecycle({
         initial: 'draft',
-        closed: ['received', 'cancelled'],
+        closed: ['closed', 'cancelled'],
         actions: {
-          submit: { from: ['draft'], to: 'sent', label: 'send' },
-          part_back: { from: ['sent', 'received'], to: 'partly_received', label: 'receive part' },
-          all_back: { from: ['sent', 'partly_received'], to: 'received', label: 'receive all' },
-          none_back: { from: ['partly_received', 'received'], to: 'sent', label: 'take the inward back' },
-          cancel: { from: ['draft', 'sent'], to: 'cancelled', label: 'cancel', requiresReason: true },
+          send: { from: ['draft'], to: 'sent', label: 'send' },
+          close: { from: ['sent'], to: 'closed', label: 'close' },
+          cancel: { from: ['draft'], to: 'cancelled', label: 'cancel', requiresReason: true },
         },
       }),
     });
-    // Subcontracting Orders (ERPNext's, owner 2026-12-02, no BOM): Draft → Open, then the status follows what went and
-    // what came back (ERPNext's update_status); Closed by hand and Re-opened; Cancelled while nothing went
-    const live = ['open', 'partial_material_transferred', 'material_transferred', 'partially_received', 'completed'];
+    // Machine breakdowns (step 11; PDF page 14): Open > Under repair > Tested > Released > Closed; cancelled while open
     this.types.register({
-      type: SCO, label: 'Subcontracting Order', readRights: ['jobcardgenerate_read'], numberPattern: 'SCO-{YYYY}-{####}',
-      lifecycle: defineLifecycle({
-        initial: 'draft', closed: ['cancelled'],
-        actions: {
-          submit: { from: ['draft'], to: 'open', label: 'submit' },
-          ...Object.fromEntries(live.map((to) => [`to_${to}`, { from: live.filter((x) => x !== to), to, label: `move to ${to.replace(/_/g, ' ')}` }])),
-          close: { from: live, to: 'closed', label: 'close', requiresReason: true },
-          reopen: { from: ['closed'], to: 'open', label: 're-open' },
-          cancel: { from: ['draft', 'open'], to: 'cancelled', label: 'cancel', requiresReason: true },
-        },
-      }),
-    });
-    // Subcontracting Receipts: a draft moves nothing; Submit (Completed) records the inwards and their QC; Cancelled
-    this.types.register({
-      type: SCR, label: 'Subcontracting Receipt', readRights: ['jobcardgenerate_read'], numberPattern: 'SCR-{YYYY}-{####}',
-      lifecycle: defineLifecycle({
-        initial: 'draft', closed: ['cancelled'],
-        actions: {
-          submit: { from: ['draft'], to: 'completed', label: 'submit' },
-          cancel: { from: ['draft', 'completed'], to: 'cancelled', label: 'cancel', requiresReason: true },
-        },
-      }),
-    });
-    // Rejection Notes (owner 2026-12-04): QC's rejected job work decided (rework, scrap, waste); Submitted; Cancelled
-    this.types.register({
-      type: RJN, label: 'Rejection Note', readRights: ['jobcardgenerate_read'], numberPattern: 'RJN-{YYYY}-{####}',
-      lifecycle: defineLifecycle({
-        initial: 'draft', closed: ['cancelled'],
-        actions: {
-          submit: { from: ['draft'], to: 'submitted', label: 'submit' },
-          cancel: { from: ['draft', 'submitted'], to: 'cancelled', label: 'cancel', requiresReason: true },
-        },
-      }),
-    });
-    // Loss Claims (owner 2026-12-13): what a job worker lost, claimed: Submitted (sent), Settled (how it ended); Cancelled
-    this.types.register({
-      type: LCL, label: 'Loss Claim', readRights: ['jobcardgenerate_read'], numberPattern: 'LCL-{YYYY}-{####}',
-      lifecycle: defineLifecycle({
-        initial: 'draft', closed: ['settled', 'cancelled'],
-        actions: {
-          submit: { from: ['draft'], to: 'submitted', label: 'submit' },
-          settle: { from: ['submitted'], to: 'settled', label: 'settle' },
-          cancel: { from: ['draft', 'submitted'], to: 'cancelled', label: 'cancel', requiresReason: true },
-        },
-      }),
-    });
-    // Scrap Sales: posted (scrap out of the yard), cancelled with a reason (back in)
-    this.types.register({
-      type: SCS, label: 'Scrap Sale', readRights: ['jobcardgenerate_read'], numberPattern: 'SCS-{YYYY}-{####}',
-      lifecycle: defineLifecycle({ initial: 'posted', closed: ['cancelled'], actions: { cancel: { from: ['posted'], to: 'cancelled', label: 'cancel', requiresReason: true } } }),
-    });
-    // Finished goods written off or moved to another order (owner 2026-11-22; SAP 551 / 413): posted; cancelled with a reason
-    this.types.register({
-      type: FGM, label: 'Finished Goods Move', readRights: ['stock_read', 'jobcardgenerate_read'], numberPattern: 'FGM-{YYYY}-{####}',
-      lifecycle: defineLifecycle({ initial: 'posted', closed: ['cancelled'], actions: { cancel: { from: ['posted'], to: 'cancelled', label: 'cancel', requiresReason: true } } }),
-    });
-    // FG Quality Checks (ERPNext: Quality Inspection; SAP: the usage decision): decided; cancelled while its stock is untouched
-    this.types.register({
-      type: FQC,
-      label: 'FG Quality Check',
+      type: DOWNTIME,
+      label: 'Machine Downtime',
       readRights: ['jobcardgenerate_read'],
-      numberPattern: 'FQC-{YYYY}-{####}',
-      lifecycle: defineLifecycle({ initial: 'decided', closed: ['cancelled'], actions: { cancel: { from: ['decided'], to: 'cancelled', label: 'cancel', requiresReason: true } } }),
-    });
-    // In-process quality checks (J5; ERPNext: Quality Inspection, In Process): decided (accepted or rejected); cancelled
-    this.types.register({
-      type: PQC,
-      label: 'In-process Quality Check',
-      readRights: ['jobcardgenerate_read'],
-      numberPattern: 'PQC-{YYYY}-{####}',
-      lifecycle: defineLifecycle({ initial: 'decided', closed: ['cancelled'], actions: { cancel: { from: ['decided'], to: 'cancelled', label: 'cancel', requiresReason: true } } }),
-    });
-    // The final flow (owner 2026-12-14): a step's Complete asks QC for its batch (IPQC Request: Pending → Inspected;
-    // Cancelled with its entry), and accepted output moves on a WIP Transfer (In Transit → Received; Cancelled in transit)
-    this.types.register({
-      type: IPQC, label: 'IPQC Request', readRights: ['jobcardgenerate_read'], numberPattern: 'IPQC-{YYYY}-{####}',
+      numberPattern: 'MDT-{YYYY}-{####}',
       lifecycle: defineLifecycle({
-        initial: 'pending', closed: ['cancelled'],
+        initial: 'open',
+        closed: ['closed', 'cancelled'],
         actions: {
-          inspect: { from: ['pending'], to: 'inspected', label: 'inspect' },
-          reopen: { from: ['inspected'], to: 'pending', label: 'reopen' },
-          cancel: { from: ['pending'], to: 'cancelled', label: 'cancel', requiresReason: true },
+          repair: { from: ['open'], to: 'under_repair', label: 'start the repair of' },
+          test: { from: ['under_repair'], to: 'tested', label: 'test' },
+          // PDF page 17: a failed test sends it back to repair (with what failed)
+          fail: { from: ['tested'], to: 'under_repair', label: 'send back to repair', requiresReason: true },
+          release: { from: ['tested'], to: 'released', label: 'release' },
+          close: { from: ['released'], to: 'closed', label: 'close' },
+          cancel: { from: ['open'], to: 'cancelled', label: 'cancel', requiresReason: true },
         },
       }),
     });
-    this.types.register({
-      type: WTR, label: 'WIP Transfer', readRights: ['jobcardgenerate_read'], numberPattern: 'WTR-{YYYY}-{####}',
-      lifecycle: defineLifecycle({
-        initial: 'in_transit', closed: ['received', 'cancelled'],
-        actions: {
-          receive: { from: ['in_transit'], to: 'received', label: 'receive' },
-          cancel: { from: ['in_transit'], to: 'cancelled', label: 'cancel', requiresReason: true },
-        },
-      }),
-    });
-    this.settings.define({ key: PROCESS_FLOW, label: 'Each process: Complete raises an IPQC Request for its output; QC splits it into accepted, rejected, rework and on hold; accepted output goes to the next step on a WIP Transfer the next step receives (off: QC counts what the step made, and the next step takes accepted output straight away)', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'] });
-    this.settings.define({ key: PROCESS_FLOW_FROM, label: 'The final flow applies to entries made from this moment: earlier entries count as checked and handed on to the next step, as before (empty: every entry)', schema: z.string().datetime({ offset: true }).nullable(), default: null, scopes: ['tenant', 'company', 'plant'] });
-    // D7: every category's finished pieces are checked until the owner says which skip it
-    this.settings.define({ key: FLOOR_SUPPLY_ON_SUBMIT, label: 'A job sent to production asks the store for the floor items (glue, CMYK, varnish) the Production Floor lacks: a draft Store → Floor transfer', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'] });
-    this.settings.define({ key: FG_QC_NOT_BY_RECEIVER, label: 'The one who received the finished pieces may not decide their QC (someone else inspects)', schema: z.boolean(), default: false, scopes: ['tenant', 'company', 'plant'] });
-    this.settings.define({ key: FG_QC_SKIP_CATEGORIES, label: 'The categories whose finished pieces skip their QC (none: every category is checked)', schema: z.array(zId()).max(500), default: [], scopes: ['tenant', 'company', 'plant'] });
-    // ERPNext's over production allowance: 0 until the owner sets it
-    // F11 (ERPNext: Add Corrective Operation Cost in Finished Good Valuation): rework time in the finished goods' value
-    this.settings.define({ key: REWORK_COST_IN_FG, label: 'Rework time (corrective and rework cards) is in the finished goods\' value', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'] });
-    // F12 (ERPNext: capacity planning): the plant's working days, and a job's steps booked on their machines at its submit
-    this.settings.define({ key: WORKING_DAYS, label: 'The plant\'s working days (0 Sunday … 6 Saturday)', schema: z.array(z.number().int().min(0).max(6)).max(7), default: [1, 2, 3, 4, 5, 6], scopes: ['tenant', 'company', 'plant'] });
-    // ERPNext's Disable Capacity Planning, the other way round (on: capacity planning is done): one setting, not two
-    this.settings.define({ key: PLAN_ON_SUBMIT, label: 'Capacity Planning (ERPNext: Disable Capacity Planning off): a job\'s steps are booked on their workstations when it is submitted to production', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'] });
-    this.settings.define({ key: REOPEN_CLOSED, label: 'Re-open closed jobs: a closed job may be re-opened with a reason (off: closed is final)', schema: z.boolean(), default: false, scopes: ['tenant', 'company', 'plant'] });
-    this.settings.define({ key: CLOSE_NEEDS_LEFTOVERS_BACK, label: 'A job is closed only once what its work in process still holds unused went back (Return leftovers first); off: it stays, returned after the close', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'] });
-    this.settings.define({ key: MINS_BETWEEN_OPERATIONS, label: 'Time Between Operations (Mins): a job\'s next step is booked this long after the one it takes from, and a card this long after another job\'s booking it meets on the workstation (0: none)', schema: z.number().int().min(0).max(1440), default: 10, scopes: ['tenant', 'company', 'plant'] });
-    this.settings.define({ key: ALLOW_OVERTIME, label: 'Allow Overtime: booking ignores the workstation\'s working hours and holidays (a card runs round the clock, every day, as ERPNext)', schema: z.boolean(), default: false, scopes: ['tenant', 'company', 'plant'] });
-    this.settings.define({ key: PRODUCTION_ON_HOLIDAYS, label: 'Allow Production on Holidays: the Holiday List\'s days and the days off are booked as working days', schema: z.boolean(), default: false, scopes: ['tenant', 'company', 'plant'] });
-    // Owner 2026-12-01: no free slot only warns unless the plant says refuse (ERPNext's CapacityError)
-    this.settings.define({ key: NO_SLOT, label: 'If no time slot is found within Capacity Planning For (Days): warn (the step is not booked, said at submit and on the job) or refuse (ERPNext: CapacityError, nothing is booked)', schema: z.enum(NO_SLOT_ACTIONS), default: 'warn', scopes: ['tenant', 'company', 'plant'] });
-    // Owner 2026-12-01 (bug 6): a stopped job frees its machines; its re-open books its steps again
-    this.settings.define({ key: STOP_RELEASES_BOOKINGS, label: 'Stop releases bookings: a stopped job\'s steps are taken off their workstations, and booked again when it is re-opened', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'] });
-    this.settings.define({ key: JOB_WORK_DAYS, label: 'Job Work Days: how many days a job worker keeps a step\'s work before it is back (the plan books the next step after them; a sent challan\'s Due Back instead)', schema: z.number().int().min(0).max(365), default: 3, scopes: ['tenant', 'company', 'plant'] });
-    this.settings.define({ key: PLANNING_DAYS, label: 'Capacity Planning For (Days): how far ahead a step is booked', schema: z.number().int().min(1).max(366), default: 30, scopes: ['tenant', 'company', 'plant'] });
-    // The item a job's waste goes into the scrap yard as (made once, "Paper scrap" in Kg, when none is set)
-    this.settings.define({ key: SCRAP_ITEM, label: 'The item a job\'s waste goes into the scrap yard as', schema: zId().nullable(), default: null, scopes: ['tenant'] });
-    // Overs (owner 2026-11-26: at 0% the good pieces beyond the job's quantity could not be received at all): a print
-    // run gives a few more than asked, so 5% unless the factory says otherwise
-    // Owner 2026-12-13: the pieces beyond the order and its overs are kept in finished goods (before: they vanished)
-    this.settings.define({ key: EXTRA_PIECES, label: 'Pieces the last step gave beyond the order and its overs: into finished goods as kept in finished goods with the order\'s stock, not counted as received (stock), or not received (off)', schema: z.enum(['stock', 'off']), default: 'stock', scopes: ['tenant', 'company', 'plant'] });
-    this.settings.define({ key: OVER_PRODUCTION_PCT, label: 'Overproduction Percentage For Work Order: a job may receive this % more pieces than its production quantity (overs)', schema: z.number().min(0).max(100), default: 5, scopes: ['tenant', 'company', 'plant'] });
-    // ERPNext's Enforce Time Logs: off, as before (a card may be completed with no minutes)
-    this.settings.define({ key: ENFORCE_TIME_LOGS, label: 'Enforce Time Logs: an Operation Card is completed only with its time (its entries\' minutes or a run on its machine)', schema: z.boolean(), default: false, scopes: ['tenant', 'company', 'plant'] });
-    // Owner 2026-12-13: the inks, varnish and glue a step used are said on its final entry (0 when none), never left out
-    this.settings.define({ key: START_NEEDS_FLOOR_SHARE, label: 'Start needs the step\'s share of its floor materials (inks, varnish, glue) on the Production Floor, not just some (off: any amount lets it start)', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'] });
-    this.settings.define({ key: FINAL_ENTRY_FLOOR_USE, label: 'A step\'s final entry says how much of each floor material it uses (inks, varnish, glue) was used, 0 when none', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'] });
-    // D6: waste above a step's allowance warns and asks a reason, or is refused
-    this.settings.define({ key: DESK_TIME_CHECK, label: 'One operator or one machine is never booked for more time on a date and shift than the shift has (stop), or it is let be (off)', schema: z.enum(['stop', 'off']), default: 'stop', scopes: ['tenant', 'company', 'plant'] });
-    this.settings.define({ key: WASTE_OVER_ALLOWANCE, label: 'Waste above a step\'s allowance: allow it (shown as over), or block it', schema: z.enum(['warn', 'block']), default: 'warn', scopes: ['tenant', 'company', 'plant'] });
-    // Owner 2026-11-19: an operation starts on its own needs (cutting runs while the ink is still coming)
-    // Owner 2026-11-21 (ERPNext: Stock Settings' Action if Quality Inspection is not submitted / is rejected, both Stop)
-    this.settings.define({ key: CHECK_MISSING, label: 'A step whose process needs an in-process quality check, not checked yet: its output waits for the check (stop), or goes on with a warning (warn)', schema: z.enum(CHECK_ACTIONS), default: 'stop', scopes: ['tenant', 'company', 'plant'] });
-    this.settings.define({ key: CHECK_REJECTED, label: 'A step whose in-process quality check is rejected: its output waits for a new accepted check (stop), or goes on with a warning (warn)', schema: z.enum(CHECK_ACTIONS), default: 'stop', scopes: ['tenant', 'company', 'plant'] });
-    this.settings.define({ key: QC_COUNTS_ONLY, label: 'Quality checks ask only how many passed and how many failed (no check list readings or sample size); off: each check list parameter is read', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'] });
-    this.settings.define({ key: CHECK_BY, label: 'An in-process quality check counts what it accepted and rejected of what the step made, only the accepted go on and the rejected wait for a Rejection Note (quantity); or judges the whole card (whole)', schema: z.enum(CHECK_BY_WAYS), default: 'quantity', scopes: ['tenant', 'company', 'plant'] });
-    this.settings.define({ key: START_EACH_OPERATION, label: 'An operation starts when its own materials and tools are ready (off: a job starts only when all its material is in stock)', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'] });
-    this.settings.define({ key: SUBMIT_NEEDS_STOCK_COMPLETE, label: 'A Job Card is submitted to production only when its MR is Stock Complete (off: a shortage only warns)', schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'] });
+    this.workOrders.hookInto(this.mrHooks);
   }
 }

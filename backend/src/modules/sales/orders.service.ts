@@ -504,7 +504,10 @@ export class OrdersService {
     if (why.length < 5) throw new DomainError('Say why the order is closed short (at least 5 characters)', 422);
     const order = await this.get(ctx, id);
     if (order.status !== 'complete') throw new DomainError(`${order.number} is ${order.status}: an order is closed short while it is complete`, 409);
-    const running = (await this.docs.openSuccessors(ctx, id)).filter((o) => ['not_started', 'in_process', 'stopped'].includes(o.status));
+    // Still in production: an old Job Card's statuses, or a Work Order not completed yet (run 2026-12-25: a running
+    // Work Order let its order be closed short)
+    const running = (await this.docs.openSuccessors(ctx, id)).filter((o) => ['not_started', 'in_process', 'stopped'].includes(o.status)
+      || (o.docType === 'WO' && ['created', 'material_pending', 'ready_to_schedule', 'released', 'running'].includes(o.status)));
     if (running.length) throw new DomainError(`Can't close ${order.number}: ${running.map((o) => `${o.label} (${o.status.replace(/_/g, ' ')})`).join(', ')} is still in production for it. Close that job first`, 409);
     await this.docs.transition(ctx, { id, action: 'close', reason: `Closed short: ${why}` });
     return this.get(ctx, id);
@@ -527,9 +530,16 @@ export class OrdersService {
   }
 
   /** Resumed (its hold taken off). One held with its Customer PO is resumed with that PO (`withCpo`) */
-  async resume(ctx: Ctx, id: string, note?: unknown, { withCpo = false }: { withCpo?: boolean } = {}) {
+  async resume(ctx: Ctx, id: string, note?: unknown, { withCpo = false, change = false }: { withCpo?: boolean; change?: boolean } = {}) {
     const order = await this.lock(ctx, id);
     if (!order.heldAt) throw new DomainError(`${order.number} is not on hold`, 409);
+    // Held by an ArtWork change request (0323): it comes off only with the request, once rejected or verified
+    if (!change) {
+      const held = await ctx.tx.execute<{ number: string | null; n: number; status: string }>(sql`select d.number, c.number as n, c.status from artwork_changes c join documents d on d.id = c.artwork_id
+        where c.order_id = ${id} and c.held_order and c.status in ('raised', 'approved') limit 1`);
+      const c = held.rows[0];
+      if (c) throw new DomainError(`${order.number} is held by ArtWork change ${c.number} / CR${c.n} (${c.status}): it comes off when the change is ${c.status === 'raised' ? 'rejected, or approved and verified' : 'verified'}`, 409);
+    }
     if (order.heldWithCpo && !withCpo) {
       const [cpo] = order.customerPoId ? await ctx.tx.select({ number: documents.number }).from(documents).where(eq(documents.id, order.customerPoId)).limit(1) : [];
       throw new DomainError(`${order.number} is held with its Customer PO ${cpo?.number ?? ''}: resume that PO`, 409);

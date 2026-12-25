@@ -23,11 +23,11 @@ export const VERSION_CONFLICT = 'ERR_3004';
  * Refuse a save made on an older copy: the row locked (for update, so two saves can't both pass) and its updated_at
  * compared with the `__v` the form loaded; in the current app's words
  */
-export type VersionedTable = 'material_requisitions' | 'purchase_orders' | 'grns' | 'gate_entries' | 'stock_transfers' | 'material_issues' | 'job_cards'
+export type VersionedTable = 'material_requisitions' | 'purchase_orders' | 'grns' | 'gate_entries' | 'stock_transfers' | 'material_issues'
   // The order flow's documents too (owner 2026-11-09, the ERP check: a second save silently overwrote the first)
   | 'customer_pos' | 'orders_received' | 'sales_order_bookings' | 'artworks' | 'job_sheets'
-  // A document's registry row: the Production Job's and a Production Receipt's actions (ERPNext comparison 2026-12-01;
-  // their status and every change through their pages move its updated_at)
+  // A document's registry row (ERPNext comparison 2026-12-01: its status and every change through its page move its
+  // updated_at)
   | 'documents';
 
 export const assertFresh = async (ctx: Ctx, table: VersionedTable, id: string, body: unknown, label: string) => {

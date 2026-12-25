@@ -49,8 +49,8 @@ describe('the database keeps what the code writes (SCHEMA-01/02/03/04/11/12/15/1
     const found = await inT(async (ctx) => {
       const cons = await ctx.tx.execute<{ conname: string }>(sql`select conname from pg_constraint where conname in (
         'stock_movements_stock_type', 'stock_balances_stock_type', 'mr_lines_decision', 'mr_lines_quantities', 'po_lines_status', 'machines_status',
-        'fg_moves_order_fk', 'production_receipt_lines_item_fk', 'approval_decisions_request_fk', 'event_handler_runs_event_fk', 'material_issues_issued_to_fk',
-        'customer_return_lines_batch_fk', 'review_awards_rfq_line_fk', 'operation_cards_corrects_fk', 'machines_place_kind')`);
+        'approval_decisions_request_fk', 'event_handler_runs_event_fk', 'material_issues_issued_to_fk',
+        'customer_return_lines_batch_fk', 'review_awards_rfq_line_fk', 'machines_place_kind')`);
       const idx = await ctx.tx.execute<{ indexname: string }>(sql`select indexname from pg_indexes where indexname in (
         'stock_movements_special', 'stock_balances_special', 'orders_received_artwork_lower', 'orders_received_customer_po_id', 'stock_transfers_to_location_idx',
         'process_options_tenant_kind_code', 'dispatch_lines_order_batch')`);
@@ -58,7 +58,7 @@ describe('the database keeps what the code writes (SCHEMA-01/02/03/04/11/12/15/1
       const deferred = await ctx.tx.execute<{ d: boolean }>(sql`select condeferrable as d from pg_constraint where conname = 'customer_return_lines_batch_fk'`);
       return { cons: cons.rows.map((r) => r.conname).sort(), idx: idx.rows.map((r) => r.indexname).sort(), col: col.rows[0].n, deferred: deferred.rows[0]?.d };
     });
-    expect(found.cons).toHaveLength(15);
+    expect(found.cons).toHaveLength(12);
     expect(found.idx).toHaveLength(7);
     expect(found.col).toBe(0);
     expect(found.deferred).toBe(true);

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { clearFingerprint, fingerprintApproved } from './artwork-fingerprint.service';
+import { clearFingerprint, fingerprintApproved, fingerprintProblems } from './artwork-fingerprint.service';
 import { likeText } from '../../common/like';
 import { DATE_FORMATS, looksLikeDate } from '../sales/domain/list-search';
 import { Injectable } from '@nestjs/common';
@@ -18,14 +18,17 @@ import { DomainError } from '../../core/domain-error';
 import { OutboxService } from '../../core/events/outbox.service';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
-import { artworkDecisions, artworkReminders, artworks, artworkTokens, artworkVersions, clients, documents, ordersReceived, outboxEvents, products, tenants, users } from '../../db/schema';
+import { artworkChanges, artworkDecisions, artworkReminders, artworks, artworkTokens, artworkVersions, clients, documents, items, ordersReceived, outboxEvents, paperTypes, products, tenants, users } from '../../db/schema';
 import { idOf, optionalText } from '../../common/fields';
 import { ClientsService } from '../masters/clients.service';
 import { ProductsService } from '../masters/products.service';
 import { inScope, DataScope } from '../../core/authz/data-scope';
 import { SobService } from '../sales/sob.service';
+import { OrdersService } from '../sales/orders.service';
+import { isOpen } from '../../core/documents/lifecycle';
 import { optionNamesById, optionsOffered, prepressChecksOf } from '../masters/process-option-views';
-import { ARTWORK_MAX_REMINDERS, checkDesign, checkNvz, checkReminder, checkRevisions, hasDesign, linkExpiry, MAX_REMINDERS, missingChecks, nextVersion, NVZ_OTHER, nvzSaid, nvzWords, recipientsOf, revisionOf, TokenKind } from './domain/artwork-rules';
+import { ARTWORK_MAX_REMINDERS, checkDesign, checkNvz, checkReminder, checkRevisions, hasDesign, linkExpiry, MAX_REMINDERS, missingChecks, nextVersion, NVZ_OTHER, nvzSaid, nvzWords, recipientsOf, repeatChanges, RepeatSpec, revisionOf, TokenKind, CHANGE_CAUSES, changeCauseOf, changeLabel, changeTextOf } from './domain/artwork-rules';
+import type { ArtworkChangeImpact } from '../../db/schema/artwork';
 import type { PrepressChecks } from '../../db/schema/artwork';
 import { emailOf } from '../../common/fields';
 import { hashOf, linkPathOf, newSecret } from './domain/tokens';
@@ -38,6 +41,10 @@ const dateMatches = (col: AnyColumn | SQL, q: string): SQL | undefined =>
 export const AW = 'AW';
 export const ARTWORK_LINK_DAYS = 'artwork.link_valid_days';
 export const ARTWORK_PREPRESS_REQUIRED = 'artwork.prepress_required';
+/** Rev3 §01 step 05: a Job Sheet completes, and a job goes to production, only on a locked ArtWork (on) */
+export const ARTWORK_LOCK_REQUIRED = 'artwork.lock_required';
+/** A link to the evidence: a web address, or a file kept here (files/<id>) */
+const EVIDENCE = /^(https?:\/\/\S+|files\/[0-9a-f-]{36})$/i;
 /** Business events a mailer sends from (the raw links are only in these and in the sender's answer) */
 export const AW_SEND_LINK = 'AW.send_link';
 export const AW_REMINDER = 'AW.reminder';
@@ -110,6 +117,7 @@ export class ArtworkService {
     private readonly sobs: SobService,
     private readonly clients: ClientsService,
     private readonly products: ProductsService,
+    private readonly orders: OrdersService,
   ) {}
 
   /** The SOB's ArtWork, pending (called by the order flow when the SOB is completed; the order and SOB are locked) */
@@ -490,6 +498,253 @@ export class ArtworkService {
     return this.get(ctx, id);
   }
 
+  /**
+   * Locked for production (Rev3 §01 step 05, owner 2026-12-24): the prepress lead checks the approval and its evidence
+   * and locks the approved version. Approved through the client's link: that decision (who, when, from which link) is
+   * the evidence, a link to more may be added. Approved by us: a link to the client's approval (their email, a signed
+   * copy) is required. The approved file must still be the one approved. A new approval, a revert or an SOB change
+   * takes the lock off
+   */
+  async lock(ctx: Ctx, id: string, input: { evidence?: unknown; note?: unknown } = {}) {
+    const { row, doc } = await this.locked(ctx, id);
+    if (doc.status !== 'approved') throw new DomainError(`${doc.label} is ${doc.status.replace(/_/g, ' ')}: only an approved ArtWork is locked`, 409);
+    if (row.lockedAt) throw new DomainError(`${doc.label} is already locked`, 409);
+    const evidence = optionalText(input.evidence, 'Evidence', 1000);
+    if (evidence && !EVIDENCE.test(evidence)) throw new DomainError('Give the evidence as a link (https://…)', 422);
+    const note = optionalText(input.note, 'Note', 500);
+    const [decision] = row.approvedVersionId
+      ? await ctx.tx.select({ tokenId: artworkDecisions.tokenId, attachmentUrl: artworkDecisions.attachmentUrl }).from(artworkDecisions)
+        .where(and(eq(artworkDecisions.versionId, row.approvedVersionId), eq(artworkDecisions.decision, 'approved'))).limit(1)
+      : [];
+    if (!decision) throw new DomainError(`${doc.label} has no approval on record: approve it again`, 409);
+    if (!decision.tokenId && !evidence) throw new DomainError(`${doc.label} was approved by us, not through the client's link: give a link to the client's approval (their email or signed copy)`, 422);
+    const problems = await fingerprintProblems(ctx, id);
+    if (problems.length) throw new DomainError(`${doc.label} can't be locked: ${problems.join('; ')}. Approve the design again`, 409);
+    const lockedAt = new Date();
+    await ctx.tx.update(artworks).set({ lockedAt, lockedBy: ctx.userId, lockEvidence: evidence, lockNote: note, updatedAt: lockedAt }).where(eq(artworks.id, id));
+    await this.audit.record(ctx, {
+      docType: AW, docId: id, action: 'update', reason: note ?? undefined,
+      changes: [{ field: 'locked', from: null, to: { version: row.currentVersion, evidence: evidence ?? (decision.tokenId ? 'the client\'s approval through the link' : null), at: lockedAt.toISOString() } }],
+      meta: { action: 'lock', actionLabel: 'Locked' },
+    });
+    return this.get(ctx, id);
+  }
+
+  /**
+   * A repeat order (Rev3 §01: "confirm the current approved version and whether the specification changed"): the
+   * product's ArtWork approved and locked before under the order's design number, what changed since in words (what
+   * the design depends on, and the rest), and why it can't be confirmed as that design now (null: it can)
+   */
+  async repeatOf(ctx: Ctx, id: string) {
+    return this.repeatPicture(ctx, await this.state(ctx, id));
+  }
+
+  private async repeatPicture(ctx: Ctx, st: Awaited<ReturnType<ArtworkService['state']>>) {
+    const { row, doc, entries } = st;
+    const sob = await this.sobs.get(ctx, row.sobId);
+    const order = sob.order;
+    const designNumber = (order.artworkNumber ?? '').trim();
+    const base = { repeat: order.artworkKind === 'repeat', designNumber: designNumber || null, confirmedOf: null as null | { id: string; number: string } };
+    if (row.repeatOfId) {
+      const [of] = await ctx.tx.select({ number: documents.number }).from(documents).where(eq(documents.id, row.repeatOfId)).limit(1);
+      base.confirmedOf = { id: row.repeatOfId, number: of?.number ?? '' };
+    }
+    if (!base.repeat) return { ...base, previous: null, design: [] as string[], other: [] as string[], why: `${order.number} is a new design, not a repeat` };
+    // The product's approved and locked ArtWorks of other orders, latest locked first; the one under the design number
+    const found = await ctx.tx.select({ id: artworks.id, sobId: artworks.sobId, number: documents.number, designNumber: ordersReceived.artworkNumber, orderId: artworks.orderId, lockedAt: artworks.lockedAt, approvedAt: artworks.approvedAt, approvedVersionId: artworks.approvedVersionId, lockEvidence: artworks.lockEvidence })
+      .from(artworks).innerJoin(documents, eq(documents.id, artworks.id)).innerJoin(ordersReceived, eq(ordersReceived.id, artworks.orderId))
+      .where(and(eq(ordersReceived.productId, order.productId), sql`${artworks.orderId} <> ${row.orderId}`, eq(documents.status, 'approved'), sql`${artworks.lockedAt} is not null`))
+      .orderBy(desc(artworks.lockedAt)).limit(50);
+    const same = (x: string | null) => !!x && x.trim().toLowerCase() === designNumber.toLowerCase();
+    const prev = found.find((a) => same(a.designNumber) || same(a.number)) ?? null;
+    if (!prev) return { ...base, previous: null, design: [], other: [], why: `No approved, locked ArtWork of ${order.productName ?? 'this product'} goes by design number ${designNumber || '(none given)'}: the design is approved as a new one` };
+    const prevSob = await this.sobs.get(ctx, prev.sobId);
+    const [version] = prev.approvedVersionId ? await ctx.tx.select({ versionNumber: artworkVersions.versionNumber }).from(artworkVersions).where(eq(artworkVersions.id, prev.approvedVersionId)).limit(1) : [];
+    const spec = (x: typeof sob): RepeatSpec => ({
+      sizeInMm: x.sizeInMm, boxStyleId: x.boxStyleId, boardDirection: x.boardDirection, processSide: x.processSide, front: x.front, back: x.back,
+      dieCut: x.dieCut, emboss: x.emboss, embossTypeIds: x.embossTypeIds, dieCutEmboss: x.dieCutEmboss, windowPesting: x.windowPesting,
+      cutting: x.cutting, folding: x.folding, bindingIds: x.bindingIds, pestingId: x.pestingId, backToBackPesting: x.backToBackPesting, otherOperations: x.otherOperations,
+      paperTypeId: x.order.paperTypeId ?? null, gsm: x.order.gsm ?? null,
+    });
+    const was = spec(prevSob);
+    const now = spec(sob);
+    // The masters' names of the ids compared (process options, Pantone inks, paper types)
+    const ids = [was, now].flatMap((x) => [x.boxStyleId, x.pestingId, x.paperTypeId, ...x.embossTypeIds, ...x.bindingIds, ...[x.front, x.back].flatMap((f) => [...f.coatingIds, ...f.laminationIds, ...f.pantoneInkIds])]).filter((v): v is string => !!v);
+    const names = await optionNamesById(ctx, ids);
+    const more = [...new Set(ids.filter((i) => !names.has(i)))];
+    if (more.length) {
+      for (const r of await ctx.tx.select({ id: items.id, name: items.name }).from(items).where(inArray(items.id, more))) names.set(r.id, r.name);
+      for (const r of await ctx.tx.select({ id: paperTypes.id, name: paperTypes.name }).from(paperTypes).where(inArray(paperTypes.id, more))) names.set(r.id, r.name);
+    }
+    const changes = repeatChanges(was, now, (v) => (v ? names.get(v) ?? v : 'none'));
+    const problems = await fingerprintProblems(ctx, prev.id);
+    const previous = {
+      id: prev.id, number: prev.number ?? '', designNumber: prev.designNumber, sobNumber: prevSob.number, orderNumber: prevSob.order.number,
+      revision: revisionOf(version?.versionNumber ?? 0), approvedAt: prev.approvedAt, lockedAt: prev.lockedAt, evidence: prev.lockEvidence,
+    };
+    const why = row.repeatOfId ? `${doc.label} is already confirmed as the repeat of ${base.confirmedOf?.number}`
+      : !['pending', 'correction_required'].includes(doc.status) || entries.length ? `${doc.label} is ${label(doc.status)}${entries.length ? ' and has a design sent or approved' : ''}: a repeat is confirmed before any design goes out`
+        : changes.design.length ? `What the design depends on changed since ${previous.number} ${previous.revision ?? ''}: ${changes.design.join('; ')}. Send the design to the client as a new one`
+          : problems.length ? `${previous.number}'s approved design no longer matches: ${problems.join('; ')}`
+            : null;
+    return { ...base, previous, ...changes, why };
+  }
+
+  /**
+   * Confirmed as the repeat (artWork_lock, the prepress lead): the earlier ArtWork's approved version copied as this
+   * one's (its design, NVZ and prepress checks), approved and locked with the same evidence, and what else changed
+   * kept with it. Only before any design of its own goes out, and only while nothing the design depends on changed
+   */
+  async confirmRepeat(ctx: Ctx, id: string, input: { note?: unknown } = {}) {
+    const st = await this.locked(ctx, id);
+    this.allowed(st, 'approve_internal');
+    const picture = await this.repeatPicture(ctx, st);
+    if (picture.why || !picture.previous) throw new DomainError(`${st.doc.label} can't be confirmed as a repeat: ${picture.why}`, 409);
+    const previous = picture.previous;
+    const note = optionalText(input.note, 'Note', 300);
+    const before = await this.state(ctx, previous.id);
+    const approved = before.entries.find((e) => e.id === before.row.approvedVersionId);
+    if (!approved) throw new DomainError(`${previous.number} has no approved version on record`, 409);
+    const { row } = st;
+    const at = new Date();
+    const words = `Repeat of ${previous.number} ${previous.revision ?? ''}`.trim();
+    const versionNumber = nextVersion(st.latest);
+    const [entry] = await ctx.tx.insert(artworkVersions).values({
+      tenantId: ctx.tenantId, artworkId: id, entryNo: st.entries.length + 1, versionNumber, kind: 'internal',
+      driveLinks: approved.driveLinks, pages: approved.pages, imageUrl: approved.imageUrl, prepressChecks: approved.prepressChecks, designerId: approved.designerId,
+      note: `${words}${note ? `; ${note}` : ''}`.slice(0, 500), createdBy: ctx.userId,
+    }).returning({ id: artworkVersions.id });
+    await ctx.tx.insert(artworkDecisions).values({ tenantId: ctx.tenantId, artworkId: id, versionId: entry.id, decision: 'approved', notes: words, decidedBy: ctx.userId, decidedAt: at });
+    // Its NVZ and the client's design code as the earlier one had them, where this one has none yet
+    const nvz = nvzSaid(row) ? {} : { nvzNone: before.row.nvzNone, nvzIds: before.row.nvzIds, otherNvz: before.row.otherNvz };
+    await ctx.tx.update(artworks).set({ ...nvz, clientArtworkNumber: row.clientArtworkNumber ?? before.row.clientArtworkNumber, currentVersion: versionNumber, approvedAt: at, prepressChecks: {}, updatedAt: at }).where(eq(artworks.id, id));
+    await this.docs.transition(ctx, { id, action: 'approve_internal', reason: words });
+    await fingerprintApproved(ctx, id, entry.id);
+    const lockNote = [words, picture.other.length ? `also changed: ${picture.other.join('; ')}` : 'nothing else changed', note].filter(Boolean).join('; ').slice(0, 500);
+    await ctx.tx.update(artworks).set({ repeatOfId: previous.id, lockedAt: at, lockedBy: ctx.userId, lockEvidence: previous.evidence, lockNote }).where(eq(artworks.id, id));
+    await this.audit.record(ctx, {
+      docType: AW, docId: id, action: 'update', reason: note ?? undefined,
+      changes: [{ field: 'repeatConfirmed', from: null, to: { of: previous.number, revision: previous.revision, version: versionNumber, otherChanges: picture.other, at: at.toISOString() } }],
+      meta: { action: 'confirm_repeat', actionLabel: 'Confirmed as repeat' },
+    });
+    return this.get(ctx, id);
+  }
+
+  /** What is made from the ArtWork (Job Sheets, Job Cards, MRs, Work Orders …), nearest first, each open or not */
+  private async impactOf(ctx: Ctx, id: string): Promise<ArtworkChangeImpact[]> {
+    const seen = new Set<string>();
+    return (await this.docs.flow(ctx, id)).filter((f) => f.depth > 0 && !seen.has(f.id) && seen.add(f.id)).map((f) => {
+      const type = this.types.get(f.docType);
+      return { docType: type.label, label: f.label, status: f.status, open: isOpen(type.lifecycle, f.status) };
+    });
+  }
+
+  /**
+   * Its change requests, latest first, each with who and when (Rev3 §10 Change request); the open one with what it
+   * affects now, read again from the flow (the one kept is as it stood when it was raised)
+   */
+  async changesOf(ctx: Ctx, id: string) {
+    const rows = await ctx.tx.select().from(artworkChanges).where(eq(artworkChanges.artworkId, id)).orderBy(desc(artworkChanges.number));
+    const [doc] = await ctx.tx.select({ number: documents.number }).from(documents).where(eq(documents.id, id)).limit(1);
+    const people = new Map((await ctx.tx.select({ id: users.id, name: users.name }).from(users)).map((u) => [u.id, u.name]));
+    const who = (u: string | null) => (u ? people.get(u) ?? null : null);
+    const open = rows.find((r) => r.status === 'raised' || r.status === 'approved');
+    const now = open ? await this.impactOf(ctx, id) : null;
+    return rows.map((r) => ({
+      id: r.id, number: r.number, label: changeLabel(doc?.number ?? '', r.number), status: r.status, cause: r.cause, causeWords: CHANGE_CAUSES[r.cause], reason: r.reason, newFile: r.newFile,
+      fromRevision: revisionOf(r.fromVersion), toRevision: r.toVersion ? revisionOf(r.toVersion) : null, heldOrder: r.heldOrder,
+      raisedBy: who(r.raisedBy), raisedAt: r.raisedAt, decidedBy: who(r.decidedBy), decidedAt: r.decidedAt, decisionNote: r.decisionNote,
+      verifiedBy: who(r.verifiedBy), verifiedAt: r.verifiedAt, disposition: r.disposition,
+      impact: r.id === open?.id && now ? now : r.impact,
+    }));
+  }
+
+  /** The ArtWork's row and its order, both locked, order first (as every step on an order takes them) */
+  private async lockedWithOrder(ctx: Ctx, id: string) {
+    const [head] = await ctx.tx.select({ orderId: artworks.orderId }).from(artworks).where(eq(artworks.id, id)).limit(1);
+    if (!head) throw new DomainError('ArtWork not found', 404);
+    const order = await this.orders.lock(ctx, head.orderId);
+    return { order, st: await this.locked(ctx, id) };
+  }
+
+  private async openChange(ctx: Ctx, id: string) {
+    const [c] = await ctx.tx.select().from(artworkChanges).where(and(eq(artworkChanges.artworkId, id), inArray(artworkChanges.status, ['raised', 'approved']))).limit(1);
+    return c ?? null;
+  }
+
+  /**
+   * A change asked after the ArtWork is locked (Rev3 §01 step 05; exception 02: "record a change request with new file,
+   * reason, time and affected order lines"): raised with its cause and reason, what is made from it kept as it stands,
+   * and its order put on hold (no new Job Sheet, MR, Submit to Production or dispatch; its Job Sheet, Job Card and
+   * Submit wait on the request too). An order already on hold keeps its own hold
+   */
+  async raiseChange(ctx: Ctx, id: string, input: { cause?: unknown; reason?: unknown; newFile?: unknown }) {
+    const { order, st } = await this.lockedWithOrder(ctx, id);
+    const { row, doc } = st;
+    if (doc.status !== 'approved' || !row.lockedAt) throw new DomainError(`${doc.label} is not locked: change it the usual way (send a new version)`, 409);
+    const open = await this.openChange(ctx, id);
+    if (open) throw new DomainError(`${changeLabel(doc.label, open.number)} is already open on ${doc.label}`, 409);
+    const cause = changeCauseOf(input.cause);
+    const reason = changeTextOf(input.reason, 'why the design changes');
+    const newFile = optionalText(input.newFile, 'New file', 1000);
+    if (newFile && !EVIDENCE.test(newFile)) throw new DomainError('Give the new file as a link (https://…)', 422);
+    const [{ n }] = (await ctx.tx.execute<{ n: number }>(sql`select coalesce(max(number), 0) + 1 as n from artwork_changes where artwork_id = ${id}`)).rows;
+    const label = changeLabel(doc.label, Number(n));
+    const holdIt = !order.heldAt && ['pending', 'complete'].includes(order.status);
+    if (holdIt) await this.orders.hold(ctx, order.id, `ArtWork change ${label}: ${reason}`.slice(0, 500));
+    await ctx.tx.insert(artworkChanges).values({
+      tenantId: ctx.tenantId, artworkId: id, orderId: order.id, number: Number(n), cause, reason, newFile, fromVersion: row.currentVersion,
+      impact: await this.impactOf(ctx, id), heldOrder: holdIt, raisedBy: ctx.userId,
+    });
+    await this.audit.record(ctx, { docType: AW, docId: id, action: 'update', reason, changes: [{ field: 'changeRequest', from: null, to: { number: label, cause, heldOrder: holdIt } }], meta: { action: 'raise_change', actionLabel: 'Change requested' } });
+    return this.changesOf(ctx, id);
+  }
+
+  /**
+   * Decided (artWork_changeApprove). Approved: the ArtWork goes back for its new version (the old one stays in its
+   * history; its lock and approval come off), the order stays held until the change is verified. Rejected: the locked
+   * version stays, and the request's own hold comes off
+   */
+  async decideChange(ctx: Ctx, id: string, input: { decision?: unknown; note?: unknown }) {
+    const { st } = await this.lockedWithOrder(ctx, id);
+    const c = await this.openChange(ctx, id);
+    if (!c || c.status !== 'raised') throw new DomainError(`${st.doc.label} has no change request waiting for a decision`, 409);
+    const label = changeLabel(st.doc.label, c.number);
+    const at = new Date();
+    if (input.decision === 'approved') {
+      const note = optionalText(input.note, 'Note', 500);
+      await ctx.tx.update(artworkChanges).set({ status: 'approved', decidedBy: ctx.userId, decidedAt: at, decisionNote: note }).where(eq(artworkChanges.id, c.id));
+      await this.docs.transition(ctx, { id, action: 'change_approved', reason: `${label} approved: ${c.reason}`.slice(0, 500) });
+      await ctx.tx.update(artworks).set({ approvedAt: null, updatedAt: at }).where(eq(artworks.id, id));
+      await clearFingerprint(ctx, id);
+    } else if (input.decision === 'rejected') {
+      const note = changeTextOf(input.note, 'why the change is rejected');
+      await ctx.tx.update(artworkChanges).set({ status: 'rejected', decidedBy: ctx.userId, decidedAt: at, decisionNote: note }).where(eq(artworkChanges.id, c.id));
+      if (c.heldOrder) await this.orders.resume(ctx, c.orderId, `${label} rejected: ${note}`.slice(0, 500), { change: true });
+    } else throw new DomainError('The decision is approved or rejected', 422);
+    await this.audit.record(ctx, { docType: AW, docId: id, action: 'update', reason: c.reason, changes: [{ field: 'changeRequest', from: 'raised', to: { number: label, status: input.decision } }], meta: { action: 'decide_change', actionLabel: input.decision === 'approved' ? 'Change approved' : 'Change rejected' } });
+    return this.changesOf(ctx, id);
+  }
+
+  /**
+   * Verified (artWork_changeApprove) once the new version is approved and locked: what happens to the old output
+   * (printed sheets, plates, vendor WIP) is said and kept; then the request's own hold comes off
+   */
+  async verifyChange(ctx: Ctx, id: string, input: { disposition?: unknown }) {
+    const { st } = await this.lockedWithOrder(ctx, id);
+    const c = await this.openChange(ctx, id);
+    if (!c || c.status !== 'approved') throw new DomainError(`${st.doc.label} has no approved change request to verify`, 409);
+    const label = changeLabel(st.doc.label, c.number);
+    if (st.doc.status !== 'approved' || !st.row.lockedAt || st.row.currentVersion <= c.fromVersion) {
+      throw new DomainError(`${label}: approve and lock ${st.doc.label}'s new version first (it is ${revisionOf(st.row.currentVersion) ?? 'not sent'}, ${st.row.lockedAt ? 'locked' : 'not locked'}; the change was from ${revisionOf(c.fromVersion)})`, 409);
+    }
+    const disposition = changeTextOf(input.disposition, 'what happens to the old output (sheets, plates, job work)');
+    await ctx.tx.update(artworkChanges).set({ status: 'verified', verifiedBy: ctx.userId, verifiedAt: new Date(), toVersion: st.row.currentVersion, disposition }).where(eq(artworkChanges.id, c.id));
+    if (c.heldOrder) await this.orders.resume(ctx, c.orderId, `${label} verified on ${revisionOf(st.row.currentVersion)}: ${disposition}`.slice(0, 500), { change: true });
+    await this.audit.record(ctx, { docType: AW, docId: id, action: 'update', reason: disposition, changes: [{ field: 'changeRequest', from: 'approved', to: { number: label, status: 'verified', revision: revisionOf(st.row.currentVersion) } }], meta: { action: 'verify_change', actionLabel: 'Change verified' } });
+    return this.changesOf(ctx, id);
+  }
+
   /** Cancelled with a reason while nothing made from it is open (its Job Sheets cancelled first); every link stops */
   async cancel(ctx: Ctx, id: string, reason: string) {
     await this.locked(ctx, id);
@@ -609,7 +864,7 @@ export class ArtworkService {
             openedAt: [tk.deviceBoundAt, tk.mobileBoundAt].filter((d): d is Date => !!d).sort((x, y) => x.getTime() - y.getTime())[0] ?? null,
             revokedAt: tk.revokedAt, revokedReason: tk.revokedReason, createdAt: tk.createdAt,
           })),
-          decision: d ? { decision: d.decision, email: d.email, clientName: d.clientName, notes: d.notes, annotations: d.annotations, attachmentUrl: d.attachmentUrl, markedFileIds: d.markedFileIds, decidedBy: d.decidedBy, decidedAt: d.decidedAt } : null,
+          decision: d ? { decision: d.decision, viaLink: !!d.tokenId, email: d.email, clientName: d.clientName, notes: d.notes, annotations: d.annotations, attachmentUrl: d.attachmentUrl, markedFileIds: d.markedFileIds, decidedBy: d.decidedBy, decidedAt: d.decidedAt } : null,
           reminders: reminders.filter((r) => r.versionId === e.id).map((r) => ({ reminderNo: r.reminderNo, recipients: r.recipients, sentBy: r.sentBy, sentAt: r.sentAt })),
         };
       }),

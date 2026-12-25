@@ -27,7 +27,8 @@ export interface MrJobSummary { sobNumbers: string[]; customers: string[] }
 export interface MrJobChanging { mrNumber: string; mrType: MrType; jobDocId: string; action: string }
 
 /** Stock about to be issued to an MR's job: its job may refuse (material goes to a released job) */
-export interface MrJobIssuing { mrNumber: string; jobDocId: string }
+/** An issue to a job's MR; mrLineIds: the lines it issues (a job may let only some of them out yet) */
+export interface MrJobIssuing { mrNumber: string; jobDocId: string; mrLineIds?: string[] }
 /** What the job's module says of an issue to it: into the job's work in process (its own lots), or plainly out of the store */
 export interface MrJobIssueWay { intoWip: boolean }
 

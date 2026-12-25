@@ -200,7 +200,7 @@ export const holidayListRightsOf = (rights: Iterable<string>): string[] => {
  * and update with stock_update. stock_frozen_edit is given to no moved role (the current app froze nothing)
  */
 /** The rights that post stock on a date they are given: their holders back-date today (0229 gives them stock_backdate) */
-export const BACKDATE_WITH = ['stock_post', 'stockAdjustment_post', 'grn_create', 'grn_qc', 'grn_post', 'purchaseReturn_update', 'dispatch_create', 'customerReturn_create', 'jobcardgenerate_update', 'fgQc_decide', 'fgStock_adjust'];
+export const BACKDATE_WITH = ['stock_post', 'stockAdjustment_post', 'grn_create', 'grn_qc', 'grn_post', 'purchaseReturn_update', 'dispatch_create', 'customerReturn_create', 'jobcardgenerate_update'];
 export const stockRightsOf = (rights: Iterable<string>): string[] => {
   const held = new Set(rights);
   const out = new Set<string>();

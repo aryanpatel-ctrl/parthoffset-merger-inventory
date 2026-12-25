@@ -1,10 +1,9 @@
 /**
- * The Orders list and an order's page (owner 2026-11-09: clarity over complexity, action-oriented). The list is in the
- * Sales Order Booking / ArtWork look since 2026-11-22 (Pending and Completed, the key columns, search, the row's Actions:
- * View opens the form in a popup, Edit, Cancel); the order's page (its number, status and key facts on top) is reached
- * from the flow links and after a Save. There:
- * Complete order is the main action while it is pending (it makes the SOB, shown in the flow); Edit opens the form;
- * Cancel order asks a reason; its history in words.
+ * The Orders list and the order's page (owner 2026-12-25: the order's page is its form, /order-received/update/:id; the
+ * separate order page is removed and its old links open the form). The list (Pending and Completed, the key columns,
+ * search; the Order No opens the form; the row's ⋮: View in a popup, Edit, Cancel, and Hold / Resume, Close short /
+ * Reopen for dispatch, Create Job Sheet as the order allows). The form: Order Status Pending / Complete saved with Update
+ * Order (Complete makes the SOB); its flow and history under it.
  */
 import { test, expect } from "./fixtures";
 
@@ -18,7 +17,15 @@ const newOrder = async (api, m, tag, quantity = 2500) => {
   return Array.isArray(created) ? created[0] : created;
 };
 
-test("the list: Pending / Completed, key columns, search; View opens a popup; the order's page: Complete order makes its SOB; history; Edit", async ({ page, api, seed }) => {
+/** The Order Status box of the form: a CustomSelect (a menu) */
+const chooseStatus = async (page, word) => {
+  const box = page.getByRole("group").filter({ has: page.getByText("Order Status", { exact: true }) }).last();
+  await box.getByRole("button").first().click();
+  await page.getByRole("menuitem", { name: word, exact: true }).click();
+  await expect(page.locator(".chakra-menu__menuitem:visible")).toHaveCount(0);
+};
+
+test("the list: Pending / Completed, key columns, search; View opens a popup; the Order No opens its form: Complete there makes its SOB; its flow and history", async ({ page, api, seed }) => {
   const m = await seed.seedOrderMasters();
   const tag = `${Date.now() % 100000}`;
   const order = await newOrder(api, m, tag);
@@ -45,63 +52,77 @@ test("the list: Pending / Completed, key columns, search; View opens a popup; th
   await expect(popup.getByLabel("P.O. NO")).toHaveValue(`OD/${tag}`);
   await popup.getByText("Close", { exact: true }).click();
 
-  // The order's page (from the flow links and after a Save)
-  await page.goto(`/admin/order-received/view/${idOf(order)}`);
+  // The Order No opens its form (the order's page)
+  await row.getByRole("link", { name: order.orderNo }).click();
+  await expect(page).toHaveURL(new RegExp(`/admin/order-received/update/${idOf(order)}$`), { timeout: 30_000 });
+  await expect(page.getByPlaceholder("Enter P.O. NO")).toHaveValue(`OD/${tag}`, { timeout: 30_000 });
+  // Update Order waits for a change; Complete chosen, saved: back to the list
+  const update = page.getByRole("button", { name: "Update Order" });
+  await expect(update).toBeDisabled();
+  await chooseStatus(page, "Complete");
+  await expect(update).toBeEnabled();
+  await update.click();
+  await expect(page).toHaveURL(/\/order-received$/, { timeout: 30_000 });
 
-  // The order's page: head, key facts, the next step as its main action
-  await expect(page.getByRole("heading", { name: order.orderNo })).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByTestId("order-status")).toHaveText("Draft"); // ERPNext's Sales Order words on its page (the list keeps Pending)
-  await expect(page.getByTestId("order-facts")).toContainText("2,500 pieces");
-  await expect(page.getByTestId("order-facts")).toContainText(`OD/${tag}`);
-  await page.getByRole("button", { name: "Complete order" }).click();
-  await expect(page.getByTestId("order-status")).toHaveText("To Deliver");
-  // Its SOB is made: the flow links it
+  // Its SOB is made: the form's flow links it; its history says it
+  await page.goto(`/admin/order-received/update/${idOf(order)}`);
   const flow = page.getByTestId("flow-path");
-  await expect(flow.locator('[aria-current="page"]')).toHaveText(order.orderNo);
+  await expect(flow.locator('[aria-current="page"]')).toHaveText(order.orderNo, { timeout: 30_000 });
   await expect(flow.getByRole("link", { name: /^SOB-/ })).toBeVisible();
-  const doc = page.getByTestId("order-doc");
-  for (const section of ["Customer and PO", "Product", "Quantity and delivery"]) await expect(doc).toContainText(section);
-  await expect(doc).toContainText(/Amount\s*₹[\d,]+\.\d{2}/);
-  await expect(doc).not.toContainText("Extra notes");
-
-  await page.getByRole("tab", { name: "History" }).click();
   await expect(page.getByTestId("change-history")).toContainText("Moved: Pending → Complete");
   await expect(page.getByTestId("change-history")).toContainText("Made");
+  // The old page's address opens the form
+  await page.goto(`/admin/order-received/view/${idOf(order)}`);
+  await expect(page).toHaveURL(new RegExp(`/admin/order-received/update/${idOf(order)}$`), { timeout: 30_000 });
 
-  // Complete now: Edit is its main action; the list shows it under Complete
-  await page.getByRole("button", { name: "Edit", exact: true }).click();
-  await expect(page).toHaveURL(new RegExp(`/admin/order-received/update/${idOf(order)}$`));
+  // The list shows it under Completed; its ⋮ holds Hold, Close short and Create Job Sheet
   await page.goto("/admin/order-received");
   await page.getByRole("button", { name: "Completed", exact: true }).click();
   await page.getByPlaceholder("Search").fill(`OD/${tag}`);
-  await expect(page.locator("tbody tr").filter({ hasText: `OD/${tag}` })).toContainText("Complete", { timeout: 30_000 });
+  const done = page.locator("tbody tr").filter({ hasText: `OD/${tag}` });
+  await expect(done).toContainText("Complete", { timeout: 30_000 });
+  await done.getByRole("button", { name: "Actions" }).click();
+  for (const id of ["order-job-sheet", "order-hold", "order-close-short"]) await expect(page.getByTestId(id)).toBeVisible();
+  // Hold: a reason; then Resume takes its place
+  await page.getByTestId("order-hold").click();
+  const ask = page.getByRole("alertdialog");
+  await ask.getByLabel("Reason").fill("Payment overdue");
+  await ask.getByRole("button", { name: "Put on hold" }).click();
+  await expect(ask).toHaveCount(0, { timeout: 30_000 });
+  await done.getByRole("button", { name: "Actions" }).click();
+  await expect(page.getByTestId("order-resume")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("order-hold")).toHaveCount(0);
 });
 
-test("an order is cancelled from its page with a reason; the list no longer shows it", async ({ page, api, seed }) => {
+test("an order is cancelled from the list with a reason; the list no longer shows it; its old page link opens it read-only", async ({ page, api, seed }) => {
   const m = await seed.seedOrderMasters();
   const tag = `${Date.now() % 100000}`;
   const order = await newOrder(api, m, `X${tag}`, 900);
-  await page.goto(`/admin/order-received/view/${idOf(order)}`);
-  await expect(page.getByRole("heading", { name: order.orderNo })).toBeVisible({ timeout: 30_000 });
-  await page.getByRole("button", { name: "More" }).click();
-  await page.getByRole("menuitem", { name: "Cancel order…" }).click();
-  // The one reason dialog: it says how long the reason must be, and refuses an empty one in words
-  const confirm = page.getByRole("alertdialog");
-  await expect(confirm).toContainText("At least 5 characters");
-  await confirm.getByRole("button", { name: "Cancel order" }).click();
-  await expect(confirm).toContainText("A reason is required");
-  await confirm.getByLabel("Reason").fill("Client withdrew the PO");
-  await confirm.getByRole("button", { name: "Cancel order" }).click();
-  await expect(page.getByTestId("order-status")).toHaveText("Cancelled");
-  // Nothing more to do on it: no Complete, no Edit
-  await expect(page.getByRole("button", { name: "Complete order" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Edit", exact: true })).toHaveCount(0);
-
   await page.goto("/admin/order-received");
+  await page.getByPlaceholder("Search").fill(`OD/X${tag}`);
+  const row = page.locator("tbody tr").filter({ hasText: `OD/X${tag}` });
+  await expect(row).toBeVisible({ timeout: 30_000 });
+  await row.getByRole("button", { name: "Actions" }).click();
+  // The ⋮ menu: View, Edit, then the Cancel icon (its name is its hover text only)
+  await page.locator(".chakra-popover__body:visible").getByRole("button").nth(2).click();
+  const confirm = page.getByRole("alertdialog");
+  await expect(confirm).toContainText("Cancel This Record");
+  // A reason from Master › Reasons (Other: typed)
+  await confirm.getByText("Select Reason").click();
+  await page.getByRole("menuitem").first().click();
+  const other = confirm.getByPlaceholder("Type the reason...");
+  if (await other.isVisible().catch(() => false)) await other.fill("Client withdrew the PO");
+  await confirm.getByRole("button", { name: "Submit" }).click();
+  await expect(confirm).toHaveCount(0, { timeout: 30_000 });
+
   // The list holds the open orders (Pending, Completed): a cancelled one is in neither
   for (const tab of ["Pending", "Completed"]) {
     await page.getByRole("button", { name: tab, exact: true }).click();
     await page.getByPlaceholder("Search").fill(`OD/X${tag}`);
     await expect(page.locator("tbody tr").filter({ hasText: `OD/X${tag}` })).toHaveCount(0);
   }
+  // Its form only reads: no Update Order
+  await page.goto(`/admin/order-received/view/${idOf(order)}`);
+  await expect(page.getByPlaceholder("Enter P.O. NO")).toHaveValue(`OD/X${tag}`, { timeout: 30_000 });
+  await expect(page.getByRole("button", { name: "Update Order" })).toHaveCount(0);
 });

@@ -2827,7 +2827,7 @@ export default function FoilsForm({ id: propId, isReadOnly = false, initialEditR
           plateStatus={foils.plateStatus}
           vendor={foils.vendorName}
           isReadOnly={isReadOnly}
-          onChange={(doc) => setFoils((prev) => ({ ...prev, plateStatus: doc?.plateStatus, foilsStatus: doc?.foilsStatus }))}
+          onChange={(doc) => { const got = { plateStatus: doc?.plateStatus, foilsStatus: doc?.foilsStatus }; setFoils((prev) => ({ ...prev, ...got })); setInitialFoils((prev) => (prev ? { ...prev, ...got } : prev)); }}
         />
         <ButtonsLayout>
           {!isReadOnly ? (

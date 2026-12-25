@@ -43,12 +43,19 @@ export const round2Checks: Check[] = [
     },
   },
   {
-    name: 'process steps: repeat die drawings to review',
+    name: 'process steps: repeat die drawings and their references',
     run: async (c) => {
-      // Moved as auto (lead decision 2026-11-01): the die they reuse is not named in the current app
+      // A repeat names the earlier job its die is from (its reference): moved as a repeat with it; one naming none as auto
+      const rows = new Map((await c.q(`select id, details->>'drawingType' as type, details->>'reference' as reference from process_steps where kind = 'die_drawing'`)).map((r) => [r.id, r]));
       for (const d of c.src.all('diedrawings').filter((x) => String(x.mode ?? '').trim().toLowerCase() === 'repeat')) {
+        const r = rows.get(c.id('diedrawings', d._id));
+        if (!r) continue;
         c.compared();
-        c.note?.(`Die drawing ${d._id}: a repeat in the current app (the die it reuses is not named): moved as auto; register its offset die on the platform`);
+        const reference = String(d.reference ?? '').trim() || null;
+        const want = reference ? 'repeat' : 'auto';
+        if (r.type !== want) c.diff(`Die drawing ${d._id}: its type`, want, r.type);
+        if ((r.reference ?? null) !== reference) c.diff(`Die drawing ${d._id}: its reference`, reference, r.reference);
+        if (!reference) c.note?.(`Die drawing ${d._id}: a repeat in the current app that names no earlier job: moved as auto`);
       }
     },
   },

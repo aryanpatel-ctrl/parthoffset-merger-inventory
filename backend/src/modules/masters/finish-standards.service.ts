@@ -29,17 +29,19 @@ export interface FinishStandardInput {
   glueItemId?: string | null;
   covers?: unknown; coatedGsm?: unknown; uncoatedGsm?: unknown; wastagePct?: unknown; deadLoadKg?: unknown;
   microns?: unknown; density?: unknown; spoilagePct?: unknown; setupKg?: unknown; wetGlueGsm?: unknown;
+  /** The PDF's rest (0320): a coating's drain recovery %, a film's stocked roll widths (mm) */
+  drainRecoveryPct?: unknown; rollWidthsMm?: unknown;
   reason?: string;
 }
 
 const num = (v: string | number) => Number(v);
 const coatingOf = (r: typeof coatingStandards.$inferSelect) => ({
   id: r.id, name: r.name, covers: r.covers as CoatingCovers, coatedGsm: num(r.coatedGsm), uncoatedGsm: num(r.uncoatedGsm),
-  wastagePct: num(r.wastagePct), deadLoadKg: num(r.deadLoadKg), itemId: r.itemId, optionIds: r.optionIds, status: r.status, createdAt: r.createdAt, updatedAt: r.updatedAt,
+  wastagePct: num(r.wastagePct), deadLoadKg: num(r.deadLoadKg), drainRecoveryPct: num(r.drainRecoveryPct), itemId: r.itemId, optionIds: r.optionIds, status: r.status, createdAt: r.createdAt, updatedAt: r.updatedAt,
 });
 const filmOf = (r: typeof laminationFilmStandards.$inferSelect) => ({
   id: r.id, name: r.name, microns: num(r.microns), density: num(r.density), spoilagePct: num(r.spoilagePct), setupKg: num(r.setupKg),
-  wetGlueGsm: num(r.wetGlueGsm), filmItemId: r.filmItemId, glueItemId: r.glueItemId, optionIds: r.optionIds, status: r.status, createdAt: r.createdAt, updatedAt: r.updatedAt,
+  wetGlueGsm: num(r.wetGlueGsm), rollWidthsMm: r.rollWidthsMm ?? [], filmItemId: r.filmItemId, glueItemId: r.glueItemId, optionIds: r.optionIds, status: r.status, createdAt: r.createdAt, updatedAt: r.updatedAt,
 });
 export type CoatingStandardRow = ReturnType<typeof coatingOf>;
 export type FilmStandardRow = ReturnType<typeof filmOf>;
@@ -95,9 +97,11 @@ export class FinishStandardsService {
   private async itemOf(ctx: Ctx, raw: unknown, before: string | null): Promise<string | null> {
     if (raw === null || raw === undefined || raw === '') return null;
     if (typeof raw !== 'string') throw new DomainError('An item is an id', 422);
-    const [item] = await ctx.tx.select({ id: items.id, name: items.name, itemType: items.itemType, status: items.status }).from(items).where(eq(items.id, raw)).limit(1);
+    const [item] = await ctx.tx.select({ id: items.id, name: items.name, itemType: items.itemType, status: items.status, stockUom: items.stockUom }).from(items).where(eq(items.id, raw)).limit(1);
     if (!item) throw new DomainError('The item is not in the Item master', 404);
     if (item.itemType === 'paper' || item.itemType === 'finished') throw new DomainError(`${item.name} is ${item.itemType === 'paper' ? 'paper' : 'a finished good'}: a coating or film doesn't use it`, 422);
+    // What a row works out is Kg (run 2026-12-25: a film kept in Nos was asked as "8.957 Nos" on the MR)
+    if (item.id !== before && item.stockUom !== 'Kg') throw new DomainError(`${item.name} is kept in ${item.stockUom}: a coating or film is worked out in Kg, so its item is kept in Kg`, 422);
     if (item.status !== 1 && item.id !== before) throw new DomainError(`${item.name} is inactive`, 422);
     return item.id;
   }

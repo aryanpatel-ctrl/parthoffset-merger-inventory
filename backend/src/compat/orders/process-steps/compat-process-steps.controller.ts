@@ -3,7 +3,7 @@ import { eq, inArray, sql } from 'drizzle-orm';
 import { assertCan, can, Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { Ctx, DbService } from '../../../db/db.service';
-import { jobSheets, machines, processSteps, suppliers, users } from '../../../db/schema';
+import { changeLog, items, jobSheets, machines, processSteps, suppliers, users } from '../../../db/schema';
 import { Auth, Public, RequirePermission } from '../../../modules/auth/auth.guard';
 import { STEP_KINDS, StepKind, stepRight } from '../../../modules/process-steps/domain/process-step-rules';
 import { ProcessStepsService } from '../../../modules/process-steps/process-steps.service';
@@ -13,7 +13,7 @@ import { platformId } from '../../compat-ids';
 import { CompatController, CompatError, CompatExceptionFilter, CompatStatusInterceptor, oldOk } from '../../compat-http';
 import { conditionsOn, mongoIds, oldListQuery } from '../../compat-shapes';
 import { docOfType, oldPaging, readAs, runAs } from '../orders-shared';
-import { changedDetails, detailsIn, idIn, OLD_KINDS, oldStep, reasonIn, StepView, statusesFor } from './step-shapes';
+import { changedDetails, dayIn, detailsIn, idIn, memberStatusesFor, OLD_KINDS, oldStep, reasonIn, StepView, statusesFor } from './step-shapes';
 
 type Doc = Record<string, unknown>;
 /** A list page this long or shorter is answered with whole steps; longer ones (the dashboard's counts) with list rows */
@@ -25,32 +25,80 @@ type PlatformStep = Awaited<ReturnType<ProcessStepsService['get']>>;
 /** A step's page as the shapes read it (step-shapes.ts StepView): the platform's step, its users' names */
 const viewOf = async (ctx: Ctx, s: PlatformStep): Promise<StepView> => {
   const details = (s.details ?? {}) as unknown as StepView['details'];
-  const userIds = [s.designerId, s.createdBy, ...JSON.stringify(details).match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g) ?? []].filter((x): x is string => !!x);
+  // Who made it, its designer, who sent each round and who decided it (the history's User column), and the users its details name
+  const userIds = [s.designerId, s.createdBy, ...s.rounds.flatMap((r) => [r.sentBy, r.review?.decidedBy ?? null]), ...JSON.stringify(details).match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g) ?? []].filter((x): x is string => !!x);
   const names = userIds.length ? await ctx.tx.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, [...new Set(userIds)])) : [];
   const userNames = Object.fromEntries(names.map((u) => [u.id, u.name]));
+  const marks = await marksOf(ctx, s.id);
   return {
     id: s.id, number: s.number, kind: s.kind as StepKind, status: s.status, currentRound: s.currentRound, cancelReason: s.cancelReason, createdAt: s.createdAt, updatedAt: s.updatedAt,
     createdBy: s.createdBy, sheet: { id: s.sheet.id, number: s.sheet.number, jobSize: s.sheet.jobSize, status: s.sheet.status },
-    rows: s.rows.map((r) => ({ artworkId: r.artworkId, artworkNumber: r.artworkNumber, sobNumber: r.sobNumber, productName: r.productName, clientName: r.clientName, ups: r.ups })),
+    rows: s.rows.map((r) => ({
+      artworkId: r.artworkId, artworkNumber: r.artworkNumber, sobNumber: r.sobNumber, productName: r.productName, clientName: r.clientName, ups: r.ups,
+      // The SOB's process, as the old Job Sheet's artWorkDetails carried it: the plate form's colours and plates come from it
+      front: sideIn(r.front), back: sideIn(r.back), dieCut: !!r.dieCut, emboss: !!r.emboss,
+    })),
     artwork: s.artwork ? { id: s.artwork.id, number: s.artwork.number } : null,
     supplier: s.supplier ? { id: s.supplier.id, name: s.supplier.name, email: s.supplier.email ?? null } : null,
     machineName: s.machine?.name ?? null, machineId: s.machine?.id ?? null,
     designer: s.designerId ? { id: s.designerId, name: userNames[s.designerId] ?? '' } : null,
-    details, fileUrl: s.fileUrl, requirements: s.requirements,
+    details, fileUrl: s.fileUrl, fileName: s.fileName ?? null, requirements: s.requirements,
     rounds: s.rounds.map((r) => ({
       roundNo: r.roundNo, sentAt: r.sentAt, sentBy: r.sentBy, supplierName: r.supplierName, fileUrl: r.fileUrl, requirements: r.requirements,
       links: r.links.map((l) => ({ kind: l.kind, email: l.email, openedAt: l.openedAt })), responses: r.responses, review: r.review,
     })),
     tool: s.tool ? { id: s.tool.id, code: s.tool.code } : null,
-    userNames, inks: {},
+    userNames: { ...userNames, ...(await namesOf(ctx, [...(s.history ?? []), ...marks].map((h) => h.userId))) }, inks: await inksOf(ctx, details, s.rows),
+    groupId: s.groupId, entry: s.entry, coatingName: s.coatingName, history: [...(s.history ?? []), ...marks],
   };
 };
 
-/** A list row as a StepView without its rounds (pages longer than DETAILED) */
+const namesOf = async (ctx: Ctx, ids: (string | null)[]) => {
+  const wanted = [...new Set(ids.filter((x): x is string => !!x))];
+  if (!wanted.length) return {};
+  return Object.fromEntries((await ctx.tx.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, wanted))).map((u) => [u.id, u.name]));
+};
+
+/** The Pantone inks an extra plate line names, by id (the form shows their names) */
+/** The step's own marks the History & Tracking shows (sends, views and answers come from its rounds): received, taken back, cancelled, reinstated */
+const MARK_WORDS: Record<string, string> = {
+  mark_done: 'Marked Received', undo_done: 'Received Taken Back', undo_done_viewed: 'Received Taken Back', undo_done_responded: 'Received Taken Back',
+  undo_done_unsent: 'Received Taken Back', cancel: 'Cancelled', reinstate: 'Reinstated', reuse: 'Tool Reused', make_new: 'Tool Reuse Taken Back',
+};
+const marksOf = async (ctx: Ctx, id: string) => {
+  const rows = await ctx.tx.select({ at: changeLog.at, userId: changeLog.userId, reason: changeLog.reason, action: sql<string>`${changeLog.meta}->>'action'` })
+    .from(changeLog).where(sql`${changeLog.docId} = ${id} and ${changeLog.action} in ('transition', 'cancel') and ${changeLog.meta}->>'action' in (${sql.join(Object.keys(MARK_WORDS).map((k) => sql`${k}`), sql`, `)})`)
+    .orderBy(changeLog.seq);
+  return rows.map((r) => ({ type: 'log' as const, at: r.at, userId: r.userId, action: MARK_WORDS[r.action] ?? r.action, by: null, role: null, fileUrl: null, comments: r.reason }));
+};
+
+/** A row's side as the shapes read it (colours, Pantone inks, foils) */
+const sideIn = (s: { colors: Record<string, boolean>; pantoneInkIds?: string[]; foils?: boolean; foilsDetails?: string[] } | null | undefined) =>
+  (s ? { colors: { ...s.colors }, pantoneInkIds: s.pantoneInkIds ?? [], foils: !!s.foils, foilsDetails: s.foilsDetails ?? [] } : null);
+
+/** The Pantone inks the step names by id (its extra plates', and its artworks' sides): their names */
+const inksOf = async (ctx: Ctx, details: StepView['details'], rows: { front?: { pantoneInkIds?: string[] } | null; back?: { pantoneInkIds?: string[] } | null }[] = []) => {
+  const ids = [...new Set([
+    ...(details.kind === 'printing_plate' ? details.extras.flatMap((e) => e.inkIds ?? []) : []),
+    ...rows.flatMap((r) => [...(r.front?.pantoneInkIds ?? []), ...(r.back?.pantoneInkIds ?? [])]),
+  ])];
+  if (!ids.length) return {};
+  return Object.fromEntries((await ctx.tx.select({ id: items.id, name: items.name }).from(items).where(inArray(items.id, ids))).map((i) => [i.id, i]));
+};
+
+/**
+ * A list row as a StepView without its rounds (pages longer than DETAILED): its artworks with their SOB and product from
+ * the list's report fields (a long list still shows them)
+ */
 const rowView = (r: Doc): StepView => ({
   id: r.id as string, number: r.number as string, kind: r.kind as StepKind, status: r.status as string, currentRound: Number(r.currentRound) || 0, cancelReason: (r.cancelReason as string) ?? null,
-  createdAt: r.createdAt as Date, updatedAt: r.updatedAt as Date, sheet: { id: r.sheetId as string, number: r.sheetNumber as string, jobSize: null },
-  rows: [], artwork: r.artworkId ? { id: r.artworkId as string, number: (r.artworkNumber as string) ?? '' } : null,
+  createdAt: r.createdAt as Date, updatedAt: r.updatedAt as Date, sheet: { id: r.sheetId as string, number: r.sheetNumber as string, jobSize: (r.jobSize as string) ?? null },
+  rows: ((r.artworkNumbers as string[] | undefined) ?? []).map((a, i) => ({
+    artworkId: i === 0 && r.artworkId ? (r.artworkId as string) : '', artworkNumber: a, sobNumber: ((r.sobNumbers as string[] | undefined) ?? [])[i] ?? '',
+    productName: ((r.productNames as string[] | undefined) ?? [])[i] ?? ((r.productNames as string[] | undefined) ?? [])[0] ?? null, referenceId: ((r.referenceIds as string[] | undefined) ?? [])[i] ?? null,
+  })),
+  groupId: (r.groupId as string) ?? null, coatingName: (r.coatingName as string) ?? null,
+  artwork: r.artworkId ? { id: r.artworkId as string, number: (r.artworkNumber as string) ?? '' } : null,
   supplier: r.supplierId ? { id: r.supplierId as string, name: (r.supplierName as string) ?? '' } : null, machineName: (r.machineName as string) ?? null, machineId: (r.machineId as string) ?? null,
   designer: r.designerId ? { id: r.designerId as string, name: '' } : null, details: (r.details ?? {}) as StepView['details'], fileUrl: (r.fileUrl as string) ?? null,
   requirements: null, rounds: null, tool: r.toolId ? { id: r.toolId as string, code: (r.toolCode as string) ?? '' } : null, userNames: {}, inks: {},
@@ -109,13 +157,90 @@ const stepController = (kind: StepKind): Type => {
         const ref = idIn(body.designerName);
         input.designerId = ref && /^[0-9a-f]{24}$|^[0-9a-f-]{36}$/i.test(ref) ? await platformId(ctx.tx, users, ref, 'Designer not found') : before.designerId;
       }
-      const details = changedDetails(before.details as never, detailsIn(kind, body, () => null));
+      const inks = await this.inkIds(ctx, body);
+      const designers = await this.entryDesigners(ctx, body);
+      const details = changedDetails(before.details as never, detailsIn(kind, body, (ref) => designers.get(String(idIn(ref) ?? '').toLowerCase()) ?? null, (ref) => inks.get(String(ref ?? '').toLowerCase()) ?? null));
       if (details) input.details = details;
-      if ((kind === 'foils' || kind === 'emboss') && String(body[k.statusField] ?? '').toLowerCase() === 'draft') input.draft = true;
+      // The form's status: Draft saves a draft; Complete finishes it (the old team's complete); an entry's other steps'
+      // draft_child / complete_child follow their entry (nothing to do here)
+      const asked = String(body[k.statusField] ?? '').toLowerCase().trim();
+      if ((kind === 'foils' || kind === 'emboss') && asked === 'draft' && before.status !== 'draft' && ['pending'].includes(before.status)) input.draft = true;
+      if ((kind === 'foils' || kind === 'emboss') && ['complete', 'completed'].includes(asked) && !['done', 'approved', 'reused', 'cancelled'].includes(before.status)) input.complete = true;
       for (const f of ['supplierId', 'machineId', 'designerId'] as const) if (input[f] !== undefined && input[f] === (before as Record<string, unknown>)[f]) delete input[f];
+      // A plate received: the form shows the rest read only, and saves its extra plates only (what the form works out
+      // again on its own, such as the plate counts, is not an edit)
+      if ((kind === 'printing_plate' || kind === 'coating_plate') && before.status === 'done') {
+        for (const f of ['supplierId', 'machineId', 'designerId', 'draft', 'complete'] as const) delete input[f];
+        const extras = input.details && (input.details as Record<string, unknown>).extras;
+        if (extras === undefined) delete input.details; else input.details = { extras };
+      }
       const reason = reasonIn(body);
       if (reason) input.reason = reason;
       return input;
+    }
+
+    /** The Pantone inks an extra plate entry names (ids or { _id }), each as the platform's id */
+    /**
+     * Each extra plate entry's designer as the platform's user id: by the id the form's designer list gives (the short
+     * one) or the full one the page was sent, else by the name shown; one not found refuses the save
+     */
+    private async entryDesigners(ctx: Ctx, body: Doc) {
+      const out = new Map<string, string>();
+      const rows = [...(Array.isArray(body.extraPlateEntries) ? body.extraPlateEntries : []), ...(Array.isArray(body.extras) ? (body.extras as Doc[]).map((x) => ({ entryDesignerId: x?.designerId })) : [])] as Doc[];
+      for (const e of rows) {
+        const ref = idIn(e?.entryDesignerId);
+        if (ref && !out.has(ref.toLowerCase())) {
+          const id = /^[0-9a-f]{24}$|^[0-9a-f-]{36}$/i.test(ref) ? await platformId(ctx.tx, users, ref).catch(() => null) : null;
+          if (id) out.set(ref.toLowerCase(), id);
+        }
+        const name = typeof e?.entryDesignerName === 'string' ? e.entryDesignerName.trim() : '';
+        if (name && !out.has(name.toLowerCase())) {
+          const [u] = await ctx.tx.select({ id: users.id }).from(users).where(sql`lower(${users.name}) = lower(${name})`).limit(1);
+          if (u) out.set(name.toLowerCase(), u.id);
+        }
+      }
+      return out;
+    }
+
+    private async inkIds(ctx: Ctx, body: Doc) {
+      const refs = (Array.isArray(body.extraPlateEntries) ? body.extraPlateEntries : []).flatMap((e: Doc) => ['extraFrontSide', 'extraBackSide']
+        .flatMap((sd) => (((e?.[sd] as Doc | undefined)?.pantoneInkCodes ?? []) as unknown[]).map((x) => idIn(x)).filter((x): x is string => !!x)))
+        .concat((Array.isArray(body.extras) ? body.extras : []).flatMap((e: Doc) => (Array.isArray(e?.inkIds) ? e.inkIds : []).map((x: unknown) => idIn(x)).filter((x): x is string => !!x)));
+      const out = new Map<string, string>();
+      for (const ref of [...new Set(refs)]) {
+        const id = await platformId(ctx.tx, items, ref).catch(() => null);
+        if (!id) throw new CompatError(404, 'A Pantone ink chosen for an extra plate is not an item');
+        out.set(ref.toLowerCase(), id);
+      }
+      return out;
+    }
+
+    /**
+     * The entry's steps the form sends (selectedEmbossIds / selectedFoilIds: this step first, then the others), as the
+     * platform's ids; undefined when the form sends none
+     */
+    private async entryIds(ctx: Ctx, uuid: string, body: Doc): Promise<string[] | undefined> {
+      if (kind !== 'foils' && kind !== 'emboss') return undefined;
+      const list = body[kind === 'foils' ? 'selectedFoilIds' : 'selectedEmbossIds'];
+      if (!Array.isArray(list)) return undefined;
+      const out: string[] = [];
+      for (const ref of list.map((x) => idIn(x)).filter((x): x is string => !!x)) {
+        const id = await platformId(ctx.tx, processSteps, ref).catch(() => null);
+        if (!id) throw new CompatError(404, `A ${k.words.toLowerCase()} record chosen for the entry is not found`);
+        if (id !== uuid && !out.includes(id)) out.push(id);
+      }
+      return out;
+    }
+
+    /** The edit, with the entry it makes (several sheets' foils / emboss steps in one) put together first */
+    private async save(ctx: Ctx, uuid: string, body: Doc) {
+      const members = await this.entryIds(ctx, uuid, body);
+      if (members !== undefined) {
+        const [row] = await ctx.tx.select({ groupId: processSteps.groupId }).from(processSteps).where(eq(processSteps.id, uuid));
+        if (members.length || row?.groupId === uuid) await this.steps.setGroup(ctx, uuid, members);
+      }
+      const input = await this.editOf(ctx, uuid, body);
+      if (Object.keys(input).some((x) => x !== 'reason')) await this.steps.update(ctx, uuid, input);
     }
 
     @Get()
@@ -125,9 +250,21 @@ const stepController = (kind: StepKind): Type => {
       const page = await readAs(this.db, who, async (ctx) => {
         const q = oldListQuery(query);
         const statuses = statusesFor(kind, typeof query.status === 'string' ? query.status : undefined, q.filter);
-        if (statuses && !statuses.length) return emptyPage(paging);
+        // An entry's other steps only where the screen's filter takes their draft_child / complete_child
+        const members = memberStatusesFor(kind, typeof query.status === 'string' ? query.status : undefined, q.filter);
+        if (statuses && !statuses.length && !members?.length) return emptyPage(paging);
         const ask: Record<string, unknown> = { kinds: [kind], scopes: { [kind]: scopeOfAny(who, [stepRight(kind, 'read')]) } };
-        if (statuses) ask.status = statuses.join(',');
+        // No plain step's status asked, only an entry's others': no plain step
+        if (statuses) ask.status = statuses.length ? statuses.join(',') : 'none';
+        if (members !== undefined) ask.memberStatuses = members;
+        // The reports' days: made (date), or a die drawing's first sent (sendingDate; made when not sent yet)
+        for (const [field, from, to] of [['date', 'fromDate', 'toDate'], ['createdAt', 'fromDate', 'toDate'], ['sendingDate', 'sentFrom', 'sentTo']] as const) {
+          const c = conditionsOn(q.filter, field);
+          const lo = dayIn(c.gte ?? c.gt ?? c.eq);
+          const hi = dayIn(c.lte ?? c.lt ?? c.eq);
+          if (lo) ask[from] = lo;
+          if (hi) ask[to] = hi;
+        }
         if (q.search) ask.q = q.search;
         // A column header's sort ("-jobCardNo.jobCardNo,-updatedAt": the header's is the first)
         const sort = typeof query.sort === 'string' ? query.sort.split(',')[0].trim() : '';
@@ -164,8 +301,7 @@ const stepController = (kind: StepKind): Type => {
         const step = (wantedArtwork ? made.steps.find((s) => (s as Doc).artworkId && String((s as Doc).artworkId).replace(/-/g, '').startsWith(wantedArtwork.replace(/-/g, '').toLowerCase())) : null) ?? made.steps[0];
         if (!step) throw new CompatError(400, made.notes.join('; ') || `No ${k.words.toLowerCase()} is needed on this Job Sheet`);
         const id = (step as Doc).id as string;
-        const input = await this.editOf(ctx, id, b);
-        if (Object.keys(input).some((x) => x !== 'reason')) await this.steps.update(ctx, id, input);
+        await this.save(ctx, id, b);
         return this.doc(ctx, id);
       });
       return oldOk(`${k.model} created successfully`, mongoIds(doc));
@@ -207,7 +343,7 @@ const stepController = (kind: StepKind): Type => {
         else if (revoke) await this.steps.reinstate(ctx, uuid, reasonIn(b) ?? null);
         else {
           const input = await this.editOf(ctx, uuid, b);
-          if (Object.keys(input).some((x) => x !== 'reason')) {
+          if (Object.keys(input).some((x) => x !== 'reason') || (await this.entryIds(ctx, uuid, b))?.length) {
             // Owner 2026-11-21: what a role's name used to allow is a right the server checks too
             const head = await this.steps.head(ctx, uuid);
             if (['done', 'approved', 'reused'].includes(head.doc.status) && !can(who, 'completedStep_edit')) {
@@ -217,7 +353,7 @@ const stepController = (kind: StepKind): Type => {
             if (input.designerId && input.designerId !== who.userId && input.designerId !== had?.designerId && !can(who, 'designer_chooseAny')) {
               throw new CompatError(403, 'You may name only yourself as the designer (designer_chooseAny)');
             }
-            await this.steps.update(ctx, uuid, input);
+            await this.save(ctx, uuid, b);
           }
         }
         return this.doc(ctx, uuid);
@@ -225,8 +361,7 @@ const stepController = (kind: StepKind): Type => {
       return oldOk(cancel ? `${k.model} deleted successfully` : `${k.model} updated successfully`, mongoIds(doc));
     }
 
-    /** Send Plate { vendorName, emailRecipients: { sendToVendor, sendToManual, manualEmail }, plateFileUrl, plateRequirements } */
-    /** The plate or block came in (owner 2026-11-05): what Release waits for */
+    /** The plate, block or die came in (or a repeat's, used again): finished, its tool into the Tool master */
     @Post(':id/mark-received')
     @RequirePermission(`${right}_update`)
     @HttpCode(200)
@@ -242,19 +377,21 @@ const stepController = (kind: StepKind): Type => {
       return oldOk(`${k.model} marked received`, mongoIds(doc));
     }
 
-    /** A wrong Received taken back, with its reason */
+    /** A wrong Received taken back, with its reason: a completed step, so by who may change completed steps */
     @Post(':id/undo-received')
     @RequirePermission(`${right}_update`)
     @HttpCode(200)
     async undoReceived(@Auth() who: Principal, @Param('id') id: string, @Body() body: Doc) {
       const doc = await runAs(this.db, who, async (ctx) => {
         const uuid = await this.owned(ctx, who, id, 'update');
+        if (!can(who, 'completedStep_edit')) throw new CompatError(403, 'A step received is taken back by who may change completed steps (completedStep_edit)');
         await this.steps.undoDone(ctx, uuid, reasonIn(body || {}) ?? '');
         return this.doc(ctx, uuid);
       });
       return oldOk(`${k.model} no longer marked received`, mongoIds(doc));
     }
 
+    /** Send Plate { vendorName, emailRecipients: { sendToVendor, sendToManual, manualEmail }, plateFileUrl, plateRequirements } */
     @Post(':id/send-plate')
     @RequirePermission(`${right}_update`)
     @HttpCode(200)
@@ -311,9 +448,9 @@ export class CompatPublicStepController {
   @Public()
   @Get('download-vendor-attachment/:modelName/:docId/:responseIndex')
   async download() {
-    // Without a company in the link the step can't be found (each company's data is kept apart): the form shows the
-    // response's own attachment link, which opens the file directly
-    throw new CompatError(404, 'Open the vendor\'s attachment from its own link on the step\'s page');
+    // The old app's link to a file the vendor emailed: the file stayed on the old app's server (the move brought the
+    // links, not the files); a reply on the platform's vendor page keeps its own link, which opens the file directly
+    throw new CompatError(404, 'This file was kept on the old app\'s server and did not come with the move');
   }
 }
 

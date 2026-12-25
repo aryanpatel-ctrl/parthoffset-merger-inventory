@@ -16,8 +16,6 @@ import {
   IconButton,
   Alert,
   AlertIcon,
-  Spinner,
-  Flex,
   HStack,
   Textarea,
   Tabs,
@@ -56,7 +54,7 @@ import { docUrlOf } from "../utils/docLifecycle";
 import { inchToCm } from "../utils/materialRequisition";
 import { duplicateLines, quantityProblem } from "../components/mr/mrForm";
 import { ProjectedHint } from "../components/reorder/ProjectedStock";
-import { getTodayForInput, formatDateForInput } from "../../../utils/dateHelpers";
+import { getTodayForInput } from "../../../utils/dateHelpers";
 
 // An item type's icon on its tab (display only; the types and their words are the server's, owner 2026-11-22)
 const ITEM_TYPE_ICONS = { paper: FiFileText, ink: FiDroplet, films: FiFilm, packing: FiPackage };
@@ -159,7 +157,6 @@ export default function MaterialRequisitionForm() {
   // Use centralized form state hook
   const {
     navigate,
-    searchParams,
     submitting,
     setSubmitting,
     errors,
@@ -170,7 +167,8 @@ export default function MaterialRequisitionForm() {
   } = useFormState();
 
   // Check if MR was created from Job Card (via URL param)
-  const jobCardIdFromUrl = searchParams.get("jobCardId");
+  // A new MR was made from a Job Card (?jobCardId=) until the Job Card was removed (2026-12-24): never now
+  const jobCardIdFromUrl = null;
 
   // Active tab state
   const [activeTabIndex, setActiveTabIndex] = useState(0);
@@ -230,7 +228,6 @@ export default function MaterialRequisitionForm() {
   const { found: foundPapers, search: searchPapers } = useRemoteSearch("/paper/dropdown");
   const inkAndChemicalItems = useMemo(() => mergeById(loadedInkItems, foundInks, addedInks), [loadedInkItems, foundInks, addedInks]);
   const paperItems = useMemo(() => mergeById(loadedPaperItems, foundPapers, addedPapers), [loadedPaperItems, foundPapers, addedPapers]);
-  const [jobCardLoading, setJobCardLoading] = useState(false);
   // A new MR for a Job Card that already has its main MR is a supplementary MR (extra material, reason required)
   const [mainMrOfJobCard, setMainMrOfJobCard] = useState(null);
   const [suppReason, setSuppReason] = useState({ category: "", text: "" });
@@ -270,55 +267,6 @@ export default function MaterialRequisitionForm() {
     setFormData((prev) => ({ ...prev, items: prev.items.map((item) => ({ ...item, quantity: "" })) }));
   }, [isSupplementary, formData.items.length]);
 
-  // Auto-populate jobCard and items from URL when created from Job Card Scheduling
-  useEffect(() => {
-    if (jobCardIdFromUrl && formData.items.length === 0) {
-      // Fetch job card data and pre-fill items
-      const fetchJobCardData = async () => {
-        setJobCardLoading(true);
-        try {
-          // The Job Card's lines as the server builds them for "Create Material Requisition": the paper named and
-          // linked like every receipt (Quality - GSM - Mill, its master), so it meets the same stock
-          const response = await materialRequisitionService.jobCardLines(jobCardIdFromUrl);
-          const lines = Array.isArray(response?.data) ? response.data : response?.data?.data || [];
-          const mrItems = lines.map((line) => ({
-            ...line,
-            item: line.item || null,
-            ...(line.itemType === "ink" ? { colour: line.itemName } : {}),
-          }));
-          const selectedTypes = [...new Set(mrItems.map((item) => item.itemType))];
-
-          // Update form data with pre-filled items
-          // Set default required date to 7 days from now
-          const defaultRequiredDate = new Date();
-          defaultRequiredDate.setDate(defaultRequiredDate.getDate() + 7);
-          const formattedDate = formatDateForInput(defaultRequiredDate);
-
-          setFormData((prev) => ({
-            ...prev,
-            jobCard: jobCardIdFromUrl,
-            requiredDate: prev.requiredDate || formattedDate, // Use existing or default
-            items: mrItems,
-            remarks: `Auto-generated from Job Card`,
-          }));
-
-          // Auto-select item types
-          setSelectedItemTypes(selectedTypes);
-
-          showSuccess("Job Card loaded", "Review the items, then save the requisition.");
-        } catch (error) {
-          console.error("Failed to fetch job card data:", error);
-          showError("Job Card not loaded", error?.message || "Failed to load Job Card data");
-          // Still set the jobCard ID even if fetch fails
-          setFormData((prev) => ({ ...prev, jobCard: jobCardIdFromUrl }));
-        } finally {
-          setJobCardLoading(false);
-        }
-      };
-
-      fetchJobCardData();
-    }
-  }, [jobCardIdFromUrl]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A line the person has typed something into (an untouched row is nothing to lose)
   const lineHasData = (it) => !!(it.item || it.itemName || it.paperType || it.quantity || it.remarks || it.specification || it.description || it.filmType || it.colour || it.length || it.width || it.gsm);
@@ -1469,17 +1417,6 @@ export default function MaterialRequisitionForm() {
 
   // Get item count for each type (for tab badges)
   const getItemCount = (itemType) => getItemsByType(itemType).length;
-
-  // Loading state (includes jobCardLoading: creating from a Job Card fills the items from it, so it is
-  // the source document, not a dropdown list). Dropdown lists load inside their own selects.
-  if (jobCardLoading) {
-    return (
-      <Flex justify="center" align="center" minH="200px" direction="column" gap={3}>
-        <Spinner size="lg" color="blue.500" />
-        {jobCardLoading && <Text fontSize="sm" color="gray.600">Loading Job Card data...</Text>}
-      </Flex>
-    );
-  }
 
   return (
     <>

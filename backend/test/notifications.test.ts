@@ -168,6 +168,7 @@ describe('fed from business events', () => {
   test('a vendor opening and answering a process step reaches its designer', async () => {
     const aw = await artwork();
     await owner.query(`update documents set status = 'approved' where id = $1`, [aw.id]);
+    await owner.query('update artworks set locked_at = now() where id = $1', [aw.id]);
     const sheet = await inT((ctx) => app.get(JobSheetService).create(ctx, {
       plantId: t.ahd, paperItemId: t.paper, paperCut: 2, wastage: 100, machineName: 'demo press 102', frontImageUrl: 'https://files.example/front.png', rows: [{ artworkId: aw.id, ups: 4, productionQty: 10000 }],
     }));

@@ -134,7 +134,7 @@ describe('the one display-words map (owner decision 2026-10-31)', () => {
   test('every status of every document type the lists show has its word in its set, a process step\'s in each kind\'s download too', () => {
     const types = app.get(DocumentTypeRegistry);
     const SETS: [string, WordSet][] = [
-      ['OR', 'order'], ['SOB', 'sob'], ['AW', 'artwork'], ['JS', 'jobSheet'], ['JC', 'jobCard'], ['PS', 'processStep'], ['MR', 'mr'], ['RFQ', 'rfq'], ['QR', 'quotationReview'],
+      ['OR', 'order'], ['SOB', 'sob'], ['AW', 'artwork'], ['JS', 'jobSheet'], ['PS', 'processStep'], ['MR', 'mr'], ['RFQ', 'rfq'], ['QR', 'quotationReview'],
       ['PO', 'po'], ['GRN', 'grn'], ['PR', 'purchaseReturn'], ['DN', 'debitNote'], ['ADJ', 'stockAdjustment'], ['AUD', 'stockCount'],
     ];
     const missing = SETS.flatMap(([type, set]) => statusesOf(types.get(type).lifecycle).filter((st) => !Object.prototype.hasOwnProperty.call(DISPLAY_WORDS[set], st)).map((st) => `${type}: ${st}`));

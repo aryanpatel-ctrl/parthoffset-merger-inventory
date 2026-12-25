@@ -8,7 +8,6 @@ import { INVENTORY_LISTS, reviewTabOf } from "../listConfigs";
 import { qk, useStatsQuery } from "../../../api/query";
 import { materialRequisitionService } from "../../../api/services/inventoryModule.service";
 import { formatDateForDisplay as formatDate } from "../../../utils/dateHelpers";
-import JobCardDetailsPopup from "../../process_approval/components/JobCardDetailsPopup";
 import { getSobNumbers, isAwaitingReview, isApprovedOpen, mrItemsAsAsked } from "../utils/materialRequisition";
 import { usePermission } from "../../../hooks/usePermission";
 import { StatusIndicator, urgencyOf, plural, reviewIndicatorOf, reviewCountsText } from "../../../shared/doc";
@@ -52,7 +51,6 @@ export default function MaterialReview() {
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useState([{ columnName: "", searchType: "", searchValue: "" }]);
 
-  const [jobCardPopupId, setJobCardPopupId] = useState(null);
 
   const { data: stats } = useStatsQuery(qk.inventory.mr, materialRequisitionService.getReviewStats, {
     key: qk.inventory.mr.extra("reviewStats"),
@@ -89,25 +87,6 @@ export default function MaterialReview() {
           {row.requisitionNo || "-"}
         </Text>
       ),
-    },
-    {
-      name: "Job Card",
-      value: ["jobCard", "jobCardNo", "jobCardNo"],
-      render: (row) => {
-        const jobCardNo = row.jobCard?.jobCardNo?.jobCardNo;
-        if (!jobCardNo || !row.jobCard?._id) return "-";
-        return (
-          <Text
-            as="button"
-            type="button"
-            color="fg.default"
-            textDecoration="underline"
-            onClick={() => setJobCardPopupId(row.jobCard._id)}
-          >
-            {jobCardNo}
-          </Text>
-        );
-      },
     },
     {
       name: "SOB No.",
@@ -199,11 +178,6 @@ export default function MaterialReview() {
         />
       </Box>
 
-      <JobCardDetailsPopup
-        isOpen={!!jobCardPopupId}
-        onClose={() => setJobCardPopupId(null)}
-        jobCardId={jobCardPopupId}
-      />
     </Box>
   );
 }

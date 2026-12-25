@@ -57,7 +57,7 @@ const sameLabel = (a, b) =>
 
 const sameOptions = (a, b) =>
   a.length === b.length &&
-  a.every((opt, i) => opt.value === b[i].value && opt.isDisabled === b[i].isDisabled && sameLabel(opt.label, b[i].label));
+  a.every((opt, i) => opt.value === b[i].value && opt.isDisabled === b[i].isDisabled && opt.title === b[i].title && sameLabel(opt.label, b[i].label));
 
 const CustomSelect = forwardRef((props, ref) => {
   const {
@@ -145,7 +145,10 @@ const CustomSelect = forwardRef((props, ref) => {
           return [{
             value: child.props.value,
             label: child.props.children || child.props.label || "",
-            isDisabled: !!(child.props.disabled || child.props.isDisabled)
+            isDisabled: !!(child.props.disabled || child.props.isDisabled),
+            // A disabled option says why on hover (no warning text on screens)
+            title: child.props.title || undefined,
+            testId: child.props["data-testid"] || undefined
           }];
         }
         return [];
@@ -512,6 +515,8 @@ const CustomSelect = forwardRef((props, ref) => {
                       <MenuItem
                         key={`${opt.value}-${index}`}
                         isDisabled={opt.isDisabled}
+                        title={opt.title}
+                        data-testid={opt.testId}
                         onClick={() => {
                           if (!opt.isDisabled) handleValueChange(opt.value);
                         }}

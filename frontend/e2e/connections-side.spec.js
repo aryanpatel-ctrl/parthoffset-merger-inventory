@@ -86,19 +86,18 @@ test("GRN, Quality Check, Purchase Return, Debit Note: Connections in the side p
 test("Material Issue and Stock Adjustment: Connections in the side panel, no Connections tab", async ({ page, api, apiAs, seed }) => {
   const item = "Side panel kraft";
   const stock = await seed.seedStock({ itemName: item, quantity: 60, rate: 10, unit: "Kg", batchNumber: "SK1" });
-  const jc = await seed.seedJobCard();
-  const mr = await api.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, mrType: "supplementary", supplementaryReason: { category: "wastage", text: "extra for the e2e run" }, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: item, quantity: 40, unit: "Kg" }] });
+  // An MR made by hand (any approved MR with items left is issued, 2026-12-24)
+  const mr = await api.post("/inventory/material-requisition", { origin: "advance_purchase", purpose: { category: "safety_stock", text: "for the e2e run" }, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: item, quantity: 40, unit: "Kg" }] });
   const mrId = idOf(mr); const mrNumber = mr.requisitionNo || mr.data?.requisitionNo;
   await api.post(`/inventory/material-requisition/${mrId}/submit`);
   await (await apiAs(seed.approver.token)).post(`/inventory/material-requisition/${mrId}/approve`, { comment: "approved for the e2e run" });
-  await seed.jobCardStage(jc.id, "submitted"); // Material goes to a job submitted to production (F3)
   const issue = await api.post("/inventory/material-issue", { issueDate: day(0), issuedTo: seed.user.id, materialRequisition: mrId, items: [{ itemType: "other", itemName: item, issuedQty: 30, unit: "Kg", mrItemIndex: 0 }] });
   const issueId = idOf(issue);
   await api.post(`/inventory/material-issue/${issueId}/issue`);
 
-  // Material Issue: Source MR + Job Card, Stock movements (the item's stock page)
-  await page.goto(`/admin/inventory/material-issue/${issueId}`);
-  await expectSide(page, { headings: ["Material Requisition", "Job Card", "Stock movements"], links: [mrNumber, jc.jobCardNo, item] });
+  // Material Issue: Source MR, Stock movements (the item's stock page)
+  await page.goto(`/admin/manufacturing/material-issue/${issueId}`);
+  await expectSide(page, { headings: ["Material Requisition", "Stock movements"], links: [mrNumber, item] });
 
   // Stock Adjustment, not posted: nothing linked yet, the side panel says so
   const adj = await api.post("/inventory/adjustments", { adjustmentType: "correction", reasonCode: "damaged", reasonDescription: "side panel e2e", items: [{ itemType: "other", itemName: item, inventoryStock: stock.id, location: seed.bin.id, batchNumber: "SK1", unit: "Kg", adjustmentQty: -2 }] });

@@ -102,7 +102,7 @@ const AsOfTable = ({ asOf, itemType, section, labelOf }) => {
 
 const StatusBadge = ({ status }) => {
   const { label, color } = ITEM_STATUS[status] || ITEM_STATUS.in_stock;
-  return <Badge colorScheme={color} variant="subtle" textTransform="none" fontWeight="medium" px={2} borderRadius="md">{label}</Badge>;
+  return <Badge colorScheme={color} variant="subtle" textTransform="none" fontWeight="medium" px={2} borderRadius="md" whiteSpace="normal" maxW="96px" lineHeight="1.3">{label}</Badge>;
 };
 
 // Reserved for jobs: approved Job Card MRs hold stock (oldest approval first), worked out from the documents
@@ -189,7 +189,7 @@ export default function InventoryTracking() {
       value: "itemName",
       render: (row) => (
         <Box>
-          <Text fontWeight="medium">{row.itemName || "-"}</Text>
+          <Text fontWeight="medium" maxW="190px" whiteSpace="normal">{row.itemName || "-"}</Text>
           {row.itemCode && <Text fontSize="xs" color="gray.500">{row.itemCode}</Text>}
         </Box>
       ),

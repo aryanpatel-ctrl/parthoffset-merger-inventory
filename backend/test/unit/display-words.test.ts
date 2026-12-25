@@ -32,18 +32,17 @@ describe('how a value becomes words (the current downloads\' _getDisplayStatus, 
 });
 
 describe('each set\'s words', () => {
-  test('the order flow: orders, SOBs, ArtWorks, Job Sheets, Job Cards', () => {
+  test('the order flow: orders, SOBs, ArtWorks, Job Sheets', () => {
     expect(DISPLAY_WORDS.order).toEqual({ pending: 'Pending', complete: 'Complete', closed: 'Closed', cancelled: 'Cancelled' });
     expect(DISPLAY_WORDS.sob).toEqual({ pending: 'Pending', pending_approval: 'Pending Approval', complete: 'Complete', cancelled: 'Cancelled' });
     expect(DISPLAY_WORDS.artwork).toEqual({ pending: 'Pending', approval_pending: 'Approval Pending', approved: 'Approved', correction_required: 'Correction Required', rejected: 'Rejected', cancelled: 'Cancelled' });
     expect(DISPLAY_WORDS.jobSheet).toEqual({ pending: 'Pending', complete: 'Complete', cancelled: 'Cancelled' });
-    expect(DISPLAY_WORDS.jobCard).toEqual({ open: 'Open', not_started: 'Not started', in_process: 'In process', stopped: 'Stopped', completed: 'Completed', closed: 'Closed', cancelled: 'Cancelled' });
   });
 
   test('buying and receiving: MRs, RFQs, reviews, POs, GRNs, returns, debit notes', () => {
     expect(['draft', 'pending_approval', 'under_review', 'approved', 'rejected', 'fulfilled', 'closed', 'cancelled', 'partly_rejected'].map((v) => displayWord('mr', v)))
       .toEqual(['Draft', 'Pending Approval', 'Under Review', 'Approved', 'Rejected', 'Fulfilled', 'Closed', 'Cancelled', 'Partly Rejected']);
-    expect(DISPLAY_WORDS.mrType).toEqual({ job: 'Job Card', advance: 'Advance Purchase', supplementary: 'Supplementary', reorder: 'Re-order' });
+    expect(DISPLAY_WORDS.mrType).toEqual({ job: 'Job', advance: 'Advance Purchase', supplementary: 'Supplementary', reorder: 'Re-order' });
     expect(['draft', 'sent', 'sent_for_review', 'closed', 'cancelled'].map((v) => displayWord('rfq', v))).toEqual(['Draft', 'Sent', 'Sent for Quotation Review', 'PO Generated', 'Cancelled']);
     expect(['pending_review', 'supplier_selected', 'sent_for_po', 'sent_back', 'cancelled'].map((v) => displayWord('quotationReview', v))).toEqual(['Pending Review', 'Selected', 'Sent for PO', 'Returned', 'Cancelled']);
     expect(['draft', 'sent', 'partially_received', 'received', 'closed', 'cancelled', 'on_hold'].map((v) => displayWord('po', v)))

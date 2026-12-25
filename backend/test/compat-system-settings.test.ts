@@ -257,31 +257,31 @@ describe('number series (owner 2026-11-17: SAP number ranges, ERPNext Naming Ser
   test('each document type with its pattern, when it resets, the next number; a pattern tried shows its number; saved, recorded, then the next number skips one taken; back to the default', async () => {
     const api = call(s.token);
     const rows = (await api.list()).body.data as Record<string, unknown>[];
-    expect(rows.find((r) => r.docType === 'JC')).toMatchObject({ label: 'Job Card', pattern: 'JC-{YYYY}-{####}', defaultPattern: 'JC-{YYYY}-{####}', own: false, resets: 'year', next: `JC-${year()}-0001` });
+    expect(rows.find((r) => r.docType === 'JS')).toMatchObject({ label: 'Job Sheet', pattern: 'JS-{YYYY}-{####}', defaultPattern: 'JS-{YYYY}-{####}', own: false, resets: 'year', next: `JS-${year()}-0001` });
     expect(rows.find((r) => r.docType === 'SOB')).toMatchObject({ resets: 'never' });
     expect(rows.find((r) => r.docType === 'PO')).toMatchObject({ numberedWhen: 'when it is sent' });
     expect(rows.some((r) => r.docType === 'MATDOC')).toBe(false);
     expect(rows.some((r) => r.docType === 'PJC' || r.docType === 'GJ')).toBe(false);
-    expect((await api.preview('JC', 'JC/{FY}/{###}')).body.data.next).toBe(`JC/${fy()}/001`);
+    expect((await api.preview('JS', 'JS/{FY}/{###}')).body.data.next).toBe(`JS/${fy()}/001`);
     // Refused, in words
-    expect((await api.put('JC', { pattern: 'JC-{YYYY}' })).body.message).toBe('A number pattern needs exactly one running number ({#} or {####}): "JC-{YYYY}"');
-    expect((await api.put('JC', { pattern: 'JC {#}' })).body.message).toBe('A number pattern has no spaces');
-    expect((await api.put('JC', { pattern: 'JC-{FY}-{YYYY}-{#}' })).body.message).toBe('Use either the financial year {FY} or the calendar year in "JC-{FY}-{YYYY}-{#}", not both');
-    expect((await api.put('JC', { pattern: 'JC-{MM}-{#}' })).body.message).toBe('Unknown part {MM} in the number pattern "JC-{MM}-{#}" (use {YYYY}, {YY}, {FY}, {YY-YY}, {CO}, {#})');
+    expect((await api.put('JS', { pattern: 'JS-{YYYY}' })).body.message).toBe('A number pattern needs exactly one running number ({#} or {####}): "JS-{YYYY}"');
+    expect((await api.put('JS', { pattern: 'JS {#}' })).body.message).toBe('A number pattern has no spaces');
+    expect((await api.put('JS', { pattern: 'JS-{FY}-{YYYY}-{#}' })).body.message).toBe('Use either the financial year {FY} or the calendar year in "JS-{FY}-{YYYY}-{#}", not both');
+    expect((await api.put('JS', { pattern: 'JS-{MM}-{#}' })).body.message).toBe('Unknown part {MM} in the number pattern "JS-{MM}-{#}" (use {YYYY}, {YY}, {FY}, {YY-YY}, {CO}, {#})');
     // The short financial year (a GST delivery challan's 26-27/D/00204) is the financial year too
-    expect((await api.put('JC', { pattern: 'JC-{YY-YY}-{YYYY}-{#}' })).body.message).toBe('Use either the financial year {FY} or the calendar year in "JC-{YY-YY}-{YYYY}-{#}", not both');
+    expect((await api.put('JS', { pattern: 'JS-{YY-YY}-{YYYY}-{#}' })).body.message).toBe('Use either the financial year {FY} or the calendar year in "JS-{YY-YY}-{YYYY}-{#}", not both');
     // Saved for every company, by the financial year; recorded
-    const saved = await api.put('JC', { pattern: 'JC/{FY}/{####}', reason: 'numbers by financial year' });
+    const saved = await api.put('JS', { pattern: 'JS/{FY}/{####}', reason: 'numbers by financial year' });
     expect(saved.status).toBe(200);
-    expect(saved.body.data).toMatchObject({ pattern: 'JC/{FY}/{####}', own: true, resets: 'financial_year', next: `JC/${fy()}/0001` });
+    expect(saved.body.data).toMatchObject({ pattern: 'JS/{FY}/{####}', own: true, resets: 'financial_year', next: `JS/${fy()}/0001` });
     const logged = await inTenant((ctx) => ctx.tx.select().from(schema.changeLog).where(eq(schema.changeLog.docType, 'NUMBER_SERIES')));
-    expect(logged.map((l) => [l.changes, l.reason])).toEqual([[[{ field: 'Job Card numbers', from: 'JC-{YYYY}-{####}', to: 'JC/{FY}/{####}' }], 'numbers by financial year']]);
+    expect(logged.map((l) => [l.changes, l.reason])).toEqual([[[{ field: 'Job Sheet numbers', from: 'JS-{YYYY}-{####}', to: 'JS/{FY}/{####}' }], 'numbers by financial year']]);
     // A document that already has the next number (an import): it is skipped
-    await inTenant((ctx) => ctx.tx.insert(schema.documents).values({ id: randomUUID(), tenantId, docType: 'JC', number: `JC/${fy()}/0001`, status: 'open', companyId: s.org.companyId }));
-    expect((await api.preview('JC')).body.data.next).toBe(`JC/${fy()}/0002`);
+    await inTenant((ctx) => ctx.tx.insert(schema.documents).values({ id: randomUUID(), tenantId, docType: 'JS', number: `JS/${fy()}/0001`, status: 'pending', companyId: s.org.companyId }));
+    expect((await api.preview('JS')).body.data.next).toBe(`JS/${fy()}/0002`);
     // Back to the default
-    const back = await api.clear('JC');
-    expect(back.body.data).toMatchObject({ pattern: 'JC-{YYYY}-{####}', own: false });
+    const back = await api.clear('JS');
+    expect(back.body.data).toMatchObject({ pattern: 'JS-{YYYY}-{####}', own: false });
   });
 
   test('reading needs settings_read, changing settings_manage', async () => {
@@ -289,7 +289,7 @@ describe('number series (owner 2026-11-17: SAP number ranges, ERPNext Naming Ser
     const reader = await userWith('SeriesReader', ['settings_read']);
     expect((await call(none).list()).status).toBe(403);
     expect((await call(reader).list()).status).toBe(200);
-    expect((await call(reader).put('JC', { pattern: 'JC-{FY}-{####}' })).status).toBe(403);
-    expect((await call(reader).clear('JC')).status).toBe(403);
+    expect((await call(reader).put('JS', { pattern: 'JS-{FY}-{####}' })).status).toBe(403);
+    expect((await call(reader).clear('JS')).status).toBe(403);
   });
 });

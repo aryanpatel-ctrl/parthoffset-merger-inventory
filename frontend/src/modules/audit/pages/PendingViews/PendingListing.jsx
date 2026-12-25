@@ -10,7 +10,6 @@ import OrderReceivedForm from "../../../order/pages/OrderReceived/OrderReceivedF
 import SalesOrderBookingUpdateForm from "../../../order/pages/SalesOrderBooking/SalesOrderBookingUpdateForm";
 import ArtWorkUpdateForm from "../../../production/pages/ArtWork/ArtWorkUpdateForm";
 import JobSheetPreparationUpdateForm from "../../../production/pages/JobSheetPreparation/JobSheetPreparationUpdateForm";
-import JobCardForm from "../../../process_approval/pages/JobCardGenerateForm";
 import FoilsForm from "../../../process_approval/pages/FoilsUpdateForm";
 import EmbossUpdateForm from "../../../process_approval/pages/EmbossUpdateForm";
 import DieDrawingForm from "../../../process_approval/pages/DieDrawingUpdateForm";
@@ -209,32 +208,6 @@ export default function PendingListing() {
             const s = (row.jobSheetStatus || "pending").toLowerCase();
             const color = s === "pending" ? "#FFA800" : (s === "complete" ? "#1BC5BD" : "#6c757d");
             return <span style={{ color, fontSize: "11px", fontWeight: "bold" }}>{row.jobSheetStatus || "pending"}</span>;
-          }
-        }
-      ]
-    },
-    "job-card-generate": {
-      title: "Job Card Generation",
-      statusField: "jobCardStatus",
-      url: `/job-card-generate?join=jobCardNo,category,paperType`,
-      updateurl: "/manufacturing/production-planning/edit",
-      createurl: "/job-card-generate/create",
-      deleteurl: `/job-card-generate`,
-      moduleName: "jobCardGenerate",
-      ViewComponent: JobCardForm,
-      searchFields: ["jobCardNo.jobCardNo", "category.name", "paperType.name", "jobCardStatus"],
-      columns: [
-        { name: "Jobcard Number", value: ["jobCardNo", "jobCardNo"], width: "220px" },
-        { name: "Category", value: ["category", "name"], width: "180px" },
-        { name: "Paper Type", value: ["paperType", "name"], width: "220px" },
-        { name: "Date", value: "date", width: "140px", render: (row) => formatDate(row.date) },
-        {
-          name: "Job Card Status",
-          value: "jobCardStatus",
-          render: (row) => {
-            const s = (row.jobCardStatus || "open").toLowerCase();
-            const color = s === "complete" ? "#1BC5BD" : "#FFA800";
-            return <span style={{ color, fontSize: "11px", fontWeight: "bold", textTransform: "capitalize" }}>{s.replace(/_/g, " ")}</span>;
           }
         }
       ]
@@ -522,8 +495,8 @@ export default function PendingListing() {
           setFilters={setFilters}
           extraButtons={ExtraControlButtons}
           createPermission={false}
-          updatePermission={permission?.includes(type === 'job-card-generate' ? 'jobcardgenerate_update' : `${currentConfig.moduleName}_update`)}
-          deletePermission={permission?.includes(type === 'job-card-generate' ? 'jobcardgenerate_delete' : `${currentConfig.moduleName}_delete`)}
+          updatePermission={permission?.includes(`${currentConfig.moduleName}_update`)}
+          deletePermission={permission?.includes(`${currentConfig.moduleName}_delete`)}
           viewPermission={true}
           showId={true}
           compactActions={true}

@@ -1,6 +1,6 @@
 import { LIVE_REORDER_RULE } from '../../../modules/stock/planning-policy.service';
 import { Injectable } from '@nestjs/common';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, inArray, sql } from 'drizzle-orm';
 import { pushTo } from '../../../common/collections';
 import { Ctx } from '../../../db/db.service';
 import { materialPlanningPolicies, items, plants, storageLocations } from '../../../db/schema';

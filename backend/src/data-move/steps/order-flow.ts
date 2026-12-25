@@ -1,6 +1,5 @@
 import { pushTo } from '../../common/collections';
-import { artworks, jobCardRowBatches, jobCardRows, jobCards, jobSheetBatches, jobSheetPendingClosures, jobSheetRows, jobSheets, orderBatches, ordersReceived, salesOrderBookings } from '../../db/schema';
-import type { JobCardProcess, JobCardRow } from '../../db/schema/production';
+import { artworks, jobSheetBatches, jobSheetPendingClosures, jobSheetRows, jobSheets, orderBatches, ordersReceived, salesOrderBookings } from '../../db/schema';
 import type { PrintSide } from '../../db/schema/sales';
 import { normaliseGstin } from '../../core/tax/gstin';
 import { checkNvz, checkRevisions, NVZ_AREAS } from '../../modules/artwork/domain/artwork-rules';
@@ -8,12 +7,15 @@ import { emailOf } from '../../common/fields';
 import { optionalText } from '../../common/fields';
 import { checkRate } from '../../modules/masters/domain/products';
 import { paperName } from '../../modules/masters/domain/item-types';
-import { coloursOf, paperSheetsOf, positionsOf, sheetQuantityOf } from '../../modules/production/domain/production-rules';
+import { positionsOf, sheetQuantityOf } from '../../modules/production/domain/production-rules';
 import { BOX_STYLES, checkBatches, PROCESS_SIDES, printSideOf } from '../../modules/sales/domain/order-rules';
 import { Doc, dateOf, localDay, refId, text } from '../core';
+
+/** The note on an ArtWork the move locks (approved in the current app, before Lock was added) */
+export const ARTWORK_MOVE_LOCK_NOTE = 'Locked at the move: approved in the old app before Lock was added';
 import { Move, Step } from '../context';
 import { itemIndex, itemOf } from './items-suppliers';
-import { machinesNamed } from './process-steps';
+import { machinesNamed } from './shared';
 import { checked, clientAddressInputs, nameKey, placeName, processOptionByName } from './order-masters';
 
 /**
@@ -162,65 +164,6 @@ const docOf = (m: Move, coll: string, d: Doc, at: string): { status: string; can
   const np = numberProblems(m, coll).get(String(d._id));
   if (np) { m.problems.stop('orderflow.numbers', `${at}: ${np}`); return null; }
   return { status: s.status as string, cancelReason: s.cancelReason ?? null };
-};
-
-/** A job counts as finished this long after its date (rule jobcards.finished_at_move) */
-const OLD_JOB_DAYS = 60;
-/** Labels for this share of a product's order count as all of it: a job ships a little under what was ordered */
-const LABELLED_SHARE = 0.9;
-
-const labelKey = (v: unknown) => String(v ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-
-/** The date in a Job Card No (YYMMDD: 260305-C); a ganged job's latest one (260821-E/260908-B); none: null */
-export const jobDateOf = (number: string): Date | null => {
-  const days = [...number.matchAll(/(?<!\d)(\d{2})(\d{2})(\d{2})(?!\d)/g)].flatMap(([, y, mo, d]) => {
-    const at = new Date(Date.UTC(2000 + Number(y), Number(mo) - 1, Number(d)));
-    return at.getUTCMonth() === Number(mo) - 1 && at.getUTCDate() === Number(d) ? [at.getTime()] : [];
-  });
-  return days.length ? new Date(Math.max(...days)) : null;
-};
-
-export type LabelsOf = Map<string, { quantity: number; at: Date }[]>;
-
-/** The shipping labels in force, by product (a label names its product, not its job) */
-export const labelsByProduct = (labels: Doc[]): LabelsOf => {
-  const out: LabelsOf = new Map();
-  for (const l of labels) {
-    if (l.status !== 1 || l.isRevoked) continue;
-    pushTo(out, labelKey(l.productName), { quantity: Number(String(l.quantity ?? '').replace(/[^0-9.]/g, '')) || 0, at: l.createdAt as Date });
-  }
-  return out;
-};
-
-/** Why a job is finished, from its number, rows and the labels (rule jobcards.finished_at_move); not shown to be: null */
-export const finishedReason = (job: { number: string; rows: { productName?: unknown; orderQuantity?: unknown }[] }, labels: LabelsOf, goLive: Date): string | null => {
-  const day = jobDateOf(job.number);
-  if (!day) return null;
-  const age = Math.floor((goLive.getTime() - day.getTime()) / 864e5);
-  if (age > OLD_JOB_DAYS) return `its job date is ${age} days before go-live`;
-  // A label from before the job's date is an earlier order's of the same product
-  const labelled = (r: { productName?: unknown; orderQuantity?: unknown }) => {
-    const got = (labels.get(labelKey(r.productName)) ?? []).filter((l) => l.at >= day).reduce((sum, l) => sum + l.quantity, 0);
-    return got > 0 && got >= LABELLED_SHARE * Number(r.orderQuantity);
-  };
-  return job.rows.length && job.rows.every(labelled) ? 'shipping labels were printed for its quantity' : null;
-};
-
-/**
- * An open Job Card the factory has already finished (rule jobcards.finished_at_move, owner 2026-11-05): the current app
- * never records a job's end, so these move as complete and only jobs still running stay open (a cut-over
- * moves open orders only). A card with an MR stays open (its buying is live), as does a number the owner keeps open
- */
-export const finishedAtMove = (m: Move, card: Doc): string | null => {
-  if (flowStatus('jobcardgenerates', card).status !== 'open') return null;
-  const number = flowNumber(m, 'jobcardgenerates', card);
-  if (!number || m.cfg.keepJobsOpen?.includes(number)) return null;
-  const { labels, withMr } = cached(m, 'jobsFinished', () => ({
-    labels: labelsByProduct(m.src.all('shippinglabels')),
-    withMr: new Set(m.src.all('materialrequisitions').map((r) => refId(r.jobCard))),
-  }));
-  if (withMr.has(String(card._id))) return null;
-  return finishedReason({ number, rows: (card.artWorkDetails ?? []) as Doc[] }, labels, m.cfg.goLive);
 };
 
 /** A list of notes of one kind: how many, and the first ones (a factory's data has thousands of documents) */
@@ -620,6 +563,9 @@ export const artworksStep: Step = {
         id, tenantId: m.tenantId, companyId: m.companyId, plantId: m.plantId, sobId, orderId: m.id('orderreceiveds', order._id), ...v,
         designerId: m.user(send.designerName, `${at}'s designer`), currentVersion: versions.length ? Math.max(0, Number(latest?.versionNumber) || versions.length) : 0,
         approvedAt, cancelReason: s.cancelReason, createdBy, createdAt: aw.createdAt ?? m.cfg.goLive, updatedAt: aw.updatedAt ?? aw.createdAt ?? m.cfg.goLive,
+        // Approved in the current app, which has no Lock: locked as it stands, as 0316's cut-over did (no one locked it), so
+        // no moved Job Sheet or job waits for a lock it never had
+        ...(s.status === 'approved' ? { lockedAt: dateOf(approvedAt) ?? m.cfg.goLive, lockNote: ARTWORK_MOVE_LOCK_NOTE } : {}),
       });
       b.map('artworks', aw._id, 'artworks', id);
     }
@@ -760,11 +706,16 @@ export const sheetRows = (m: Move, sheet: Doc) => cached(m, `rows:${sheet._id}`,
     try {
       const rowKey = r._id ? String(r._id) : `${sheet._id}:${i}`;
       const rowId = m.id('jobsheetpreparations.rows', rowKey);
-      const batches = [];
+      const batches: { id: string; batchId: string | null; batchName: string; ups: number; productionQty: number; completedQty: number }[] = [];
       for (const [j, x] of ((r.artWorkBatches ?? []) as Doc[]).entries()) {
         const productionQty = Number(x.productionQty) || 0;
         if (productionQty === 0) { notes.push(`${at}: batch ${x.batchName} has nothing planned here: not moved as a row batch`); continue; }
-        const batch = ((order.batches ?? []) as Doc[]).find((ob) => String(ob._id) === String(x.batchId ?? ''));
+        // By its id, else by its name: the current app gave an order's batches new ids when they were made again
+        // (Update Quantity) and left the sheet's old id (365 of the factory's 12-14 export); one batch of that name only
+        const own = (order.batches ?? []) as Doc[];
+        const sameName = own.filter((ob) => nameKey(ob.batchName) === nameKey(x.batchName));
+        const batch: Doc | undefined = own.find((ob) => String(ob._id) === String(x.batchId ?? ''))
+          ?? (sameName.length === 1 && !batches.some((y) => y.batchId === m.id('orderreceiveds.batches', sameName[0]._id)) ? sameName[0] : undefined);
         if (!batch) notes.push(`${at}: batch ${x.batchName} is no longer one of ${order.orderNo}'s: kept by its name`);
         batches.push({
           id: m.id('jobsheetpreparations.rows.batches', `${rowKey}:${j}`), batchId: batch ? m.id('orderreceiveds.batches', batch._id) : null, batchName: String(text(x.batchName) ?? `Batch ${j + 1}`),
@@ -867,129 +818,6 @@ export const jobSheetsStep: Step = {
 // ---------------------------------------------------------------------------------------------------------------
 // Job Cards
 
-export const jobCardsStep: Step = {
-  type: 'job-cards',
-  label: 'Job Cards',
-  plan: (m: Move) => {
-    const b = m.builder('job-cards', 'Job Cards');
-    const nums = jobCardNumbers(m);
-    nums.problems.forEach((p) => m.problems.stop('orderflow.numbers', p));
-    nums.oneOpen.forEach((p) => m.problems.stop('jobcards.one_open', p));
-    const sheetsDiffer: string[] = []; const renumbered: string[] = []; const closed: string[] = []; const stayOpen: string[] = [];
-    const cardRows: Record<string, unknown>[] = [];
-    const cardBatches: Record<string, unknown>[] = [];
-    for (const card of m.src.all('jobcardgenerates')) {
-      b.read += 1;
-      const at = label(m, 'jobcardgenerates', card);
-      // Its Job Sheet no longer in the current app, or not moved: the card is not moved
-      if (m.orphan('jobsheetpreparations', card.jobCardNo) || m.isSkipped('jobsheetpreparations', card.jobCardNo) || !refId(card.jobCardNo)) {
-        m.skip('jobcardgenerates', card._id, `Job Card ${card._id}: its Job Sheet ${refId(card.jobCardNo) ?? '(none)'} ${m.isSkipped('jobsheetpreparations', card.jobCardNo) ? 'is not moved' : 'is no longer in the current app'}`);
-        continue;
-      }
-      const s = docOf(m, 'jobcardgenerates', card, at);
-      const sheetId = m.ref('jobsheetpreparations', card.jobCardNo, `${at}'s Job Sheet`);
-      const sheet = m.src.byId('jobsheetpreparations', card.jobCardNo);
-      if (!s || !sheetId || !sheet || !flowNumber(m, 'jobcardgenerates', card)) continue;
-      // Its paper by the same rule from its own quality, GSM, size and mill (the card keeps what it was made with)
-      const paper = cardPaper(m, card, sheet);
-      if (typeof paper === 'string') { m.problems.stop('orderflow.paper', `${at}: ${paper}`); continue; }
-      const { rows: sRows } = sheetRows(m, sheet);
-      const rows: JobCardRow[] = [];
-      const sobDocs = new Map<string, Doc>();
-      let rowProblem = false;
-      for (const [i, r] of ((card.artWorkDetails ?? []) as Doc[]).entries()) {
-        // The card names its ArtWork by the ArtWork's number (A-468, as the current app's own clean-ups compare it) or
-        // by the design number: either finds the sheet's row of that SOB
-        const sr = sRows.find((x) => x.sobNo === String(r.sobNo ?? '') && (!text(r.artWorkNo) || x.artWorkNo === String(r.artWorkNo) || String(x.aw.artWorkNo ?? '') === String(r.artWorkNo)));
-        // On no row of its sheet (that row's ArtWork gone, or never on it): the card row is not moved, noted
-        if (!sr) { m.problems.note(`${at}: row ${i + 1} (${r.sobNo ?? ''} ${r.artWorkNo ?? ''}) is on no row of its Job Sheet ${sheet.jobCardNo}: not moved`); continue; }
-        sobDocs.set(sr.sobId, sr.sob);
-        try {
-          rows.push({
-            artworkId: sr.artworkId, artworkNumber: String(sr.aw.artWorkNo ?? ''), sobId: sr.sobId, sobNumber: String(sr.sob.sobNo ?? ''), orderId: sr.orderId, orderNumber: String(sr.order.orderNo ?? ''),
-            // A card row without its UPS (blank in the current app): its sheet row's, which the card was made from
-            clientName: String(r.clientName ?? ''), productName: String(r.productName ?? ''), ups: int(text(r.ups) === null ? sr.ups : r.ups, `row ${i + 1}: UPS`, 1), orderQuantity: int(r.orderQuantity, `row ${i + 1}: order quantity`, 0),
-            // No production kept on the card's row (blank): its sheet row's
-            productionQty: int(text(r.productionQty) === null ? sr.productionQty : r.productionQty, `row ${i + 1}: production`, 0),
-            batches: ((r.artWorkBatches ?? []) as Doc[]).map((x) => ({
-              batchId: sr.batches.find((y) => nameKey(y.batchName) === nameKey(x.batchName))?.batchId ?? null, name: String(x.batchName ?? ''),
-              orderQuantity: x.orderQty === undefined || x.orderQty === null ? null : Number(x.orderQty), ups: Number(x.ups) || 0, productionQty: Number(x.productionQty) || 0,
-            })),
-          });
-        } catch (e) { m.problems.stop('orderflow.card_rows', `${at}: ${(e as Error).message}`); rowProblem = true; }
-      }
-      if (!rows.length && !rowProblem) { m.skip('jobcardgenerates', card._id, `${at}: no row to move`); continue; }
-      const sobIds = [...new Set(rows.map((r) => r.sobId))];
-      const sobs = sobIds.map((sid) => sobDocs.get(sid) as Doc);
-      const process: JobCardProcess = {
-        sobs: sobs.map((x) => {
-          const v = sobProcess(m, x).values;
-          return {
-            sobId: m.id('salesorderbookings', x._id), sobNumber: String(x.sobNo ?? ''), processSide: v.processSide as string | null,
-            // The card keeps its process as it stood: the box style's words
-            boxStyle: v.boxStyleId ? (BOX_STYLES.find((s) => nameKey(s) === nameKey(String(x.boxStyle))) ?? text(x.boxStyle)) : null, sizeInMm: v.sizeInMm as string | null,
-            front: v.front, back: v.back,
-            finishing: { dieCut: v.dieCut, emboss: v.emboss, dieCutEmboss: v.dieCutEmboss, cutting: v.cutting, folding: v.folding, bindingId: v.bindingId, pestingId: v.pestingId, backToBackPesting: v.backToBackPesting, windowPesting: v.windowPesting, comment: v.comment },
-          };
-        }),
-        colours: coloursOf(sobs.flatMap((x) => [sobProcess(m, x).values.front, sobProcess(m, x).values.back]).filter(Boolean)),
-      };
-      const fig = checked(m, 'orderflow.card_figures', at, () => {
-        const sheetQuantity = int(Number(text(card.jobSheetQuantity) ?? 0), 'The job sheet quantity', 1);
-        const wastage = figure(card.wastage, 'The wastage', 0, 0);
-        const paperCut = figure(card.paperCut, 'The paper cut', 1, 1, true);
-        // No paper sheets kept (0): the current app's own formula, its sheets ÷ the cut, rounded up, + the wastage
-        const given = Number(text(card.paperSheetQty) ?? text(card.totalSheet) ?? 0);
-        const paperSheets = int(given > 0 ? given : Math.ceil(sheetQuantity / paperCut) + wastage, 'The paper sheets (paperSheetQty)', 1);
-        return { sheetQuantity, wastage, paperCut, paperSheets };
-      });
-      if (rowProblem || !fig || sobs.some((x) => !x)) continue;
-      const id = m.id('jobcardgenerates', card._id);
-      const createdBy = m.user(card.createdBy, at);
-      const finished = finishedAtMove(m, card);
-      if (finished) closed.push(`${at}: ${finished}`);
-      else if (s.status === 'open') stayOpen.push(at);
-      b.doc({
-        id, docType: 'JC', number: flowNumber(m, 'jobcardgenerates', card), status: finished ? 'completed' : s.status, createdBy, createdAt: card.createdAt ?? null, updatedAt: card.updatedAt ?? null,
-        source: { collection: 'jobcardgenerates', id: String(card._id), status: sourceStatus('jobcardgenerates', card) },
-        note: finished ? `closed at the move: ${finished}` : undefined,
-        from: [{ id: sheetId, relation: 'produced_as' }, ...sobIds.map((sid) => ({ id: sid, relation: 'produced_as' }))],
-      });
-      b.row(jobCards, {
-        id, tenantId: m.tenantId, companyId: m.companyId, plantId: m.plantId, sheetId, sheetRevision: 1, typedNumber: true, paperItemId: paper.id, paperName: paper.name,
-        // Its sheet's machine, linked as the sheet's is (the sheet's list says the names that are no machine)
-        jobSize: text(card.jobSize) ?? text(card.sheetSize), machineId: linkedMachine(m, text(sheet.machineName), at, []), machineName: text(sheet.machineName), ...fig, process, notes: text(card.extraNotes),
-        completedAt: null, cancelReason: s.cancelReason, createdBy, createdAt: card.createdAt ?? m.cfg.goLive, updatedAt: card.updatedAt ?? card.createdAt ?? m.cfg.goLive,
-      });
-      b.map('jobcardgenerates', card._id, 'job_cards', id);
-      // Its rows (job_card_rows, job_card_row_batches), written after every card
-      rows.forEach((r, i) => {
-        const rowId = m.id('jobcardgenerates.rows', `${card._id}:${i}`);
-        cardRows.push({
-          id: rowId, tenantId: m.tenantId, cardId: id, lineNo: i + 1, artworkId: r.artworkId, artworkNumber: r.artworkNumber, sobId: r.sobId, sobNumber: r.sobNumber,
-          orderId: r.orderId, orderNumber: r.orderNumber, clientName: r.clientName, productName: r.productName, ups: r.ups, orderQuantity: r.orderQuantity, productionQty: r.productionQty,
-        });
-        r.batches.forEach((x, j) => cardBatches.push({
-          id: m.id('jobcardgenerates.batches', `${card._id}:${i}:${j}`), tenantId: m.tenantId, rowId, lineNo: j + 1, batchId: x.batchId, name: x.name,
-          orderQuantity: x.orderQuantity, ups: x.ups, productionQty: x.productionQty,
-        }));
-      });
-      const platform = paperSheetsOf(fig);
-      if (platform !== fig.paperSheets) sheetsDiffer.push(`${at}: ${fig.paperSheets} kept, the platform's formula gives ${platform}`);
-      if (flowNumber(m, 'jobcardgenerates', card) !== text(sheet.jobCardNo)) renumbered.push(`${at} (its sheet's other card keeps ${sheet.jobCardNo})`);
-    }
-    b.rows(jobCardRows, cardRows);
-    b.rows(jobCardRowBatches, cardBatches);
-    listed(b, 'Job Cards whose paper sheets (what their MR asked) the platform\'s ceil((sheets + wastage) ÷ cut) would give otherwise (kept)', sheetsDiffer);
-    listed(b, 'Job Cards numbered with /n (cancelled cards of a sheet whose other card keeps its Job Card No)', renumbered);
-    for (const n of m.cfg.keepJobsOpen ?? []) if (!m.src.all('jobcardgenerates').some((c) => flowNumber(m, 'jobcardgenerates', c) === n)) m.problems.stop('jobcards.keep_open', `--keep-job-open ${n}: no Job Card has that number`);
-    listed(b, 'Open Job Cards closed at the move as finished in the factory', closed);
-    listed(b, 'Job Cards that stay open (a job still running: check this list before go-live)', stayOpen, 300);
-    b.note(`${m.src.count('jobcardgenerates')} Job Cards (numbered by their sheet's Job Card No; their rows and process as the platform keeps them, from the SOBs)`);
-    inconsistentChains(m).forEach((line) => b.note(`Inconsistent chain (review after the move): ${line}`));
-    return b.build();
-  },
-};
 
 // ---------------------------------------------------------------------------------------------------------------
 // Inconsistent chains: a cancelled document with documents made from it that are not cancelled (rule orderflow.chains)
@@ -1017,6 +845,6 @@ export const inconsistentChains = (m: Move): string[] => cached(m, 'chains', () 
   return out;
 });
 
-export const orderFlowSteps: Step[] = [ordersStep, sobsStep, artworksStep, jobSheetsStep, jobCardsStep];
+export const orderFlowSteps: Step[] = [ordersStep, sobsStep, artworksStep, jobSheetsStep];
 
 export { placeName };

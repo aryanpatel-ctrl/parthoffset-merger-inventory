@@ -113,7 +113,7 @@ describe('batch trace', () => {
     expect((await found(job.number)).jobs).toEqual([{ id: job.id, type: 'TJOB', number: job.number }]);
     // % is a character searched for, not a wildcard
     expect((await found('%%')).batches).toEqual([]);
-    expect((await get('/search?q=M')).body).toMatchObject({ status: false, message: 'Give at least 2 characters of a batch, a supplier\'s batch, a GRN or a Job Card number' });
+    expect((await get('/search?q=M')).body).toMatchObject({ status: false, message: 'Give at least 2 characters of a batch, a supplier\'s batch, a GRN or a Work Order number' });
 
     // The right: stock_read (the buyer has none); the plants: only the ones where the user holds it
     expect((await get(`?itemId=${s.t.paper}&batch=MILL-77`, 'kavya')).status).toBe(403);

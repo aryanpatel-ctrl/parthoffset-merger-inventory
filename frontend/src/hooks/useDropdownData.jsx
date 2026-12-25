@@ -557,10 +557,6 @@ export const DROPDOWN_CONFIGS = {
     endpoint: "/machine",
     params: { status: 1, limit: 500 },
   },
-  jobCards: {
-    endpoint: "/job-card-generate",
-    params: { status: 1, limit: 500 },
-  },
   locations: {
     endpoint: "/inventory/locations/dropdown",
     params: {},

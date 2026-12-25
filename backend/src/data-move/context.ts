@@ -7,8 +7,6 @@ import { Doc, IdRow, movedUuid, OBJECT_ID, Op, Plan, Problems, Source, refId, uu
 export interface MoveConfig {
   /** Departments the owner says to add when MRs name them and the current app does not hold them (rule mr.department) */
   addDepartments?: string[];
-  /** Job Card numbers the owner says are still running (rule jobcards.finished_at_move does not close them) */
-  keepJobsOpen?: string[];
   tenantCode: string;
   tenantName: string;
   company: { code: string; name: string; legalName?: string | null; gstin?: string | null; stateCode?: string | null };

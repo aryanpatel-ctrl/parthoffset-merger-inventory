@@ -11,7 +11,7 @@ import { CustomButton, CustomFormLabel } from "../../../../shared/components/for
 import apiClient from "../../../../api/client";
 import { useCustomToast } from "../../../../hooks/useCustomToast";
 import { usePermission } from "../../../../hooks/usePermission";
-import { StatusBadge, StatusTabs } from "../../../manufacturing/components/JobSheetParts";
+import { StatusBadge, StatusTabs } from "../../../../shared/list/StatusParts";
 import CustomAlertDialog from "../../../../Admin/components/CustomAlertDialog";
 import { ENUMS_QUERY_KEY } from "../../../inventory/hooks/useInventoryEnums";
 import MasterHistory from "../../components/MasterHistory";

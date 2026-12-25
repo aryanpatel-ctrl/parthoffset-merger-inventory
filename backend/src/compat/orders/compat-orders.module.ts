@@ -3,8 +3,8 @@ import { IntegrationModule } from '../../integration/integration.module';
 import { ArtworkModule } from '../../modules/artwork/artwork.module';
 import { DispatchModule } from '../../modules/dispatch/dispatch.module';
 import { StockModule } from '../../modules/stock/stock.module';
-import { ManufacturingModule } from '../../modules/manufacturing/manufacturing.module';
 import { MastersModule } from '../../modules/masters/masters.module';
+import { ManufacturingModule } from '../../modules/manufacturing/manufacturing.module';
 import { ProcessStepsModule } from '../../modules/process-steps/process-steps.module';
 import { ProductionModule } from '../../modules/production/production.module';
 import { ReportsModule } from '../../modules/reports/reports.module';
@@ -13,9 +13,9 @@ import { UsersModule } from '../../modules/users/users.module';
 import { COMPAT_ARTWORK_CONTROLLERS } from './compat-artwork.controllers';
 import { COMPAT_DISPATCH_CONTROLLERS } from './compat-dispatch.controllers';
 import { COMPAT_MASTERS_CONTROLLERS } from './compat-masters.controllers';
-import { COMPAT_PROCESS_STEPS_CONTROLLERS } from './compat-process-steps.controllers';
 import { COMPAT_PRODUCTION_CONTROLLERS } from './compat-production.controllers';
 import { COMPAT_SALES_CONTROLLERS } from './compat-sales.controllers';
+import { COMPAT_PROCESS_STEPS_CONTROLLERS } from './compat-process-steps.controllers';
 
 /**
  * Phase S3, orders and production: the current screens' masters (paper types, categories, order modes, clients,

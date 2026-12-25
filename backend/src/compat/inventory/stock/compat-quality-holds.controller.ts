@@ -1,11 +1,9 @@
 import { Body, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
 import { Principal } from '../../../core/authz/authz';
-import { scopeOfAny } from '../../../core/authz/data-scope';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { Ctx, DbService } from '../../../db/db.service';
 import { items } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
-import { BatchTraceService } from '../../../modules/reports/batch-trace.service';
 import { HOLD_DECIDE, HOLD_PLACE, LotHoldInput, LotHoldService, QH } from '../../../modules/stock/lot-hold.service';
 import { platformId } from '../../compat-ids';
 import { CompatController, oldOk } from '../../compat-http';
@@ -22,13 +20,13 @@ const given = (b: Body, k: string) => (b && k in b ? (b[k] === null ? null : tex
  * (grn_qc), released or rejected with qualityHold_decide:
  *   GET  /quality-hold                    the list (qhStatus tabs)
  *   POST /quality-hold { item, batch, plantId?, reason, foundAt }   Create Quality Hold: a draft
- *   GET  /quality-hold/:id                with where the lot is, the jobs it went to and what they made and dispatched
+ *   GET  /quality-hold/:id                one hold
  *   PUT  /quality-hold/:id { reason, foundAt, investigation, supplierComplaint }
  *   POST /quality-hold/:id/place · /release { note } · /reject { disposition, note } · /cancel { reason }
  */
 @CompatController('quality-hold')
 export class CompatQualityHoldsController {
-  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly holds: LotHoldService, private readonly trace: BatchTraceService) {}
+  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly holds: LotHoldService) {}
 
   @Get()
   @RequirePermission(READ)
@@ -52,19 +50,13 @@ export class CompatQualityHoldsController {
     return oldOk(`${done.number}: a draft Quality Hold`, mongoIds(done));
   }
 
-  /** One hold, with what the lot's jobs made and where it went (the Batch Trace's) */
+  /** One hold */
   @Get(':id')
   @RequirePermission(READ)
   async get(@Auth() who: Principal, @Param('id') id: string) {
     const out = await readAs(this.db, who, async (ctx) => {
       const h = await this.holds.get(ctx, await ownedDoc(this.docs, ctx, who, id, QH, READ, 'Quality Hold not found'));
-      const traced = await this.trace.trace(ctx, scopeOfAny(who, [READ]), h.itemId, h.batch).catch(() => null);
-      const made = (traced?.jobs ?? []).map((j) => ({
-        job: j.job,
-        made: j.made.map((m) => ({ itemName: m.itemName, batch: m.batch, quantity: m.quantity, order: m.order })),
-        dispatched: j.dispatched.map((d) => ({ itemName: d.itemName, batch: d.batch, quantity: d.quantity, dispatch: d.dispatch, challanNo: d.challanNo, challanDate: d.challanDate, client: d.client?.name ?? null })),
-      }));
-      return { ...h, made };
+      return { ...h, made: [] };
     });
     return oldOk('Quality Hold', mongoIds(out));
   }

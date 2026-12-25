@@ -8,10 +8,11 @@ import apiClient from "../../../../api/client";
 import { useCustomToast } from "../../../../hooks/useCustomToast";
 import { usePermission } from "../../../../hooks/usePermission";
 import { CustomButton, CustomFormLabel, CustomMultiSelect } from "../../../../shared/components/forms";
-import { StatusBadge, StatusTabs } from "../../../manufacturing/components/JobSheetParts";
+import { StatusBadge, StatusTabs } from "../../../../shared/list/StatusParts";
 import CustomAlertDialog from "../../../../Admin/components/CustomAlertDialog";
 // A master list's rows: the one reader of every answer shape
 import { rowsOf } from "../../../../api/rows";
+import { ItemPick } from "../CoatingLamination/CoatingLamination";
 
 const small = { height: "1.25rem", fontSize: "0.7rem" };
 const main = { height: "1.5rem", fontSize: "0.75rem" };
@@ -31,6 +32,8 @@ const KINDS = {
   prepress_check: { label: "Prepress check", path: "/prepress-check", right: "prepress_check", color: "#6B46C1" },
 };
 const STATE = { active: { label: "Active", color: "#1BC5BD" }, inactive: { label: "Inactive", color: "#4A5568" } };
+/** A pasting's glue as so many side seams, in words */
+const glueWords = (f) => (f === null || f === undefined || f === "" ? "Not set" : Number(f) === 0 ? "No glue" : `${f} × side seam`);
 const ROLES = { "": "On its own", base: "Base (a finish may go over it, e.g. Silver)", finish: "Finish (over a base, or alone, e.g. Thermal)" };
 
 /**
@@ -86,6 +89,7 @@ export default function ProcessOptions() {
       const body = {
         name: form.name, categoryIds: form.categoryIds,
         ...(kind === "lamination" ? { role: form.role || null } : {}), ...(kind === "coating" ? { needsPlate: form.needsPlate } : {}),
+        ...(kind === "pesting" ? { glueFactor: form.glueFactor === "" ? null : form.glueFactor, glueItemId: form.glueItemId || null } : {}),
       };
       if (form.id) await apiClient.put(`${k.path}/${form.id}`, body);
       else await apiClient.post(k.path, body);
@@ -116,7 +120,7 @@ export default function ProcessOptions() {
         <StatusTabs tabs={tabs} tab={kind} onTab={(t) => { setKind(t); setShown("active"); }} testId="option-kinds" />
         <StatusTabs tabs={stateTabs} tab={shown} onTab={setShown} testId="option-states" />
         <Box flex="1" />
-        {mayAdd && <CustomButton style={main} onClick={() => setForm({ id: null, name: "", role: "", needsPlate: false, categoryIds: [] })}>{`Add ${k.label.toLowerCase()}`}</CustomButton>}
+        {mayAdd && <CustomButton style={main} onClick={() => setForm({ id: null, name: "", role: "", needsPlate: false, glueFactor: "", glueItemId: "", glueItemName: "", categoryIds: [] })}>{`Add ${k.label.toLowerCase()}`}</CustomButton>}
       </Flex>
       <Text fontSize="xs" color="gray.500" mb={2}>
         The order&apos;s Process Selection offers exactly the active options here. An option for some categories only is offered on their orders; one with no category on every order.
@@ -129,6 +133,8 @@ export default function ProcessOptions() {
                 <Th>{k.label}</Th>
                 {kind === "lamination" && <Th>Combines as</Th>}
                 {kind === "coating" && <Th>Own plate</Th>}
+                {kind === "pesting" && <Th>Glue</Th>}
+                {kind === "pesting" && <Th>Glue item</Th>}
                 <Th>For categories</Th><Th>Status</Th><Th>Actions</Th>
               </Tr>
             </Thead>
@@ -139,12 +145,14 @@ export default function ProcessOptions() {
                   <Td fontWeight="semibold">{r.name}</Td>
                   {kind === "lamination" && <Td fontSize="xs">{r.role === "base" ? "Base" : r.role === "finish" ? "Finish" : "On its own"}</Td>}
                   {kind === "coating" && <Td fontSize="xs">{r.needsPlate ? "Yes" : "No"}</Td>}
+                  {kind === "pesting" && <Td fontSize="xs" data-testid="option-glue">{glueWords(r.glueFactor)}</Td>}
+                  {kind === "pesting" && <Td fontSize="xs">{r.glueItemName || "-"}</Td>}
                   <Td fontSize="xs" maxW="18rem">{(r.categoryIds || []).length ? r.categoryIds.map(categoryName).join(", ") : "Every category"}</Td>
                   <Td><StatusBadge tabs={STATE} status={r.status === 1 ? "active" : "inactive"} /></Td>
                   <Td whiteSpace="nowrap">
                     {mayChange && r.status === 1 && (
                       <CustomButton variant="outline" style={small} aria-label={`Edit ${r.name}`}
-                        onClick={() => setForm({ id: idOf(r), name: r.name, role: r.role || "", needsPlate: !!r.needsPlate, categoryIds: r.categoryIds || [] })}>Edit</CustomButton>
+                        onClick={() => setForm({ id: idOf(r), name: r.name, role: r.role || "", needsPlate: !!r.needsPlate, glueFactor: r.glueFactor ?? "", glueItemId: idOf(r.glueItemId), glueItemName: r.glueItemName || "", categoryIds: r.categoryIds || [] })}>Edit</CustomButton>
                     )}
                     {mayChange && r.status !== 1 && <CustomButton ml={1} variant="outline" style={small} onClick={() => setStatus(r, 1)}>Activate</CustomButton>}
                     {mayChange && r.status === 1 && (
@@ -190,6 +198,20 @@ export default function ProcessOptions() {
               )}
               {kind === "coating" && (
                 <Checkbox size="sm" mb={3} isChecked={form.needsPlate} onChange={(e) => setForm({ ...form, needsPlate: e.target.checked })}>Needs its own coating plate</Checkbox>
+              )}
+              {kind === "pesting" && (
+                <Flex gap={3} mb={3}>
+                  <FormControl flex="1">
+                    <CustomFormLabel>Glue (× one side seam)</CustomFormLabel>
+                    <Input size="sm" type="number" min={0} max={10} step="0.1" value={form.glueFactor} placeholder="Not set"
+                      onChange={(e) => setForm({ ...form, glueFactor: e.target.value })} aria-label="Glue" />
+                    <Text fontSize="xs" color="gray.500" mt={1}>0 no glue, 1 a side seam, 2.2 a crash-lock (side seam and two bottom tracks)</Text>
+                  </FormControl>
+                  <FormControl flex="1">
+                    <CustomFormLabel>Glue item</CustomFormLabel>
+                    <ItemPick value={form.glueItemId} name={form.glueItemName} label="Glue item" onChange={(v, nm) => setForm({ ...form, glueItemId: v, glueItemName: nm })} />
+                  </FormControl>
+                </Flex>
               )}
               <FormControl data-testid="option-categories">
                 <CustomFormLabel>For categories</CustomFormLabel>

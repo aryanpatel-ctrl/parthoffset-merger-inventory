@@ -153,6 +153,14 @@ export class DashboardService {
   }
 
   /**
+   * The current app's /dashboard/process-approval-stats: the summary's process steps per kind, with its draft row (foils
+   * and emboss steps saved as a draft; the other kinds have none: 0 for each kind the caller may read)
+   */
+  async processApprovalStats(ctx: Ctx, who: Principal) {
+    return this.processSteps(ctx, who);
+  }
+
+  /**
    * The current app's /dashboard/summary-counts (the pipeline cards): pending and total per stage as in the summary,
    * and the orders completed (complete, or closed once dispatched); null without the right
    */
@@ -191,7 +199,7 @@ export class DashboardService {
 
   /**
    * The last six months, each: the pieces ordered (the orders' quantities by their order date) and the pieces produced
-   * (production receipts posted, by their receipt date)
+   * (production receipts posted to stock, by their moment; a reversal counts against its month)
    */
   private async monthly(ctx: Ctx, scope: Scope, today: string) {
     const rows = (await ctx.tx.execute<{ month: string; ordered: string; produced: string }>(sql`
@@ -199,18 +207,11 @@ export class DashboardService {
       select months.month,
         (select coalesce(sum(o.quantity), 0) from orders_received o join documents d on d.id = o.id
           where to_char(o.order_date, 'YYYY-MM') = months.month and d.status <> 'cancelled' and ${inScope(scope, D.company, D.plant)}) as ordered,
-        (select coalesce(sum(l.quantity), 0) from production_receipt_lines l join production_receipts r on r.id = l.receipt_id join documents d on d.id = r.id
-          where to_char(r.receipt_date, 'YYYY-MM') = months.month and d.status not in ('cancelled', 'draft') and ${inScope(scope, D.company, D.plant)}) as produced
+        (select coalesce(sum(m.quantity), 0) from stock_movements m
+          where m.movement_type = 'production_receipt' and to_char(m.moment, 'YYYY-MM') = months.month
+            and ${inScope(scope, sql`m.company_id`, sql`m.plant_id`)}) as produced
       from months order by months.month`)).rows;
     return rows.map((r) => ({ month: r.month, ordered: Number(r.ordered), produced: Number(r.produced) }));
-  }
-
-  /**
-   * The current app's /dashboard/process-approval-stats: the summary's process steps per kind, with its draft row (foils
-   * and emboss steps saved as a draft; the other kinds have none: 0 for each kind the caller may read)
-   */
-  async processApprovalStats(ctx: Ctx, who: Principal) {
-    return this.processSteps(ctx, who);
   }
 
   /** POs sent and not fully received: open, overdue (delivery date passed, the company's today), on hold */
@@ -227,18 +228,17 @@ export class DashboardService {
   }
 
   /**
-   * Orders ready to dispatch (the current app's Pending Dispatch: a complete Job Card, the order not fully dispatched)
-   * and dispatches saved as drafts
+   * Orders ready to dispatch (finished goods of the order in a finished-goods store, free to send) and dispatches saved
+   * as drafts
    */
   private async dispatch(ctx: Ctx, scope: Scope, drafts: number | null) {
     if (none(scope)) return null;
     const [r] = (await ctx.tx.execute<{ n: number }>(sql`
       select count(distinct d.id)::int as n
       from documents d
-      join sales_order_bookings s on s.order_id = d.id
-      join document_links l on l.from_id = s.id and l.relation = 'produced_as'
-      join documents jc on jc.id = l.to_id and jc.status in ('completed', 'closed')
-      where d.doc_type = 'OR' and d.status = 'complete' and ${inScope(scope, D.company, D.plant)}`)).rows;
+      where d.doc_type = 'OR' and d.status = 'complete' and ${inScope(scope, D.company, D.plant)}
+        and exists (select 1 from stock_balances b join storage_locations l on l.id = b.storage_location_id
+          where l.kind = 'fg' and b.special_stock = 'order' and b.special_ref = d.id and b.stock_type = 'unrestricted' and b.quantity > 0)`)).rows;
     return { readyToDispatch: r.n, drafts };
   }
 
@@ -276,6 +276,13 @@ export class DashboardService {
       counts.ordersDueSoon = r.soon;
     } else { counts.ordersLate = null; counts.ordersDueSoon = null; }
 
+    const stock = companiesWith(who, [STOCK_READ]);
+    counts.lowStock = stock !== 'all' && !stock.length ? null : (await this.reorder.count(ctx, stock)).total;
+
+    const po = await this.purchaseOrders(ctx, scopeOf(['purchaseOrder_read']));
+    counts.posOverdue = po ? po.overdue : null;
+    const dispatch = await this.dispatch(ctx, scopeOf(['dispatch_read']), null);
+    counts.readyToDispatch = dispatch ? dispatch.readyToDispatch : null;
     // Plates, dies and blocks: each kind under its own read right; the list opened is the first kind with work waiting
     const steps = await this.processSteps(ctx, who);
     const total = (list: (number | null)[] | undefined) => (list ? list.reduce<number>((t, n) => t + (n ?? 0), 0) : null);
@@ -285,43 +292,6 @@ export class DashboardService {
       const i = list?.findIndex((n) => (n ?? 0) > 0) ?? -1;
       return `/admin/${(PROCESS_KINDS[i >= 0 ? i : 3]?.kind ?? 'printing_plate').replace(/_/g, '-')}`;
     };
-
-    const stock = companiesWith(who, [STOCK_READ]);
-    counts.lowStock = stock !== 'all' && !stock.length ? null : (await this.reorder.count(ctx, stock)).total;
-
-    const po = await this.purchaseOrders(ctx, scopeOf(['purchaseOrder_read']));
-    counts.posOverdue = po ? po.overdue : null;
-    const dispatch = await this.dispatch(ctx, scopeOf(['dispatch_read']), null);
-    counts.readyToDispatch = dispatch ? dispatch.readyToDispatch : null;
-    // Timers left running (owner 2026-12-03): a card's run longer than its plant's longest shift
-    const floor = scopeOf(['jobcardgenerate_read']);
-    counts.timersLeftRunning = none(floor) ? null : Number((await ctx.tx.execute<{ n: number }>(sql`
-      select count(*)::int as n from operation_card_timers t join operation_cards c on c.id = t.opc_id join documents d on d.id = c.id
-      where t.ended_at is null and d.status not in ('completed', 'cancelled')
-        and now() - t.started_at > coalesce((select max(s.ends_at - s.starts_at + case when s.ends_at <= s.starts_at then interval '1 day' else interval '0' end)
-          from shifts s where s.plant_id = c.plant_id and s.status = 1), interval '1 day')
-        and ${inScope(floor, D.company, D.plant)}`)).rows[0].n);
-
-    // Steps waiting to be closed (owner 2026-12-04: nothing left stuck): a step in progress, not running, that took all it was
-    // planned to take, or all its finished step before gave: only its Complete closes it (the card page says so)
-    counts.stepsToClose = none(floor) ? null : Number((await ctx.tx.execute<{ n: number }>(sql`
-      with live as (
-        select o.id, o.seq, o.sob_id, o.submission_id, o.planned_in::numeric as planned_in, o.company_id, o.plant_id,
-          coalesce((select sum(r.good + r.waste + r.not_accounted) from operation_card_rows r where r.card_id = o.id and r.reversed_at is null), 0) as taken
-        from operation_cards o join documents d on d.id = o.id join documents jd on jd.id = o.card_id
-        join job_card_submissions s on s.id = o.submission_id and s.withdrawn_at is null
-        where o.kind = 'step' and d.status = 'work_in_progress' and jd.status = 'in_process' and not o.outside
-          and not exists (select 1 from operation_card_timers t where t.opc_id = o.id and (t.ended_at is null or t.row_id is null))
-      ), src as (
-        select l.*, (select p.id from operation_cards p where p.submission_id = l.submission_id and p.kind = 'step' and p.seq < l.seq and (p.sob_id is null or p.sob_id = l.sob_id) order by p.seq desc limit 1) as source_id
-        from live l
-      )
-      select count(*)::int as n from src c where ${inScope(floor, sql`c.company_id`, sql`c.plant_id`)} and (
-        (c.planned_in > 0 and c.taken >= c.planned_in - 0.001)
-        or exists (select 1 from operation_cards p join documents pd on pd.id = p.id where p.id = c.source_id and pd.status = 'completed'
-          and c.taken > 0 and c.taken >= (select coalesce(sum(r.good), 0) from operation_card_rows r where r.card_id = p.id and r.reversed_at is null)
-            * (case when p.planned_in - p.allowance > 0 and p.planned_out > 0 then p.planned_out / (p.planned_in - p.allowance) else 1 end)
-            * (case when p.planned_out > 0 then c.planned_in / p.planned_out else 1 end) - 0.001))`)).rows[0].n);
 
     const out: { key: string; group: string; title: string; hint: string; tone: HomeTone; count: number; path: string; tab: string | null }[] = [];
     for (const c of HOME_CARDS) {

@@ -333,7 +333,7 @@ describe('special stock (a Job Card\'s work in process)', () => {
   test('special stock names its owner; free stock names none; only job, vendor and order', async () => {
     await opening(100, 5);
     const line = (extra: Partial<PostingInput['lines'][0]>) => post({ lines: [{ movementType: 'transfer', itemId: t.paper, storageLocationId: t.store, quantity: 1, toStorageLocationId: t.quarantine, ...extra }] });
-    expect(await refusal(line({ toSpecialStock: 'job' }))).toBe('job stock names its owner (the Job Card)');
+    expect(await refusal(line({ toSpecialStock: 'job' }))).toBe('job stock names its owner (the job)');
     expect(await refusal(line({ toSpecialStock: 'vendor', toSpecialRef: NIL_REF }))).toBe('vendor stock names its owner (the supplier)');
     expect(await refusal(line({ toSpecialStock: 'consignment', toSpecialRef: randomUUID() }))).toBe('Special stock is one of: job, vendor, order (or none: free stock), not "consignment"');
     expect(await refusal(line({ specialRef: randomUUID() }))).toBe('Free stock names no owner');

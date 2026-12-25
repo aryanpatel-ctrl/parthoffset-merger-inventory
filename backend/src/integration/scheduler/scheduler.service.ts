@@ -12,14 +12,13 @@ import { RfqReminderService } from '../messaging/rfq-reminders.service';
 import { FilesService } from '../files/files.service';
 import { HoldHistoryService } from '../../modules/stock/hold-history.service';
 import { IssueCheckService } from '../../modules/stock/issue-check.service';
-import { PlanningService } from '../../modules/planning/planning.service';
 import { ProgressQueue } from '../../core/progress/progress-queue.service';
 
 const DAY_MS = 864e5;
 /** A PO the supplier no longer needs to hear about */
 const FINISHED = ['cancelled', 'received', 'closed'];
 
-export interface SchedulerRun { rfqReminders: number; poHoldReminders: number; failed: number; stagedFilesRemoved: number; stockMismatches: number; issueMismatches: number; expiredHolds: number; progressMismatches: number; mrpRuns: number }
+export interface SchedulerRun { rfqReminders: number; poHoldReminders: number; failed: number; stagedFilesRemoved: number; stockMismatches: number; issueMismatches: number; expiredHolds: number; progressMismatches: number }
 
 /**
  * The scheduled reminders (the current app's runAutoReminders and poHoldReminders.js), off unless SCHEDULER=true:
@@ -52,7 +51,6 @@ export class SchedulerService implements OnApplicationBootstrap, OnApplicationSh
     private readonly holds: HoldHistoryService,
     private readonly progress: ProgressQueue,
     private readonly issueCheck: IssueCheckService,
-    private readonly planning: PlanningService,
     @Inject(ENV) private readonly env: Env,
   ) {}
 
@@ -79,7 +77,7 @@ export class SchedulerService implements OnApplicationBootstrap, OnApplicationSh
 
   /** Everything due now, for every active tenant (the timer calls it; tests call it with their own clock) */
   async runDue(now = new Date()): Promise<SchedulerRun> {
-    const totals: SchedulerRun = { rfqReminders: 0, poHoldReminders: 0, failed: 0, stagedFilesRemoved: 0, stockMismatches: 0, issueMismatches: 0, expiredHolds: 0, progressMismatches: 0, mrpRuns: 0 };
+    const totals: SchedulerRun = { rfqReminders: 0, poHoldReminders: 0, failed: 0, stagedFilesRemoved: 0, stockMismatches: 0, issueMismatches: 0, expiredHolds: 0, progressMismatches: 0 };
     const today = now.toISOString().slice(0, 10);
     const checkStock = this.stockCheckedOn !== today;
     if (this.busy) return totals;
@@ -106,13 +104,6 @@ export class SchedulerService implements OnApplicationBootstrap, OnApplicationSh
           const drift = await this.db.inContext({ tenantId }, (ctx) => this.progress.reconcile(ctx)).catch((e) => { this.logger.error(e); totals.failed += 1; return []; });
           if (drift.length) this.logger.warn(`Progress: ${drift.length} stored figure(s) of tenant ${tenantId} differed and were worked out again (${drift.slice(0, 5).map((d) => `${d.label} ${d.field}: ${String(d.stored)} → ${String(d.worked)}`).join('; ')})`);
           totals.progressMismatches += drift.length;
-        }
-        // The nightly MRP (setting planning.nightly_mrp, off by default): once a day per company, proposals only; nothing
-        // is bought or requested by it (buying automation parked, owner 2026-11-11)
-        const companyIds = await this.db.inContext({ tenantId }, (ctx) => this.planning.companies(ctx)).catch(() => [] as string[]);
-        for (const companyId of companyIds) {
-          const ran = await this.db.inContext({ tenantId }, (ctx) => this.planning.nightly(ctx, companyId, now)).catch((e) => { this.logger.error(e); totals.failed += 1; return false; });
-          if (ran) totals.mrpRuns += 1;
         }
         const held = await this.db.inContext({ tenantId }, (ctx) => this.heldPos(ctx));
         for (const id of held) {

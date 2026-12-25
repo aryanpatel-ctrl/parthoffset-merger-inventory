@@ -33,15 +33,11 @@ test("slow network: Record at gate clicked again 0.7 s later (the first still lo
 
 test("slow network: Confirm Issue clicked again 0.7 s later → one issue", async ({ page, admin, apiAs, seed }) => {
   await seed.seedStock({ itemName: "Slow issue kraft", quantity: 100, rate: 10, unit: "Kg", batchNumber: "SI1" });
-  const jc = await seed.seedJobCard();
-  const mrId = idOf(await admin.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, mrType: "supplementary", supplementaryReason: { category: "wastage", text: "extra for the e2e run" }, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "Slow issue kraft", quantity: 30, unit: "Kg" }] }));
+  const mrId = idOf(await admin.post("/inventory/material-requisition", { origin: "advance_purchase", purpose: { category: "safety_stock", text: "for the e2e run" }, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "Slow issue kraft", quantity: 30, unit: "Kg" }] }));
   await admin.post(`/inventory/material-requisition/${mrId}/submit`);
   await (await apiAs(seed.approver.token)).post(`/inventory/material-requisition/${mrId}/approve`, { comment: "approved for slow net" });
-  await seed.jobCardStage(jc.id, "submitted"); // Material goes to a job submitted to production (F3)
-  await page.goto("/admin/inventory/material-issue/new");
-  await page.getByRole("button", { name: "Select Job Card", exact: true }).click();
-  await page.getByRole("menuitem", { name: jc.jobCardNo }).click();
-  // The job has its Job Material Demand too: the extra request is picked
+  await page.goto("/admin/manufacturing/material-issue/new");
+  // Every approved MR with items left is offered (the Job Card picker went with the Job Card, 2026-12-24)
   await page.getByRole("button", { name: "Select MR" }).click();
   await page.getByRole("menuitem", { name: /^MR-/ }).click();
   await page.getByRole("button", { name: "Select Person" }).click();
@@ -52,7 +48,7 @@ test("slow network: Confirm Issue clicked again 0.7 s later → one issue", asyn
   await btn.click();
   await page.waitForTimeout(700);
   if (await btn.isVisible() && await btn.isEnabled()) await btn.click();
-  await expect(page).toHaveURL(/\/inventory\/material-issue\/[0-9a-f]{24}$/, { timeout: 20_000 });
+  await expect(page).toHaveURL(/\/manufacturing\/material-issue\/[0-9a-f]{24}$/, { timeout: 20_000 });
   await page.waitForTimeout(4000);
   const all = rowsOf(await admin.get("/inventory/material-issue", { limit: 50 })).filter((i) => String(i.materialRequisition?._id || i.materialRequisition) === mrId && i.issueStatus !== "cancelled");
   expect(all).toHaveLength(1);

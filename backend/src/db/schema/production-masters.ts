@@ -64,7 +64,7 @@ export const operationTypes = pgTable('operation_types', {
 /**
  * A process's Sub Operations (0239; ERPNext: Operation › Sub Operations): each another process of the master, once,
  * never the process itself (a trigger), with its Operation Time in minutes and a description, in order. The process's
- * Total Operation Time is their sum; an Operation Card made copies them (operation_card_sub_operations)
+ * Total Operation Time is their sum
  */
 export const operationSubOperations = pgTable('operation_sub_operations', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -345,6 +345,19 @@ export const tools = pgTable('tools', {
   outSupplierId: uuid('out_supplier_id'),
   outOrderId: uuid('out_order_id'),
   outSince: timestamp('out_since', { withTimezone: true }),
+  // The tool cycle (0330, the PDF's Inspect > Ready > Issued > Returned > Inspect): inspect / ready / issued / damaged /
+  // retired (inactive); a damaged tool is blocked until repaired and inspected again
+  condition: text('condition').notNull().default('ready'),
+  // A die's drawing revision, a plate set's version (the PDF: dies by drawing revision)
+  revision: text('revision'),
+  // Where it is kept in the tooling store (rack, drawer)
+  location: text('location'),
+  // Times used (each return adds its uses)
+  usageCount: integer('usage_count').notNull().default(0),
+  // Issued: to which operation (words), on which document, since when
+  issuedTo: text('issued_to'),
+  issuedDocId: uuid('issued_doc_id'),
+  issuedAt: timestamp('issued_at', { withTimezone: true }),
   status: integer('status').notNull().default(1),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -367,6 +380,44 @@ export const tools = pgTable('tools', {
   foreignKey({ name: 'tools_product_fk', columns: [t.tenantId, t.productId], foreignColumns: [products.tenantId, products.id] }),
   foreignKey({ name: 'tools_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
   foreignKey({ name: 'tools_source_step_fk', columns: [t.tenantId, t.sourceStepId], foreignColumns: [documents.tenantId, documents.id] }),
+  check('tools_condition', sql`${t.condition} in ('inspect', 'ready', 'issued', 'damaged', 'retired')`),
+  check('tools_usage_count', sql`${t.usageCount} >= 0`),
+  check('tools_issued', sql`(${t.condition} = 'issued') = (${t.issuedAt} is not null)`),
+  check('tools_retired_inactive', sql`(${t.condition} = 'retired') = (${t.status} = 0)`),
+  foreignKey({ name: 'tools_issued_doc_fk', columns: [t.tenantId, t.issuedDocId], foreignColumns: [documents.tenantId, documents.id] }),
+  index('tools_issued_doc_id_fk_idx').on(t.tenantId, t.issuedDocId),
+  index('tools_tenant_condition').on(t.tenantId, t.condition),
+]);
+
+/** Every move of a tool through its cycle (0330): issued, returned with its uses, inspected, repaired, retired. Added, never changed */
+export const toolMoves = pgTable('tool_moves', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  toolId: uuid('tool_id').notNull(),
+  // registered / issue / return / inspect_ok / inspect_damaged / repaired / retire / reinstate
+  action: text('action').notNull(),
+  fromCondition: text('from_condition'),
+  toCondition: text('to_condition').notNull(),
+  issuedTo: text('issued_to'),
+  docId: uuid('doc_id'),
+  // Issued to a vendor (it travels on the challan and stays visible until returned)
+  supplierId: uuid('supplier_id'),
+  uses: integer('uses'),
+  note: text('note'),
+  by: uuid('by'),
+  at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('tool_moves_tenant_id').on(t.tenantId, t.id),
+  check('tool_moves_action', sql`${t.action} in ('registered', 'issue', 'return', 'inspect_ok', 'inspect_damaged', 'repaired', 'retire', 'reinstate')`),
+  check('tool_moves_uses', sql`${t.uses} is null or ${t.uses} > 0`),
+  foreignKey({ name: 'tool_moves_tool_fk', columns: [t.tenantId, t.toolId], foreignColumns: [tools.tenantId, tools.id] }),
+  foreignKey({ name: 'tool_moves_doc_fk', columns: [t.tenantId, t.docId], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'tool_moves_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
+  foreignKey({ name: 'tool_moves_by_fk', columns: [t.tenantId, t.by], foreignColumns: [users.tenantId, users.id] }),
+  index('tool_moves_tool').on(t.tenantId, t.toolId, t.at),
+  index('tool_moves_doc_fk_idx').on(t.tenantId, t.docId),
+  index('tool_moves_supplier_fk_idx').on(t.tenantId, t.supplierId),
+  index('tool_moves_by_fk_idx').on(t.tenantId, t.by),
 ]);
 
 /** The reason kinds' codes (modules/masters/domain/floor REASON_KINDS; a test keeps the two the same) */
@@ -539,6 +590,8 @@ export const coatingStandards = pgTable('coating_standards', {
   wastagePct: numeric('wastage_pct', { precision: 5, scale: 2 }).notNull().default('0'),
   /** Kg once a job: what stays in the coater's pan or the duct */
   deadLoadKg: numeric('dead_load_kg', { precision: 8, scale: 3 }).notNull().default('0'),
+  // The part of the dead-load expected back to the store at the job's end (the PDF's drain recovery %; 0320)
+  drainRecoveryPct: numeric('drain_recovery_pct', { precision: 5, scale: 2 }).notNull().default('0'),
   /** The stock item the MR asks (none yet: the job says so) */
   itemId: uuid('item_id'),
   /** The Coating options it is for */
@@ -553,6 +606,7 @@ export const coatingStandards = pgTable('coating_standards', {
   foreignKey({ name: 'coating_standards_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
   index('coating_standards_item_id_fk_idx').on(t.tenantId, t.itemId),
   check('coating_standards_status', sql`${t.status} in (0, 1)`),
+  check('coating_standards_drain_recovery', sql`${t.drainRecoveryPct} >= 0 and ${t.drainRecoveryPct} <= 100`),
   check('coating_standards_covers', sql`${t.covers} in ('full', 'outside_gloss')`),
   check('coating_standards_figures', sql`${t.coatedGsm} > 0 and ${t.coatedGsm} <= 200 and ${t.uncoatedGsm} > 0 and ${t.uncoatedGsm} <= 200 and ${t.wastagePct} >= 0 and ${t.wastagePct} <= 100 and ${t.deadLoadKg} >= 0 and ${t.deadLoadKg} <= 1000`),
 ]);
@@ -573,6 +627,8 @@ export const laminationFilmStandards = pgTable('lamination_film_standards', {
   setupKg: numeric('setup_kg', { precision: 8, scale: 3 }).notNull().default('0'),
   /** A wet film's laminating glue over the whole sheet, g/m² (0: thermal, no glue) */
   wetGlueGsm: numeric('wet_glue_gsm', { precision: 6, scale: 2 }).notNull().default('0'),
+  // The roll widths stocked (mm; 0320): a job takes the narrowest at least the setting's margin wider than its sheet
+  rollWidthsMm: integer('roll_widths_mm').array().notNull().default(sql`'{}'::integer[]`),
   filmItemId: uuid('film_item_id'),
   glueItemId: uuid('glue_item_id'),
   /** The Lamination options it is for */
@@ -589,5 +645,6 @@ export const laminationFilmStandards = pgTable('lamination_film_standards', {
   index('lamination_film_standards_film_item_id_fk_idx').on(t.tenantId, t.filmItemId),
   index('lamination_film_standards_glue_item_id_fk_idx').on(t.tenantId, t.glueItemId),
   check('lamination_film_standards_status', sql`${t.status} in (0, 1)`),
+  check('lamination_film_standards_roll_widths', sql`cardinality(${t.rollWidthsMm}) <= 20 and 50 <= all(${t.rollWidthsMm}) and 3000 >= all(${t.rollWidthsMm})`),
   check('lamination_film_standards_figures', sql`${t.microns} > 0 and ${t.microns} <= 500 and ${t.density} > 0 and ${t.density} <= 5 and ${t.spoilagePct} >= 0 and ${t.spoilagePct} <= 100 and ${t.setupKg} >= 0 and ${t.setupKg} <= 1000 and ${t.wetGlueGsm} >= 0 and ${t.wetGlueGsm} <= 200`),
 ]);

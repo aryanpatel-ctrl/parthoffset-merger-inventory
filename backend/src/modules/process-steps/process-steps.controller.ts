@@ -126,16 +126,6 @@ export class ProcessStepsController {
     }));
   }
 
-  /** A Job Card's steps: its sheet's, shown with it (they never hold the card up) */
-  @Get('by-card/:cardId')
-  @RequirePermission('jobcardgenerate_read')
-  async byCard(@Auth() who: Principal, @Param('cardId', ParseUUIDPipe) cardId: string) {
-    return ok('Process steps of the Job Card', await this.run(who, async (ctx) => {
-      await this.docOwned(ctx, who, cardId, 'jobcardgenerate_read', 'see this Job Card');
-      return this.steps.ofCard(ctx, cardId);
-    }));
-  }
-
   @Get(':id')
   @RightInService(KIND_RIGHT)
   async get(@Auth() who: Principal, @Param('id', ParseUUIDPipe) id: string) {

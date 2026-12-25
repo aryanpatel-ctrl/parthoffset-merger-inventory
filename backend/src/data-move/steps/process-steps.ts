@@ -1,11 +1,12 @@
-import { pushTo } from '../../common/collections';
+import { sql } from 'drizzle-orm';
 import { processStepReviews, processStepRounds, processSteps } from '../../db/schema';
 import type { CorrectionRevision } from '../../db/schema/artwork';
 import type { DrawingType, ExtraCoatingPlates, ExtraPlate, FoilSide, PlateColour, RoundSnapshot, StepDetails, StepMode } from '../../db/schema/process-steps';
-import { CLOSED_STATUSES, StepKind } from '../../modules/process-steps/domain/process-step-rules';
+import { CLOSED_STATUSES, StepKind, extraPlatesIn } from '../../modules/process-steps/domain/process-step-rules';
 import { Doc, dateOf, localDay, num, refId, text } from '../core';
 import { Move, Step } from '../context';
 import { supplierOfVendor } from './items-suppliers';
+import { auditIndex, cancelReasonOf, machinesNamed, numbered } from './shared';
 
 /** The platform's process step document type and the flow relation Job Sheet → step (process-steps.service.ts) */
 export const PS = 'PS';
@@ -91,6 +92,49 @@ const nameIndex = (m: Move) => {
 };
 
 /**
+ * A coating plate's coating (the old team's plate type "Coating Plate - Drip Off"): the moved coating of that name
+ * (Master › Process Options, spaces and dashes aside); the plain "Coating Plate", or one no coating matches: none
+ */
+export const coatingOfPlateType = (m: Move, plateType: unknown): string | null => {
+  const key = (v: unknown) => String(v ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const t = key(String(plateType ?? '').replace(/^\s*coating\s*plate\s*-?/i, ''));
+  if (!t) return null;
+  const found = m.src.all('coatings').filter((c) => key(c.coatingName ?? c.name) === t);
+  return found.length === 1 ? m.id('coatings', found[0]._id) : null;
+};
+
+/** One foils or emboss entry of the old team's app: its first step (the main) and the steps saved with it */
+export interface OldEntry { mainId: string; memberIds: string[]; at: number }
+/**
+ * The entries' groups (rule process_steps.entries): a step joins its entry's main when both are moved and stand the
+ * same way (both pending, both draft or both done); the latest entry wins a step saved in several, and a main stays
+ * its own entry's. Answers each grouped step's main (the main itself too) and what was left out, said
+ */
+export const entryGroupsOf = (entries: OldEntry[], statusOf: (id: string) => string | undefined, label: (id: string) => string): { groupOf: Map<string, string>; notes: string[] } => {
+  const groupOf = new Map<string, string>();
+  const notes: string[] = [];
+  const mains = new Set(entries.filter((e) => e.memberIds.length).map((e) => e.mainId));
+  for (const e of [...entries].sort((a, b) => b.at - a.at)) {
+    const main = statusOf(e.mainId);
+    if (!main || main === 'cancelled') continue;
+    const joined: string[] = [];
+    for (const id of e.memberIds) {
+      if (id === e.mainId) continue;
+      const st = statusOf(id);
+      if (!st) continue;
+      if (mains.has(id)) { notes.push(`${label(id)} is the first step of its own entry and is also saved in ${label(e.mainId)}'s: kept in its own`); continue; }
+      if (groupOf.has(id)) { notes.push(`${label(id)} is saved in several entries: kept in the latest, ${label(groupOf.get(id)!)}'s`); continue; }
+      if (st !== main) { notes.push(`${label(id)} is ${st.replace(/_/g, ' ')} and its entry's first step ${label(e.mainId)} is ${main.replace(/_/g, ' ')}: moved on its own`); continue; }
+      joined.push(id);
+    }
+    if (!joined.length) continue;
+    groupOf.set(e.mainId, e.mainId);
+    for (const id of joined) groupOf.set(id, e.mainId);
+  }
+  return { groupOf, notes };
+};
+
+/**
  * A designer kept as a user id or as a name (rule process_steps.designer): an id is the moved user (one the current
  * app no longer has stops, as every who-did-what); a name is the one user of that name or user name (case aside);
  * none or several: no designer, said in the report
@@ -104,9 +148,6 @@ export const designerOf = (m: Move, v: unknown, what: string, notes: string[]): 
   notes.push(`${what}: designer "${id}" is ${found.length ? 'the name of several users' : 'not a user'}: moved without a designer`);
   return null;
 };
-
-/** The current app's machines (not deleted) of this name or identifier, case and spaces aside */
-export const machinesNamed = (m: Move, name: string) => m.src.all('machines').filter((x) => x.status !== 2 && (low(x.machineName) === low(name) || low(x.machineIdentifier) === low(name)));
 
 /** A machine kept by its name (rule process_steps.machine): the one machine of that name or identifier; else none, said */
 export const machineOf = (m: Move, v: unknown, what: string, notes: string[]): string | null => {
@@ -149,6 +190,22 @@ const bounded = (m: Move, v: unknown, max: number, what: string): string | null 
   return t;
 };
 const COLOURS: PlateColour[] = ['c', 'm', 'y', 'k', 'pantone'];
+/** A Pantone extra plate's inks (the current app's pantoneInkCodes): the moved ink items; one not moved is left out, said */
+const inksOf = (m: Move, v: unknown, at: string, notes: string[]): string[] => {
+  const out: string[] = [];
+  for (const raw of Array.isArray(v) ? v : []) {
+    const id = refId(raw);
+    if (!id || !HEX24.test(id)) continue;
+    if (m.src.byId('inkandchemicals', id)) out.push(m.id('inkandchemicals', id));
+    else notes.push(`${at}: Pantone ink ${id} is not in the current app's inks: left out`);
+  }
+  return [...new Set(out)];
+};
+/** A colour's typed plates (the current app's extraPlateDetails "2"): the quantity; text stays the detail */
+const typedQty = (v: unknown): number | null => {
+  const t = String(v ?? '').trim();
+  return /^\d{1,2}$/.test(t) && Number(t) >= 1 ? Number(t) : null;
+};
 const reasonOf = (colourReason: unknown, d: Doc) => text(colourReason) ?? (low(d.extraPlateReason) === 'other' ? text(d.otherReason) : text(d.extraPlateReason)) ?? text(d.otherReason);
 const dayOf = (m: Move, ...vs: unknown[]) => localDay(vs.map(dateOf).find((x) => x) ?? m.cfg.goLive, m.cfg.timeZone) as string;
 
@@ -163,21 +220,28 @@ const extraPlatesOf = (m: Move, d: Doc, what: string, notes: string[]): ExtraPla
   const out: ExtraPlate[] = [];
   entries.forEach((e, i) => {
     for (const side of ['front', 'back'] as const) {
-      const colours = (side === 'front' ? e.extraFrontSide : e.extraBackSide)?.colors ?? {};
+      const sideDoc = (side === 'front' ? e.extraFrontSide : e.extraBackSide) ?? {};
+      const colours = sideDoc.colors ?? {};
       for (const colour of COLOURS) {
         if (!colours[colour]) continue;
         const at = `${what}: extra plate ${i + 1} (${side} ${colour.toUpperCase()})`;
         // No reason kept (older plates; lead decision 2026-11-03 on the UAT data): "Not recorded", noted
         const reason = reasonOf(e.extraPlateColorReasons?.[side]?.[colour], d) ?? (notes.push(`${at}: no reason kept: "Not recorded"`), 'Not recorded');
+        // A Pantone line is one plate per ink chosen (the old team's count); a colour's typed number is its quantity
+        const inkIds = colour === 'pantone' ? inksOf(m, sideDoc.pantoneInkCodes, at, notes) : [];
+        const typed = colour === 'pantone' ? null : e.extraPlateDetails?.[side]?.[colour];
+        const qty = typedQty(typed);
         out.push({
           date: dayOf(m, e.entryDate, e.createdAt, d.extraPlateDate, d.updatedAt), designerId: designerOf(m, e.entryDesignerName, `${at}'s designer`, notes), side, colour,
-          detail: colour === 'pantone' ? null : bounded(m, e.extraPlateDetails?.[side]?.[colour], 200, `${at}: its detail`), reason: bounded(m, reason, 500, `${at}: its reason`) ?? reason,
+          ...(qty ? { qty } : {}), ...(inkIds.length ? { inkIds } : {}),
+          detail: qty ? null : bounded(m, typed, 200, `${at}: its detail`), reason: bounded(m, reason, 500, `${at}: its reason`) ?? reason,
         });
       }
     }
   });
   const said = Number(d.noOfExtraPlates ?? 0);
-  if (said && said !== out.length) notes.push(`${what}: says ${said} extra plate${said === 1 ? '' : 's'}, its entries tick ${out.length} colour${out.length === 1 ? '' : 's'}: the platform counts the ticked ones`);
+  const made = out.reduce((n, e) => n + extraPlatesIn(e), 0);
+  if (said && said !== made) notes.push(`${what}: says ${said} extra plate${said === 1 ? '' : 's'}, its entries make ${made} (colours ticked, one a Pantone ink): the platform counts ${made}`);
   return out;
 };
 
@@ -198,13 +262,16 @@ const foilSideOf = (m: Move, on: unknown, colours: unknown, description: unknown
   };
 };
 
-/** A die drawing's type from its mode (rule process_steps.die_type) */
-const drawingTypeOf = (m: Move, v: unknown, what: string): DrawingType | null => {
+/**
+ * A die drawing's type from its mode (rule process_steps.die_type): a repeat names the earlier job its die is from (its
+ * reference), as the old team's; a repeat with no reference is moved as auto, said
+ */
+const drawingTypeOf = (m: Move, v: unknown, reference: string | null, what: string): DrawingType | null => {
   const s = low(v);
   if (s === '' || s === 'auto') return 'auto';
   if (s === 'manual' || s === 'new') return 'manual';
-  // A repeat reuses a die the current app does not name: moved as auto and listed for review (lead decision 2026-11-01)
-  if (s === 'repeat') { m.problems.note(`${what}: a repeat die drawing (the die it reuses is not named in the current app): moved as auto; register its offset die on the platform`); return 'auto'; }
+  if (s === 'repeat' && reference) return 'repeat';
+  if (s === 'repeat') { m.problems.note(`${what}: a repeat die drawing that names no earlier job (reference): moved as auto`); return 'auto'; }
   m.problems.stop('process_steps.die_type', `${what}: mode "${v}" (auto, new / manual or repeat)`);
   return null;
 };
@@ -242,18 +309,21 @@ export const detailsOf = (m: Move, kind: StepKind, d: Doc, what: string, notes: 
           reason: bounded(m, r.reason, 500, `${at}: reason`), otherReason: bounded(m, r.otherReason, 100, `${at}: other reason`),
         });
       });
-      const drawingType = drawingTypeOf(m, d.mode, what);
-      return drawingType === null ? null : { kind, reference: bounded(m, d.reference, 100, `${what}: reference`), revisions, drawingType };
+      const reference = bounded(m, d.reference, 100, `${what}: reference`);
+      const drawingType = drawingTypeOf(m, d.mode, reference, what);
+      return drawingType === null ? null : { kind, reference, revisions, drawingType };
     }
     case 'foils': {
       const front = foilSideOf(m, d.foilsFront, d.foilsColorFront, d.foilsFrontDesc, d.modeFront ?? d.mode, `${what}: front`);
       const back = foilSideOf(m, d.foilsBack, d.foilsColorBack, d.foilsBackDesc, d.modeBack ?? d.mode, `${what}: back`);
       if (front && back && !front.on && !back.on) notes.push(`${what}: no foils on either side (as the current app keeps it)`);
-      return front && back ? { kind, front, back } : null;
+      // The old team's one reference (the earlier job a repeat foil block is from): front's, else back's, else the record's
+      const reference = bounded(m, d.referenceFront ?? d.referenceBack ?? d.reference, 100, `${what}: reference`);
+      return front && back ? { kind, front, back, reference } : null;
     }
     case 'emboss': {
       const mode = modeOf(m, d.mode, what);
-      return mode === null ? null : { kind, description: bounded(m, d.embossDesc, 500, `${what}: description`), mode };
+      return mode === null ? null : { kind, description: bounded(m, d.embossDesc, 500, `${what}: description`), mode, reference: bounded(m, d.reference, 100, `${what}: reference`) };
     }
   }
 };
@@ -280,46 +350,6 @@ const snapshotOf = (kind: StepKind, sheet: Doc | undefined, artworkId: string | 
 /** The words the current app logs for a send without requirements */
 const DEFAULT_SEND_WORDS = /^plate details sent to recipient/i;
 
-/** When a record was made (its _id's time when it has no createdAt) */
-export const createdOf = (d: Doc): Date => dateOf(d.createdAt) ?? new Date(parseInt(String(d._id).slice(0, 8), 16) * 1000);
-
-/**
- * A cancelled step's reason (rule process_steps.cancelled): the record's own, else the reason of its delete or cancel
- * in the audit log, else none given; a deleted one says it was deleted
- */
-export const cancelReasonOf = (d: Doc, logs: Doc[]): string => {
-  const generic = ['', 'soft deleted', 'cancelled', 'no reason provided', 'updated'];
-  const own = text(d.cancelReason);
-  const logged = logs.filter((a) => ['DELETE', 'CANCEL'].includes(String(a.action)) && !generic.includes(low(a.reason)))
-    .sort((x, y) => (dateOf(y.createdAt)?.getTime() ?? 0) - (dateOf(x.createdAt)?.getTime() ?? 0))[0];
-  const why = own && !generic.includes(low(own)) ? own : text(logged?.reason);
-  if (d.status === 2) return why ? `Deleted in the current app: ${why}` : 'Deleted in the current app (no reason given)';
-  return why ?? 'Cancelled in the current app (no reason given)';
-};
-
-/** The audit log by model and record (its reasons) */
-export const auditIndex = (m: Move): Map<string, Doc[]> => {
-  const out = new Map<string, Doc[]>();
-  for (const a of m.src.all('auditlogs')) {
-    const k = `${a.moduleName}|${refId(a.documentId)}`;
-    pushTo(out, k, a);
-  }
-  return out;
-};
-
-/** The records in the order they were made, each with its platform number (rule process_steps.numbers) */
-export const numbered = (m: Move, records: Doc[], prefix: string): { d: Doc; number: string; createdAt: Date }[] => {
-  const perYear = new Map<string, number>();
-  return records.map((d) => ({ d, createdAt: createdOf(d) }))
-    .sort((x, y) => x.createdAt.getTime() - y.createdAt.getTime() || String(x.d._id).localeCompare(String(y.d._id)))
-    .map(({ d, createdAt }) => {
-      const year = (localDay(createdAt, m.cfg.timeZone) as string).slice(0, 4);
-      const n = (perYear.get(year) ?? 0) + 1;
-      perYear.set(year, n);
-      return { d, createdAt, number: `${prefix}-${year}-${String(n).padStart(4, '0')}` };
-    });
-};
-
 /**
  * Process steps (rules process_steps.*): the current app's printing plates, coating plates, die drawings, foils and
  * emboss as the platform's process steps (doc type PS), linked from their Job Sheet (processed_as); its sends as
@@ -341,6 +371,9 @@ export const processStepsStep: Step = {
     const rounds: Record<string, unknown>[] = [];
     const reviews: Record<string, unknown>[] = [];
     const counts: Record<string, Record<string, number>> = {};
+    const statusById = new Map<string, string>();
+    const labelOf = new Map<string, string>();
+    const entries: OldEntry[] = [];
     for (const { d, number, createdAt } of numbered(m, records, 'PS')) {
       b.read += 1;
       const s = sourceOf.get(`${d.__collection}|${d._id}`)!;
@@ -373,9 +406,12 @@ export const processStepsStep: Step = {
       const createdBy = m.user(d.createdBy, `${what}: who made it`);
       if (!status || !details || !sheetId || (perArtwork && !artworkId)) continue;
 
-      // One open step per sheet, kind and ArtWork (rule process_steps.one_open)
+      // One open step per sheet, kind and ArtWork (rule process_steps.one_open); the current app's coating plates are
+      // one a plate type (Drip Off, UV Matte): a sheet with both keeps both open
       if (!(CLOSED_STATUSES as readonly string[]).includes(status)) {
-        const key = `${sheetId}|${s.kind}|${artworkId ?? ''}`;
+        const plateType = s.kind === 'coating_plate' ? String(d.plateType ?? '').trim().toLowerCase() : '';
+        const key = `${sheetId}|${s.kind}|${artworkId ?? ''}|${plateType}`;
+        if (plateType && [...open.keys()].some((k) => k.startsWith(`${sheetId}|${s.kind}|${artworkId ?? ''}|`) && k !== key)) notes.push(`${what} (${d.plateType}) is open beside another coating plate type of the same Job Sheet: both kept`);
         if (open.has(key)) m.problems.stop('process_steps.one_open', `${what} and ${open.get(key)} are both open for the same Job Sheet${artworkId ? ' and ArtWork' : ''}: the platform keeps one open step of a kind`);
         else open.set(key, what);
       }
@@ -383,8 +419,17 @@ export const processStepsStep: Step = {
       const sends = logs.filter(isSendLog);
       const cancelReason = status === 'cancelled' ? cancelReasonOf(d, audit.get(`${s.module}|${d._id}`) ?? []) : null;
       const updatedAt = dateOf(d.updatedAt) ?? createdAt;
+      statusById.set(id, status);
+      labelOf.set(id, what);
+      if (perArtwork) {
+        const selected: unknown[] = (s.kind === 'emboss' ? d.selectedEmbossIds : d.selectedFoilIds) ?? [];
+        const ids = selected.map(refId).filter((x): x is string => !!x && HEX24.test(x));
+        if (ids.length > 1 && ids[0] === String(d._id)) entries.push({ mainId: id, memberIds: ids.slice(1).map((x) => m.id(s.collection, x)), at: (dateOf(d.updatedAt) ?? createdAt).getTime() });
+      }
+      const coatingId = s.kind === 'coating_plate' ? coatingOfPlateType(m, d.plateType) : null;
+      if (s.kind === 'coating_plate' && coatingId === null && /-/.test(String(d.plateType ?? ''))) notes.push(`${what}: plate type "${d.plateType}" is no coating of the master: moved without its coating`);
       rows.push({
-        id, tenantId: m.tenantId, companyId: m.companyId, plantId: m.plantId, kind: s.kind, sheetId, artworkId, sobId, orderId, supplierId, machineId, designerId, details,
+        id, tenantId: m.tenantId, companyId: m.companyId, plantId: m.plantId, kind: s.kind, sheetId, artworkId, sobId, orderId, supplierId, machineId, designerId, details, coatingId,
         toolId: null, fileUrl: text(d.plateFileUrl), fileName: null, requirements: bounded(m, d.plateRequirements, 2000, `${what}: requirements`), currentRound: sends.length,
         cancelReason, createdBy, createdAt, updatedAt,
       });
@@ -453,6 +498,17 @@ export const processStepsStep: Step = {
       b.map(s.collection, d._id, 'process_steps', id);
     }
     b.rows(processSteps, rows);
+    // The old team's foils and emboss entries: after every step is in (an entry spans Job Sheets)
+    const { groupOf, notes: entryNotes } = entryGroupsOf(entries, (x) => statusById.get(x), (x) => labelOf.get(x) ?? x);
+    notes.push(...entryNotes);
+    if (groupOf.size) {
+      const byMain = new Map<string, string[]>();
+      for (const [step, main] of groupOf) byMain.set(main, [...(byMain.get(main) ?? []), step]);
+      b.note(`${byMain.size} foils / emboss entries of ${groupOf.size} steps`);
+      b.run('process steps: the foils and emboss entries', async (tx, tenantId) => {
+        for (const [main, steps] of byMain) await tx.execute(sql`update process_steps set group_id = ${main}::uuid where tenant_id = ${tenantId}::uuid and id = any(${`{${steps.join(',')}}`}::uuid[])`);
+      });
+    }
     b.rows(processStepRounds, rounds);
     b.rows(processStepReviews, reviews);
     for (const [kind, by] of Object.entries(counts)) b.note(`${kind.replace(/_/g, ' ')}: ${Object.entries(by).map(([st, c]) => `${c} ${st.replace(/_/g, ' ')}`).join(', ')}`);

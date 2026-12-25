@@ -1,0 +1,109 @@
+import type { QcPointMark } from '../../../db/schema';
+
+/**
+ * In-process QC's rules (manufacturing step 9; the 40-page PDF pages 11-12, 25 and 32), pure so they are tested alone.
+ * QC fills the operation's template (Master › QC Check Lists, an in-process list) for the run's first sheet and for
+ * each lot (an output entry). Every check point is marked: a Pass / Fail point, or a number within its min and max.
+ * All passed gives Approved, any failed Rejected. A lot's good count is split into accepted, held (with why), rework
+ * and rejected; only accepted goes on to the next operation. What was held or sent to rework is checked again later
+ * (recheck), until nothing is left waiting
+ */
+
+export const QC_KINDS = ['first_sheet', 'lot', 'recheck'] as const;
+export type QcKind = (typeof QC_KINDS)[number];
+export const RECHECK_FROM = ['held', 'rework'] as const;
+export type RecheckFrom = (typeof RECHECK_FROM)[number];
+export type QcResult = 'approved' | 'rejected';
+
+/** One check point of the template as QC is asked it */
+export interface TemplatePoint { parameter: string; numeric: boolean; min: number | null; max: number | null; expected: string | null; unit: string | null }
+
+/** What a Pass / Fail point takes: pass or fail (any case) */
+const passWord = (v: unknown): boolean | null => {
+  const t = typeof v === 'string' ? v.trim().toLowerCase() : typeof v === 'boolean' ? (v ? 'pass' : 'fail') : '';
+  return t === 'pass' || t === 'ok' || t === 'yes' ? true : t === 'fail' || t === 'not ok' || t === 'no' ? false : null;
+};
+
+/**
+ * The points marked (PDF page 25 QC form: every point filled; a number outside its limits is a Fail): each with its
+ * value and whether it passed, the points left empty or not readable, and the result
+ */
+export const markPoints = (points: TemplatePoint[], given: { parameter?: unknown; value?: unknown }[]): { marks: QcPointMark[]; missing: string[]; result: QcResult } => {
+  const byName = new Map(given.filter((g) => typeof g?.parameter === 'string').map((g) => [String(g.parameter).trim().toLowerCase(), g.value]));
+  const marks: QcPointMark[] = [];
+  const missing: string[] = [];
+  for (const p of points) {
+    const raw = byName.get(p.parameter.trim().toLowerCase());
+    if (p.numeric) {
+      const n = raw === undefined || raw === null || raw === '' ? NaN : Number(raw);
+      if (!Number.isFinite(n)) { missing.push(p.parameter); continue; }
+      const pass = (p.min === null || n >= p.min) && (p.max === null || n <= p.max);
+      marks.push({ ...p, value: String(n), pass });
+    } else {
+      const pass = passWord(raw);
+      if (pass === null) { missing.push(p.parameter); continue; }
+      marks.push({ ...p, value: pass ? 'Pass' : 'Fail', pass });
+    }
+  }
+  return { marks, missing, result: marks.length && marks.every((m) => m.pass) && !missing.length ? 'approved' : 'rejected' };
+};
+
+/** A QC record on a lot as its standing reads it */
+export interface LotRecord { kind: 'lot' | 'recheck'; fromBucket: RecheckFrom | null; quantity: number; accepted: number; held: number; rework: number; rejected: number }
+
+/** Where a lot stands: not inspected yet, accepted, held, in rework, rejected; and its word */
+export interface LotStanding { good: number; pending: number; accepted: number; held: number; rework: number; rejected: number; word: string }
+
+export const lotStanding = (good: number, records: LotRecord[]): LotStanding => {
+  let pending = good; let accepted = 0; let held = 0; let rework = 0; let rejected = 0;
+  for (const r of records) {
+    if (r.kind === 'lot') pending -= r.quantity;
+    else if (r.fromBucket === 'held') held -= r.quantity;
+    else rework -= r.quantity;
+    accepted += r.accepted; held += r.held; rework += r.rework; rejected += r.rejected;
+  }
+  const parts = [accepted && `${accepted} accepted`, held && `${held} held`, rework && `${rework} in rework`, rejected && `${rejected} rejected`].filter(Boolean);
+  const word = pending > 0 ? 'Waiting for QC' : held > 0 ? `Held (${parts.join(', ')})` : rework > 0 ? `Rework (${parts.join(', ')})` : parts.join(', ') || 'Nothing good to inspect';
+  return { good, pending, accepted, held, rework, rejected, word };
+};
+
+/** A split asked of QC: how much it takes up, and how it is split */
+export interface SplitAsk {
+  kind: QcKind; result: QcResult;
+  /** What it may take up: a lot's count not inspected yet, or what is held / in rework */
+  available: number;
+  quantity: number; accepted: number; held: number; rework: number; rejected: number;
+  holdReason: string | null;
+  reworkAllowed: boolean;
+}
+
+const whole = (n: number) => Number.isInteger(n) && n >= 0;
+
+/** Why the split can't be saved (PDF page 32: only the accepted quantity moves; a hold says why); null: it can */
+export const splitWhy = (a: SplitAsk): string | null => {
+  if (a.kind === 'first_sheet') return null;
+  for (const [what, n] of [['The quantity', a.quantity], ['Accepted', a.accepted], ['Held', a.held], ['Rework', a.rework], ['Rejected', a.rejected]] as const) {
+    if (!whole(n)) return `${what} is a whole number, 0 or more`;
+  }
+  if (a.available <= 0) return a.kind === 'lot' ? 'Nothing of this lot is waiting for QC' : 'Nothing of it is left to check again';
+  if (a.quantity <= 0) return 'Give the quantity checked';
+  if (a.quantity > a.available) return `Only ${a.available} ${a.available === 1 ? 'is' : 'are'} waiting for this check (${a.quantity} given)`;
+  if (a.accepted + a.held + a.rework + a.rejected !== a.quantity) return `Accepted, held, rework and rejected add up to ${a.accepted + a.held + a.rework + a.rejected}: they must make the ${a.quantity} checked`;
+  if (a.result === 'rejected' && a.accepted > 0) return 'A check point failed: nothing can be accepted on this record (hold, rework or reject it)';
+  if (a.held > 0 && !(a.holdReason && a.holdReason.trim().length >= 3)) return 'Say why it is held (at least 3 characters)';
+  if (a.rework > 0 && !a.reworkAllowed) return 'This process sends nothing to rework (Process Master): hold or reject it';
+  return null;
+};
+
+/** Why an operation under QC can't be finished yet (PDF page 11 step 05: complete only after every quantity is accounted for) */
+export const qcFinishWhy = (lots: { entryNo: number; standing: LotStanding }[]): string | null => {
+  const waiting = lots.filter((l) => l.standing.pending > 0);
+  const held = lots.filter((l) => l.standing.held > 0);
+  const rework = lots.filter((l) => l.standing.rework > 0);
+  const parts = [
+    waiting.length && `${waiting.reduce((t, l) => t + l.standing.pending, 0)} wait for QC (entry ${waiting.map((l) => l.entryNo).join(', ')})`,
+    held.length && `${held.reduce((t, l) => t + l.standing.held, 0)} held (entry ${held.map((l) => l.entryNo).join(', ')})`,
+    rework.length && `${rework.reduce((t, l) => t + l.standing.rework, 0)} in rework (entry ${rework.map((l) => l.entryNo).join(', ')})`,
+  ].filter(Boolean);
+  return parts.length ? `QC first: ${parts.join('; ')}` : null;
+};

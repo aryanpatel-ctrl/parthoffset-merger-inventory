@@ -81,10 +81,10 @@ beforeEach(async () => {
 
 describe('MR page (01-mr)', () => {
   test('create: 201, the current shape (24-hex ids, draft, advance purchase, the typed line), the department by name', async () => {
-    // One MR page (owner 2026-11-11): an MR for stock is an MR as any; a Job Card's own MR is made by its Create MR button
+    // One MR page (owner 2026-11-11): an MR for stock is an MR as any; a job's own MR is made from the job
     const prq = await as(ravi.token).post(MR, { origin: 'advance_purchase', purpose: { category: 'safety_stock', text: 'buffer' }, requiredDate: day(10), items: [other('Binding glue', 5)] });
     expect([prq.status, prq.body.data.requisitionNo]).toEqual([201, expect.stringMatching(/^MR-\d{4}-\d{4}$/)]);
-    expect((await as(ravi.token).post(MR, { origin: 'job_card', jobCard: runningJob, requiredDate: day(10), items: [other('Binding glue', 5)] })).body.message).toBe("A Job Card's MR is made by its Create MR button on Job Card Scheduling");
+    expect((await as(ravi.token).post(MR, { origin: 'job_card', jobCard: runningJob, requiredDate: day(10), items: [other('Binding glue', 5)] })).body.message).toBe('An MR for a job is made from the job, not here');
     const res = await as(ravi.token).post(MR, extraMr([other('Binding glue', 10000000)]));
     expect(res.status).toBe(201);
     expect(res.body.message).toBe('Material requisition created successfully');
@@ -188,10 +188,10 @@ describe('MR page (01-mr)', () => {
     expect((await as(suresh.token).get(`${MR}/${id}`)).body.data.mrStatus).toBe('pending_approval');
   });
 
-  test('a Sales Order MR is refused: its material is its Job Card\'s demand', async () => {
+  test('a Sales Order MR is refused: it is made from its job', async () => {
     const res = await as(ravi.token).post(MR, { origin: 'sales_order', requiredDate: day(5), items: [other('SO glue', 1)] });
     expect(res.status).toBe(400);
-    expect(res.body.message).toBe("A Sales Order's material is its Job Card's demand: make the Job Card, and Material Planning buys what is short.");
+    expect(res.body.message).toBe('An MR for a Sales Order is made from its job, not here.');
   });
 });
 

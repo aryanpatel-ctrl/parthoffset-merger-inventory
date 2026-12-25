@@ -1,9 +1,9 @@
 /**
  * The client demo's pages, opened one by one on the running dev app, READ ONLY (owner 2026-11-18): every page of the
- * MIX JOB 261030-F's path (orders → SOBs → ArtWorks → Job Sheet → Job Card → MR → Review → RFQ → quotation
- * review → PO → GRN → QC → Work Order) and the lists, each checked for a page crash, a failed call (4xx/5xx) and a red
- * message, and kept as a screenshot. No action button is pressed; on the demo Work Order "Send for material issue" is
- * only seen. The pages come from DEMO_PAGES (a JSON file of { name, url, demoWo? }).
+ * MIX JOB 261030-F's path (orders → SOBs → ArtWorks → Job Sheet → MR → Review → RFQ → quotation review → PO → GRN →
+ * QC; the Job Card and Work Order went with production after the Job Sheet, 2026-12-24) and the lists, each checked for
+ * a page crash, a failed call (4xx/5xx) and a red message, and kept as a screenshot. No action button is pressed. The
+ * pages come from DEMO_PAGES (a JSON file of { name, url }).
  *
  *   DEMO_PAGES=…/pages.json DEMO_SHOTS=…/shots LIVE_PASSWORD=… LIVE_HEADED=1 npx playwright test -c playwright.live.config.js e2e/live/demo-walk.spec.js
  */
@@ -12,10 +12,11 @@ import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { test, expect } from "@playwright/test";
 import { signIn } from "./live-support.js";
 
-const pages = JSON.parse(readFileSync(process.env.DEMO_PAGES, "utf8"));
+const pages = process.env.DEMO_PAGES ? JSON.parse(readFileSync(process.env.DEMO_PAGES, "utf8")) : [];
 const shots = process.env.DEMO_SHOTS;
 
 test("the demo's pages open cleanly, read only", async ({ page }) => {
+  test.skip(!pages.length, "DEMO_PAGES is needed");
   test.setTimeout(30 * 60_000);
   mkdirSync(shots, { recursive: true });
   const token = await signIn();
@@ -37,10 +38,6 @@ test("the demo's pages open cleanly, read only", async ({ page }) => {
     for (const t of red) problems.push(`red message: ${t.trim().slice(0, 200)}`);
     const body = await page.locator("body").innerText().catch(() => "");
     if (/Something went wrong|Page not found|not found \(removed|Could not load/i.test(body)) problems.push(`page says: ${(body.match(/(Something went wrong|Page not found|not found \(removed[^\n]*|Could not load[^\n]*)/i) || [""])[0].slice(0, 160)}`);
-    if (p.demoWo) {
-      const send = page.getByRole("button", { name: "Send for material issue" });
-      if (!(await send.isVisible().catch(() => false))) problems.push("the demo Work Order has no Send for material issue button");
-    }
     const file = `${shots}/${String(i + 1).padStart(2, "0")}-${p.name.replace(/[^A-Za-z0-9-]+/g, "_").slice(0, 60)}.png`;
     await page.screenshot({ path: file, fullPage: true });
     report.push({ n: i + 1, name: p.name, url: p.url, problems: [...new Set(problems)], shot: file });

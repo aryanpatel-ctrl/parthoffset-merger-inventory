@@ -1,9 +1,8 @@
 /**
  * The demo data (owner 2026-12-03, "20-30 entries in every step for today's demo"): DEMO_COUNT new orders (default 30)
  * through the screens of the owner's dev app, each stopping at another stage, so every page has entries in every status:
- * orders only, SOBs done, artworks approved, job sheets, job cards with their MR, reviews, process approvals, work
- * orders sent for issue, issued (Ready: In house / Outward asked), a step partly done, a step sent Outward (its draft
- * Subcontracting Order), all steps done, received, and the rest to the end (FG QC, leftovers).
+ * orders only, SOBs done, artworks approved, job sheets. What came after the Job Sheet (Job Card to leftovers) was
+ * removed with production (2026-12-24) and waits for the rebuilt production step.
  *
  *   cd frontend
  *   LIVE_TOKEN=… npx playwright test -c playwright.live.config.js demo-jobs     (DEMO_ONLY=3,19 runs those jobs only)
@@ -15,15 +14,14 @@ import { LIVE, signIn, apiClient, stage, say, rowsOf, idOf } from "./live-suppor
 import * as S from "./job-stages.js";
 
 const PAPER = { code: "PAPM00005", name: "FBB - 350 GSM - 28 x 20 in", rate: 14 };
-const INKS = ["Cyan (C)", "Magenta (M)", "Yellow (Y)", "Black (K)"];
 const PRESSES = ["KOMORI LITHRONE 640", "ManRoland-300"];
 const BOX_STYLES = ["Crash Lock Bottom", "Auto Lock Bottom", "RTI", "Universal"];
 const PASTINGS = ["Side+Bottom", "Four Corner"];
 const UPS = [6, 8, 9, 10, 12];
-// Extra sheets on each Job Card for the steps' waste allowances (about 9% at printing, more after it)
+// Extra sheets on each job for the steps' waste allowances (about 9% at printing, more after it)
 const EXTRA = 0.12;
 
-// The run's own tag: its numbers (PO, artwork, Job Card) never meet an earlier run's
+// The run's own tag: its numbers (PO, artwork, Job Sheet) never meet an earlier run's
 const TAG = Date.now().toString(36).slice(-5).toUpperCase();
 
 /** Picks N products from the masters: active Box cartons of 350 GSM (the FBB 350 paper) with a size and a rate, each of another client */
@@ -70,24 +68,16 @@ const planJobs = async (api, count) => {
 
 const STAGES = [
   ["1 Order Received", S.createOrder], ["2 Sales Order Booking", S.completeSob], ["3 ArtWork approved", S.approveArtwork],
-  ["4 Job Sheet Preparation", S.prepareJobSheet], ["5 Job Card and its Create MR", S.makeJobCard], ["6 Inventory › Review", S.reviewMr],
-  ["7 Process Approval: plate and die", S.toolSteps], ["8 Work Order sent for material issue", S.sendWorkOrder], ["9 Issue Material", S.issueMaterial],
-  ["10 Operation Cards", S.runOperationCards], ["11 Production Receipt", S.receivePieces], ["12 FG Quality Check", S.inspectPieces],
-  ["13 Leftovers to Return", S.returnLeftovers],
+  ["4 Job Sheet Preparation", S.prepareJobSheet],
 ];
-// Where each demo job stops (its last stage) and, at the operation cards, how far it goes
+// Where each demo job stops (its last stage)
 const PLAN = [
-  { stop: 1 }, { stop: 1 }, { stop: 2 }, { stop: 2 }, { stop: 3 }, { stop: 3 }, { stop: 4 }, { stop: 4 }, { stop: 5 }, { stop: 5 },
-  { stop: 6 }, { stop: 6 }, { stop: 7 }, { stop: 7 }, { stop: 8 }, { stop: 8 }, { stop: 9 }, { stop: 9 }, { stop: 9 },
-  { stop: 10, fullSteps: 1, next: "partial" }, { stop: 10, fullSteps: 2, next: "partial" },
-  { stop: 10, fullSteps: 1, next: "outward" }, { stop: 10, fullSteps: 2, next: "outward" },
-  { stop: 10 }, { stop: 11 }, { stop: 11 }, { stop: 13 }, { stop: 13 }, { stop: 13 }, { stop: 13 },
+  ...Array(7).fill({ stop: 1 }), ...Array(7).fill({ stop: 2 }), ...Array(8).fill({ stop: 3 }), ...Array(8).fill({ stop: 4 }),
 ];
-// DEMO_STOPS (owner 2026-12-04, "more than 5 in every status"): where each job stops, e.g. "1,1,8,10:1:partial,10:2:outward,13"
+// DEMO_STOPS (owner 2026-12-04, "more than 5 in every status"): where each job stops, e.g. "1,1,2,3,4"
 if (process.env.DEMO_STOPS) {
   PLAN.splice(0, PLAN.length, ...process.env.DEMO_STOPS.split(",").map((x) => {
-    const [stop, fullSteps, next] = x.trim().split(":");
-    return { stop: Number(stop), ...(fullSteps ? { fullSteps: Number(fullSteps) } : {}), ...(next ? { next } : {}) };
+    return { stop: Math.min(Number(x.trim()), STAGES.length) };
   }));
 }
 const COUNT = Number(process.env.DEMO_COUNT || PLAN.length);
@@ -113,25 +103,12 @@ test.describe.serial(`Demo data: ${COUNT} jobs spread over the flow`, () => {
     await page.addInitScript((t) => window.localStorage.setItem("admin_accessToken", t), token);
   });
 
-  test("setup: the opening stock the jobs need", async ({ page }, testInfo) => {
-    test.skip(process.env.DEMO_SKIP_SETUP === "1", "stock loaded already");
-    const sheets = jobs.filter((j) => j.stop >= 6).reduce((t, j) => t + j.sheets + j.extraSheets, 0);
-    const lines = [
-      { itemType: "paper", itemName: PAPER.name, unit: "Sheets", quantity: Math.ceil(sheets * 1.05), rate: PAPER.rate, at: "STORE" },
-      ...INKS.flatMap((name) => [
-        { itemType: "ink", itemName: name, unit: "Kg", quantity: 30, rate: 900, at: "STORE" },
-        { itemType: "ink", itemName: name, unit: "Kg", quantity: 12 + Math.ceil(jobs.length * 0.25), rate: 900, at: "FLOOR" },
-      ]),
-    ];
-    await stage(page, null, "Opening stock", () => S.loadOpeningStock(page, api, lines, `DEMO-${TAG}`), testInfo);
-  });
-
   for (let n = 1; n <= COUNT; n += 1) {
     test(`job ${n} of ${COUNT}`, async ({ page }, testInfo) => {
       test.skip(ONLY.length > 0 && !ONLY.includes(n), "not asked");
       const job = jobs[n - 1];
       const t0 = Date.now();
-      say(job, `— ${job.product.name} for ${job.client.name}, ${job.quantity} pieces; stops after stage ${job.stop}${job.next ? ` (${job.fullSteps} step(s) done, the next ${job.next})` : ""} —`);
+      say(job, `— ${job.product.name} for ${job.client.name}, ${job.quantity} pieces; stops after stage ${job.stop} —`);
       // DEMO_STATE (a folder): each job's progress kept after every stage, so a run picks up where it stopped
       const file = process.env.DEMO_STATE ? `${process.env.DEMO_STATE}/job-${n}.json` : null;
       if (file && existsSync(file)) Object.assign(job, JSON.parse(readFileSync(file, "utf8")));

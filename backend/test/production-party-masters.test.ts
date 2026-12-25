@@ -94,11 +94,10 @@ describe('the Operation master (0214)', () => {
     expect((await said(`insert into operation_standards (tenant_id, operation, speed_per_hour) values ($1, 'braille', 100)`, [t.tenantId]))?.match(fk)?.[1]).toBe('operation_standards_operation_fk');
     expect(await said(`insert into operation_standards (tenant_id, operation, speed_per_hour) values ($1, 'printing', 100)`, [t.tenantId])).toBeNull();
     expect(await said(`insert into operation_requirements (tenant_id, code) values ($1, 'braille')`, [t.tenantId])).toMatch(/operation_requirements_operation_fk/);
-    // The keys every table has (routing steps, Operation Cards, plan steps, QC lists, demand and Job Card material lines)
+    // The keys every table has (routing steps, Job Plan steps, QC lists, the masters' own)
     const fks = (await owner.query(`select conname from pg_constraint where contype = 'f' and confrelid = 'operation_types'::regclass order by 1`)).rows.map((r) => r.conname);
-    expect(fks).toEqual(['job_card_materials_operation_fk', 'job_card_plan_steps_operation_fk', 'job_material_demand_lines_operation_fk', 'operation_card_rows_sub_operation_fk',
-      'operation_card_sub_operations_sub_operation_fk', 'operation_cards_for_operation_fk', 'operation_cards_operation_fk', 'operation_requirements_operation_fk',
-      'operation_standards_operation_fk', 'operation_sub_operations_parent_fk', 'operation_sub_operations_sub_operation_fk', 'qc_check_lists_operation_fk', 'routing_steps_operation_fk']);
+    expect(fks).toEqual(['job_plan_steps_operation_fk', 'operation_requirements_operation_fk',
+      'operation_standards_operation_fk', 'operation_sub_operations_parent_fk', 'operation_sub_operations_sub_operation_fk', 'qc_check_lists_operation_fk', 'routing_steps_operation_fk', 'work_order_operations_operation_fk']);
     // A code list: a machine's operations
     const press = await inT((ctx) => app.get(MachinesService).create(ctx, { name: 'Heidelberg', machineType: 'Printing', operationKinds: ['printing'], maxColours: 4 }));
     expect(await said(`update machines set operation_kinds = array['printing', 'braille'] where id = $1`, [press.id])).toBe('machines.operation_kinds: braille is not an operation of this company (Master › Process Master)');

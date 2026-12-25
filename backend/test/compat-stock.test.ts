@@ -288,13 +288,10 @@ describe('reorder levels and low stock', () => {
     const low = (await admin().get('/inventory/reorder/low')).body.data;
     expect(low).toMatchObject({ counts: { below: 1, all: 1 }, data: [{ _id: made.body.data._id, projected: { projected: 5 }, suggestedQty: 50 }] });
     expect((await admin().get('/inventory/reorder/count')).body.data).toMatchObject({ total: 1 });
-    // Below its level: MRP proposes it, and a Purchase Requisition asks it
-    const planned = await admin().post('/inventory/material-planning/run', {});
-    const proposal = planned.body.data.proposals.find((p: { action: string }) => p.action === 'buy');
-    expect([proposal.quantity, proposal.why]).toEqual([50, 'At or below its reorder level 20']);
-    const mr = await admin().post('/inventory/material-planning/requisitions', { proposalIds: [proposal._id] });
-    expect(mr.status).toBe(201);
-    expect(mr.body.data.number).toMatch(/^PRQ-/);
+    // Below its level: the Low stock list's Create MR for stock makes one draft MR for stock (reorder level) of its suggestion
+    // (Material Planning's proposals left with the old manufacturing, 2026-12-24)
+    const mr = await admin().post('/inventory/material-requisition', { origin: 'advance_purchase', purpose: { category: 'reorder_level', text: 'Low stock' }, items: [{ itemType: 'other', itemName: 'Reorder tape', quantity: low.data[0].suggestedQty, unit: 'Pcs' }] });
+    expect([mr.status, mr.body.data.mrStatus]).toEqual([201, 'draft']);
     expect((await admin().get('/inventory/reorder/count')).body.data).toMatchObject({ total: 0 });
     expect((await admin().get('/inventory/reorder/rules')).body.data.data[0]).toMatchObject({ isLow: false, projected: { projected: 55, requested: 50 } });
     const hint = (await admin().get('/inventory/reorder/projected', { itemType: 'other', itemName: 'Reorder tape', unit: 'Pcs', excludeMrId: mr.body.data._id })).body.data;

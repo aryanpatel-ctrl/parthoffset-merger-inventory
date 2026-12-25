@@ -4,19 +4,17 @@ import { ListFilterQuery } from '../../common/list-filters';
 import { EXPORT_PAGING, Paging } from '../../common/paging';
 import { readFor } from '../../common/read-only';
 import { Principal } from '../../core/authz/authz';
-import { DocumentService } from '../../core/documents/documents.service';
 import { Ctx, DbService } from '../../db/db.service';
 import { categories, documents, paperTypes, users } from '../../db/schema';
 import { sendListExport } from '../../integration/excel/list-export';
 import { sendXlsx } from '../../integration/excel/xlsx';
 import { ArtworkService } from '../../modules/artwork/artwork.service';
 import { Auth, RequirePermission } from '../../modules/auth/auth.guard';
+import { JobSheetService } from '../../modules/production/job-sheet.service';
 import { STEP_TABS } from '../../modules/process-steps/process-steps.service';
 import { EXPORT_SHEET_OF_KIND } from '../../modules/process-steps/domain/process-step-rules';
 import { ProcessStepsService } from '../../modules/process-steps/process-steps.service';
 import { StepKind, stepRight } from '../../modules/process-steps/domain/process-step-rules';
-import { JobCardService } from '../../modules/production/job-card.service';
-import { JobSheetService } from '../../modules/production/job-sheet.service';
 import { pendingExportRows, PendingReportRow, pendingSheet } from '../../modules/reports/domain/report-exports';
 import { PENDING_READ, PENDING_SET_ZERO, PendingQtyService } from '../../modules/reports/pending-qty.service';
 import { PROGRESS_READ, ProductProgressService } from '../../modules/reports/product-progress.service';
@@ -87,22 +85,19 @@ const listQueryOf = (query: Q, sorts?: Record<string, string>): ListFilterQuery 
  *                                                   Super Admin only): the page's jobSheetId, sobNo, batchName, reason
  *   GET  /report-product-progress/list              Product-Wise Progress (productWiseProgress_read; the current app: a
  *                                                   role named like admin): search, stage, client, overdueOnly, all
- *   GET  /report-product-progress/job-card-track    the Job Card track by ?id (a Job Card's, Job Sheet's or order's)
- *   GET  the ten report downloads                   each document list's Excel export with ?fromDate, toDate, status
+ *   GET  the report downloads                       each document list's Excel export with ?fromDate, toDate, status
  *                                                   (the tab), with the list's read right
  */
 @CompatController()
 export class CompatReportsController {
   constructor(
     private readonly db: DbService,
-    private readonly docs: DocumentService,
     private readonly pending: PendingQtyService,
     private readonly progress: ProductProgressService,
     private readonly orders: OrdersService,
     private readonly sobs: SobService,
     private readonly artworks: ArtworkService,
     private readonly sheets: JobSheetService,
-    private readonly cards: JobCardService,
     private readonly steps: ProcessStepsService,
   ) {}
 
@@ -168,21 +163,6 @@ export class CompatReportsController {
     return { ...oldOk('Product-wise progress fetched successfully', mongoIds(report.data)), summary: report.summary, pagination: report.pagination };
   }
 
-  /** ?id: a Job Card's, a Job Sheet's or an order's id (the current modal's); not found: success false, as the current app */
-  @Get('report-product-progress/job-card-track')
-  @RequirePermission(PROGRESS_READ)
-  async jobCardTrack(@Auth() who: Principal, @Query() query: Q) {
-    const track = await this.run(who, async (ctx) => {
-      const id = text(query.id);
-      const found = id ? await platformId(ctx.tx, documents, id).catch(() => null) : null;
-      const doc = found ? await this.docs.get(ctx, found) : null;
-      const by = doc?.docType === 'JC' ? { jobCardId: doc.id } : doc?.docType === 'JS' ? { jobSheetId: doc.id } : doc?.docType === 'OR' ? { orderId: doc.id } : null;
-      if (!by) return { success: false, message: 'No job sheet found for this product', processes: [], availableJobCards: [] };
-      return { success: true, ...(await this.progress.jobCardTrack(ctx, by, scopeOfAny(who, [PROGRESS_READ]))) };
-    });
-    return oldOk('Job card process track fetched successfully', mongoIds(track));
-  }
-
   // ---------------------------------------------------------------- the report pages' downloads (each list's export)
 
   private async exportList(res: Response, who: Principal, sheet: Parameters<typeof sendListExport>[1], list: (ctx: Ctx, paging: Paging) => Promise<{ data: object[] }>) {
@@ -212,12 +192,6 @@ export class CompatReportsController {
   @RequirePermission('jobSheetPreparation_read')
   async jobSheetDownload(@Auth() who: Principal, @Query() query: Q, @Res() res: Response) {
     await this.exportList(res, who, 'jobSheet', (ctx, p) => this.sheets.list(ctx, listQueryOf(query), scopeOfAny(who, ['jobSheetPreparation_read']), p));
-  }
-
-  @Get('report-jobcard/job-card')
-  @RequirePermission('jobcardgenerate_read')
-  async jobCardDownload(@Auth() who: Principal, @Query() query: Q, @Res() res: Response) {
-    await this.exportList(res, who, 'jobCard', (ctx, p) => this.cards.list(ctx, listQueryOf(query), scopeOfAny(who, ['jobcardgenerate_read']), p));
   }
 
   /** One kind's process steps, within the plants where its read right is held (the platform's process step export for ?kind=) */

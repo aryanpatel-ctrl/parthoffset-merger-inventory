@@ -19,7 +19,7 @@ import useUnsavedChanges from "../../hooks/useUnsavedChanges";
 import { snapshotOf } from "../../utils/unsavedChanges.js";
 import { calculatePoTotals, companyStateOf, isInterStateSupplier } from "../../utils/poCalc";
 import {
-  EMPTY_LINE, newLine, poToForm, supplierDetailsOf, withItemType, withMasterItem, lineFromPrefill, jobCardNoOf, validatePo,
+  EMPTY_LINE, newLine, poToForm, supplierDetailsOf, withItemType, withMasterItem, lineFromPrefill, validatePo,
 } from "./poForm";
 // The rows of a list answer: the one reader of every answer shape
 import { rowsOf } from "../../../../api/rows";
@@ -31,9 +31,8 @@ export default function usePoEditor({ po, editing }) {
   const [form, setForm] = useState(null);
   const [snapshot, setSnapshot] = useState(null);
   const [errors, setErrors] = useState({});
-  // MR picked on this edit for a direct PO (Job Card -> MR): its number and Job Card for the header
+  // MR picked on this edit for a direct PO: its number for the header
   const [pickedMr, setPickedMr] = useState(null);
-  const [pickedJobCard, setPickedJobCard] = useState("");
   const [loadingMr, setLoadingMr] = useState(false);
 
   const dirty = useUnsavedChanges(form, editing ? snapshot : null);
@@ -56,7 +55,6 @@ export default function usePoEditor({ po, editing }) {
     setSnapshot(null);
     setErrors({});
     setPickedMr(null);
-    setPickedJobCard("");
   }, [editing]);
 
   // Saved, still editing (the PO page stays in edit mode so the draft can be sent next): the form is the saved PO
@@ -72,7 +70,6 @@ export default function usePoEditor({ po, editing }) {
     if (snapshot) setForm(snapshotOf(snapshot));
     setErrors({});
     setPickedMr(null);
-    setPickedJobCard("");
   }, [snapshot]);
 
   // ---------------------------------------------------------------- what may change
@@ -86,8 +83,8 @@ export default function usePoEditor({ po, editing }) {
   const mrLinked = !!form?.materialRequisition;
   // Lines are fixed by the MR or the quotation (no lines added or removed, item and unit kept)
   const linesFixed = mrLinked || fromQuote;
-  // A direct PO with no MR may still be linked to a Job Card's MR (not in a revision: the server refuses it)
-  const canPickJobCard = editing && !!form && !mrLinked && !fromQuote && revisionNo === 0;
+  // A direct PO with no MR may still be linked to an approved MR (not in a revision: the server refuses it)
+  const canPickMr = editing && !!form && !mrLinked && !fromQuote && revisionNo === 0;
 
   // ---------------------------------------------------------------- suppliers
   const items = useMemo(() => form?.items || [], [form?.items]);
@@ -165,22 +162,9 @@ export default function usePoEditor({ po, editing }) {
   );
   const { data: mrLists, loading: mrListsLoading } = useMultipleDropdowns(
     { approvedMRs: { endpoint: "/inventory/material-requisition/dropdown-for-po", params: {} } },
-    { enabled: canPickJobCard },
+    { enabled: canPickMr },
   );
   const approvedMRs = useMemo(() => mrLists.approvedMRs || [], [mrLists.approvedMRs]);
-  // Job Cards that have an MR with something still to buy
-  const jobCards = useMemo(() => {
-    const map = new Map();
-    approvedMRs.forEach((mr) => {
-      const jcId = idOf(mr.jobCard);
-      if (!jcId) return;
-      if (!map.has(jcId)) map.set(jcId, { _id: jcId, jobCardNo: jobCardNoOf(mr.jobCard) || "Job Card", mrs: [] });
-      map.get(jcId).mrs.push(mr);
-    });
-    return [...map.values()];
-  }, [approvedMRs]);
-  const mrsOfPickedJobCard = useMemo(() => jobCards.find((jc) => jc._id === pickedJobCard)?.mrs || [], [jobCards, pickedJobCard]);
-
   // Papers and inks from the master, for lines not fixed by an MR / quotation (typing searches the server)
   const needItems = (type) => editing && !linesFixed && items.some((i) => i.itemType === type);
   const { data: paperPage, loading: paperLoading } = useMultipleDropdowns(
@@ -258,7 +242,7 @@ export default function usePoEditor({ po, editing }) {
   }, [papers, inks]);
   const addLine = useCallback(() => changeItems([...(form?.items || []), newLine()]), [form?.items, changeItems]);
 
-  // Job Card -> its MR's lines still to buy (one MR: at once; several: the MR is picked next)
+  // An approved MR -> its lines still to buy
   const loadMr = useCallback(async (mr) => {
     if (!mr) return;
     setLoadingMr(true);
@@ -266,19 +250,14 @@ export default function usePoEditor({ po, editing }) {
       const res = await purchaseOrderService.prefillFromMr(mr._id);
       const prefill = res?.data?.data || res?.data || {};
       const lines = (prefill.lines || []).map(lineFromPrefill);
-      setPickedMr({ _id: mr._id, requisitionNo: mr.requisitionNo || mr.mrNumber, jobCardNo: jobCardNoOf(mr.jobCard) });
+      setPickedMr({ _id: mr._id, requisitionNo: mr.requisitionNo || mr.mrNumber });
       setForm((prev) => ({ ...prev, materialRequisition: mr._id, items: lines.length ? lines : [newLine()] }));
       return lines.length;
     } finally {
       setLoadingMr(false);
     }
   }, []);
-  const pickJobCard = useCallback((jobCardId) => {
-    setPickedJobCard(jobCardId);
-    const mrs = jobCards.find((jc) => jc._id === jobCardId)?.mrs || [];
-    return mrs.length === 1 ? loadMr(mrs[0]) : Promise.resolve(null);
-  }, [jobCards, loadMr]);
-  const pickMr = useCallback((mrId) => loadMr(mrsOfPickedJobCard.find((m) => String(m._id) === String(mrId))), [mrsOfPickedJobCard, loadMr]);
+  const pickMr = useCallback((mrId) => loadMr(approvedMRs.find((m) => String(m._id) === String(mrId))), [approvedMRs, loadMr]);
 
   const validate = useCallback(() => {
     const errs = validatePo(form || {}, { fromQuote });
@@ -289,13 +268,13 @@ export default function usePoEditor({ po, editing }) {
   return {
     form, setForm, errors, setErrors, dirty, discard, resetFrom, validate, change, changeItems, setLine, setLineType, pickItem, addLine,
     totals, isInterState, roundOff,
-    flags: { fromQuote, lockedByQuote, mrLinked, linesFixed, revisionOpen, revisionNo, supplierLocked, hasItemsLoaded, canPickJobCard },
+    flags: { fromQuote, lockedByQuote, mrLinked, linesFixed, revisionOpen, revisionNo, supplierLocked, hasItemsLoaded, canPickMr },
     suppliers: {
       list: supplierList, filtered: useFiltered, byId: supplierById, search: useFiltered ? undefined : searchSuppliers,
       loading: byTypes.isFetching || (!useFiltered && supplierPageLoading), remember: rememberSupplier,
     },
     items: { papers, inks, searchPapers, searchInks, paperLoading, inkLoading, contractLinesFor },
     users: rowsOf(lists.users), usersLoading: listsLoading,
-    jobCard: { list: jobCards, picked: pickedJobCard, mrs: mrsOfPickedJobCard, pickedMr, loading: mrListsLoading || loadingMr, pickJobCard, pickMr },
+    mrPick: { list: approvedMRs, pickedMr, loading: mrListsLoading || loadingMr, pickMr },
   };
 }

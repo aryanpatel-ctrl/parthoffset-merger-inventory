@@ -5,8 +5,8 @@
  * revives or rewrites a cancelled step (an ArtWork taken off cancels its open ones); sent only to someone with an
  * email and with the file; the vendor's tracking link (wrong, expired, withdrawn: the same 404; viewed once, no other
  * write; the response on the page, append-only); the designer's decision on a die drawing only after a response;
- * done; cancel and reinstate; a repeat order reusing its tool, a tool registered from an approved die; steps never
- * holding the Job Card up, shown with it; rights per kind and plant.
+ * done; cancel and reinstate; a repeat order reusing its tool, a tool registered from an approved die; steps shown
+ * with their sheet; rights per kind and plant.
  */
 import type { INestApplication } from '@nestjs/common';
 import bcrypt from 'bcryptjs';
@@ -33,13 +33,12 @@ import { SuppliersService } from '../src/modules/masters/suppliers.service';
 import { ToolsService } from '../src/modules/masters/tools.service';
 import { hashOf, newSecret } from '../src/modules/process-steps/domain/tokens';
 import { ProcessStepsService, SendInput, SentLink } from '../src/modules/process-steps/process-steps.service';
-import { JobCardService } from '../src/modules/production/job-card.service';
-import { jobComplete } from './fixtures/jobs';
 import { JobSheetInput, JobSheetService } from '../src/modules/production/job-sheet.service';
 import { OrderFlowService } from '../src/modules/sales/order-flow.service';
 import { OrderInput, OrdersService } from '../src/modules/sales/orders.service';
 import { SobInput, SobService } from '../src/modules/sales/sob.service';
 import { legacyId } from '../src/compat/compat-ids';
+import { extraPlatesIn } from '../src/modules/process-steps/domain/process-step-rules';
 import { startApp } from './helpers';
 
 /** These sheets have no imposed PDF: completed with the reason, their inks estimated from the sheets (JobSheetService.complete) */
@@ -66,7 +65,9 @@ const sheets = () => app.get(JobSheetService);
 const flow = () => app.get(OrderFlowService);
 const as = (name: string) => ({ Authorization: `Bearer ${t.users[name].token}` });
 const count = async (sql: string, params: unknown[] = []) => (await owner.query(sql, params)).rows[0].n as number;
-const setStatus = (id: string, status: string) => owner.query('update documents set status = $2 where id = $1', [id, status]);
+// An ArtWork set approved here is locked too, as the prepress lead would (Rev3 §01 step 05; artwork.lock_required is on)
+const setStatus = (id: string, status: string) => owner.query('update documents set status = $2 where id = $1', [id, status])
+  .then((r) => (status === 'approved' ? owner.query('update artworks set locked_at = coalesce(locked_at, now()) where id = $1', [id]).then(() => r) : r));
 
 /** An order made into its SOB (the process given) and its ArtWork (made by the ArtWork module when the SOB completes) */
 const order = async (input: Partial<OrderInput> = {}, sob: SobInput = {}) => inT(async (ctx) => {
@@ -195,7 +196,7 @@ describe('made from a Job Sheet', () => {
     expect(await refusal(plan([{ artworkId: c.aw, ups: 4, productionQty: 10000 }], { machineName: 'Komori' }))).toBe('No machine is called Komori in this plant: add it to the machine master, or leave the machine empty');
     const coated = await plan([{ artworkId: c.aw, ups: 4, productionQty: 10000 }], { machineName: null });
     expect(await one(coated.id, 'coating-plate')).toMatchObject({ kind: 'coating_plate', machine: null, details: { kind: 'coating_plate', plates: 1, colourCode: null, extras: [] } });
-    // Each coating that needs a plate is its own line with its plates (the old team's Drip Off / UV Matte popup, 1-9 each)
+    // Each coating that needs a plate is its own step with its plates (the old team's Drip Off / UV Matte records, 1-9 each)
     const uvMatte = (await inT((ctx) => app.get(ProcessOptionsService).create(ctx, { kind: 'coating', name: 'UV Matte', needsPlate: true }))).id;
     const u = await order({ productId: t.product2 }, { processSide: 'both', front: { colors: cmyk, coatingIds: [uvMatte] }, back: { colors: { k: true }, coatingIds: [t.dripOff, t.varnish] } });
     const twoCoatings = await plan([{ artworkId: u.aw, ups: 4, productionQty: 10000 }], { machineName: null });
@@ -203,13 +204,20 @@ describe('made from a Job Sheet', () => {
     expect(await refusal(ask({ [uvMatte]: 10 }))).toBe('UV Matte: the plates are a whole number from 1 to 9');
     expect(await refusal(ask({ [t.varnish]: 1 }))).toBe('A coating asked is not one of this sheet\'s coatings that need a plate');
     expect(await refusal(inT((ctx) => steps().makeFromSheet(ctx, { jobSheetId: twoCoatings.id, kind: 'die_drawing', coatingPlates: { [uvMatte]: 1 } })))).toBe('Only a coating plate step has plates per coating');
-    const perCoating = (await ask({ [uvMatte]: 3 })).steps[0];
-    expect(perCoating.details).toMatchObject({ plates: 4, coatings: [{ id: uvMatte, name: 'UV Matte', plates: 3 }, { id: t.dripOff, name: 'Drip Off', plates: 1 }] });
+    const perCoating = (await ask({ [uvMatte]: 3 })).steps;
+    expect(perCoating.map((s) => [s.coatingId, s.coatingName, s.details])).toEqual([
+      [uvMatte, 'UV Matte', { kind: 'coating_plate', plates: 3, colourCode: null, extras: [], coatings: [{ id: uvMatte, name: 'UV Matte', plates: 3 }] }],
+      [t.dripOff, 'Drip Off', { kind: 'coating_plate', plates: 1, colourCode: null, extras: [], coatings: [{ id: t.dripOff, name: 'Drip Off', plates: 1 }] }],
+    ]);
+    expect(await refusal(ask(undefined))).toBe(`Every coating on ${twoCoatings.number} that needs a plate already has its step: UV Matte already has ${perCoating[0].number} (pending); Drip Off already has ${perCoating[1].number} (pending)`);
+    // One cancelled: made again for its coating only
+    await cancel(perCoating[1].id, 'plate made wrong');
+    expect((await ask(undefined)).steps.map((s) => s.coatingName)).toEqual(['Drip Off']);
     expect(await refusal(make(coated.id, 'die_drawing'))).toBe(`No artwork on ${coated.number} is die cut: it needs no die drawing`);
     expect(await refusal(make(coated.id, 'foils'))).toBe(`No artwork on ${coated.number} has foils`);
   });
 
-  test('one open per sheet and kind: cancelled (with a reason) a new one may follow; reinstated only while no other is open', async () => {
+  test('one per sheet and kind (open or finished): cancelled (with a reason) a new one may follow; reinstated only while no other is kept', async () => {
     const a = await order();
     const sheet = await plan([{ artworkId: a.aw, ups: 4, productionQty: 10000 }]);
     const first = await one(sheet.id, 'printing_plate');
@@ -219,10 +227,14 @@ describe('made from a Job Sheet', () => {
     expect((await cancel(first.id, 'wrong plate size')).cancelReason).toBe('wrong plate size');
     const second = await one(sheet.id, 'printing_plate');
     const reinstate = (id: string) => inT((ctx) => steps().reinstate(ctx, id, 'plate size was right'));
-    expect(await refusal(reinstate(first.id))).toBe(`Can't reinstate ${first.number}: ${second.number} (pending) is the open printing plate step on ${sheet.number}`);
+    expect(await refusal(reinstate(first.id))).toBe(`Can't reinstate ${first.number}: ${second.number} (pending) is the printing plate step on ${sheet.number}`);
     expect(await refusal(reinstate(second.id))).toBe(`Can't reinstate ${second.number}: it is pending`);
     await cancel(second.id, 'made twice');
     expect(await reinstate(first.id)).toMatchObject({ status: 'pending', cancelReason: null });
+    // Finished, it still is the sheet's: no second one, none reinstated beside it (more plates are its extra plates)
+    await inT((ctx) => steps().markDone(ctx, first.id, { note: 'plates in' }));
+    expect(await refusal(make(sheet.id, 'printing_plate'))).toBe(`${sheet.number} already has ${first.number} (done) for its printing plate`);
+    expect(await refusal(reinstate(second.id))).toBe(`Can't reinstate ${second.number}: ${first.number} (done) is the printing plate step on ${sheet.number}`);
     // Two at the same moment on a new sheet: one step
     const other = await plan([{ artworkId: (await order({ productId: t.product2 })).aw, ups: 4, productionQty: 10000 }]);
     const both = await Promise.all([1, 2].map(() => refusal(make(other.id, 'printing_plate'))));
@@ -277,11 +289,23 @@ describe('an order\'s quantity change', () => {
 });
 
 describe('sent to the vendor', () => {
+  test('no "Goes to" (owner 2026-12-25): a vendor with no email, none ticked: sent all the same, no email and no link', async () => {
+    const a = await order();
+    const sheet = await plan([{ artworkId: a.aw, ups: 4, productionQty: 10000 }]);
+    const plate = await one(sheet.id, 'printing_plate');
+    const sent = await send(plate.id, { supplierId: t.shiv, sendToVendor: false });
+    expect(sent.links).toEqual([]);
+    expect(sent.step).toMatchObject({ status: 'sent', plateStatus: 'Sent to Vendor', currentRound: 1, supplier: { name: 'Shiv Dies' } });
+    expect(await count('select count(*)::int as n from process_step_tokens where step_id = $1', [plate.id])).toBe(0);
+    // Ticked, the vendor still needs an email
+    expect(await refusal(send(plate.id, { supplierId: t.shiv }))).toBe('Shiv Dies has no email: add it on the supplier, or send to a manual email instead');
+  });
+
   test('only to someone with an email, with the file (a plate\'s a CDR or PDF); one hashed link per recipient; the event for the mailer', async () => {
     const a = await order();
     const sheet = await plan([{ artworkId: a.aw, ups: 4, productionQty: 10000 }]);
     const plate = await one(sheet.id, 'printing_plate');
-    expect(await refusal(send(plate.id, { sendToVendor: false }))).toBe('Choose who it goes to: the vendor and / or manual emails');
+    expect(await refusal(send(plate.id, { sendToVendor: false, supplierId: null }))).toBe('Choose the vendor (a supplier with the tooling role)');
     expect(await refusal(send(plate.id, { supplierId: t.shiv }))).toBe('Shiv Dies has no email: add it on the supplier, or send to a manual email instead');
     expect(await refusal(send(plate.id, { supplierId: t.shree }))).toBe('Shree Paper Mart is not a tooling vendor: give the supplier the tooling role first');
     expect(await refusal(send(plate.id, { supplierId: null }))).toBe('Choose the vendor (a supplier with the tooling role)');
@@ -393,6 +417,8 @@ describe('the vendor\'s tracking page', () => {
     expect([done.status, done.plateStatus]).toEqual(['done', 'Done']);
     expect((await view(tokenOf(links))).body.data.link).toMatchObject({ canRespond: false, whyNot: `${plate.number} is done: no more responses` });
     expect([(await respond(tokenOf(links))).status, (await respond(tokenOf(links))).body.message]).toEqual([409, `${plate.number} is done: no more responses`]);
+    // A wrong Received taken back: back where the vendor flow stood (answered), as the old team kept the plate status
+    expect((await inT((ctx) => steps().undoDone(ctx, plate.id, 'not in yet'))).status).toBe('responded');
   });
 });
 
@@ -418,6 +444,10 @@ describe('done, the designer\'s decision, cancel', () => {
     expect(await refusal(inT((ctx) => steps().undoDone(ctx, plate.id, '')))).toMatch(/reason/i);
     expect((await inT((ctx) => steps().undoDone(ctx, plate.id, 'came in short, sent back'))).status).toBe('sent');
     expect((await inT((ctx) => steps().markDone(ctx, plate.id, {}))).status).toBe('done');
+    // Its link opened by the vendor (not answered): taken back, it is viewed again
+    await owner.query(`update process_step_tokens set opened_at = now() where round_id in (select id from process_step_rounds where step_id = $1)`, [plate.id]);
+    expect((await inT((ctx) => steps().undoDone(ctx, plate.id, 'not in yet, the vendor is on it'))).status).toBe('viewed');
+    expect((await inT((ctx) => steps().markDone(ctx, plate.id, {}))).status).toBe('done');
     expect(await refusal(inT((ctx) => steps().review(ctx, plate.id, { action: 'Approved' })))).toBe(`Only a die drawing is approved by the designer: mark ${plate.number} done instead`);
 
     const die = await one(sheet.id, 'die_drawing');
@@ -433,7 +463,10 @@ describe('done, the designer\'s decision, cancel', () => {
     // The vendor sees the decision; answers come with the corrected request's new link
     expect((await view(tokenOf(sent.links))).body.data).toMatchObject({ review: { decision: 'correction_required', comments: 'Tuck flap 2 mm longer' }, link: { canRespond: false } });
     expect((await respond(tokenOf(sent.links))).body.message).toBe(`The designer asked for corrections on ${die.number}: the corrected request comes with a new link`);
-    expect(await refusal(decide({ action: 'Approved' }))).toBe(`The designer decides on ${die.number} only after the vendor's response (it is correction required)`);
+    // The designer may change the decision on the same round until it is approved (the old team's designer action)
+    expect((await decide({ action: 'Rejected', comments: 'Wrong flute too' })).status).toBe('rejected');
+    const changed = await decide({ action: 'Need Corrections', comments: 'Tuck flap 2 mm longer' });
+    expect([changed.status, changed.rounds[0].review?.decision]).toEqual(['correction_required', 'correction_required']);
     const again = await inT((ctx) => steps().send(ctx, die.id, { sendToVendor: true, fileUrl: 'https://files.example/die-v2.pdf', requirements: 'Tuck flap 2 mm longer' }), 'designer');
     expect([again.step.status, again.step.currentRound, (await view(tokenOf(sent.links))).status]).toEqual(['sent', 2, 404]);
     await respond(tokenOf(again.links), { answer: 'ready', message: 'Corrected' });
@@ -443,7 +476,7 @@ describe('done, the designer\'s decision, cancel', () => {
     expect(await refusal(decide({ action: 'Rejected', comments: 'too late' }))).toBe(`The designer decides on ${die.number} only after the vendor's response (it is approved)`);
   });
 
-  test('a rejected die drawing goes to another vendor; cancel from any open status stops the links; reinstated it starts again at pending', async () => {
+  test('a rejected die drawing goes to another vendor; cancel from any open status stops the links; reinstated it is sent again (its links stay withdrawn)', async () => {
     const sheet = await plan([{ artworkId: (await fullOrder()).aw, ups: 6, productionQty: 10000 }]);
     const die = await one(sheet.id, 'die_drawing');
     const first = await send(die.id, { fileUrl: 'https://files.example/die.pdf' });
@@ -457,13 +490,20 @@ describe('done, the designer\'s decision, cancel', () => {
     expect([cancelled.status, cancelled.rounds[1].links.map((l) => l.revokedReason)]).toEqual(['cancelled', ['cancelled']]);
     expect((await view(tokenOf(second.links))).body).toEqual(NOT_VALID);
     const back = await inT((ctx) => steps().reinstate(ctx, die.id, 'box back to the old design'));
-    expect([back.status, back.currentRound, back.rounds[1].links[0].revokedReason]).toEqual(['pending', 2, 'cancelled']);
+    expect([back.status, back.currentRound, back.rounds[1].links[0].revokedReason]).toEqual(['sent', 2, 'cancelled']);
     expect((await view(tokenOf(second.links))).body).toEqual(NOT_VALID);
+    // Sent again from there: a new link
+    const third = await send(die.id, { supplierId: other.id, fileUrl: 'https://files.example/die.pdf' });
+    expect([third.step.currentRound, (await view(tokenOf(third.links))).status]).toEqual([3, 200]);
+    // A draft comes back a draft; one never sent pending
+    const plate = await one(sheet.id, 'printing_plate');
+    await cancel(plate.id, 'plates not needed');
+    expect((await inT((ctx) => steps().reinstate(ctx, plate.id))).status).toBe('pending');
   });
 });
 
-describe('the Job Sheet and the Job Card', () => {
-  test('steps never hold the Job Card up and are shown with it; the sheet waits for its open steps before it is cancelled', async () => {
+describe('the Job Sheet', () => {
+  test('steps are shown with their sheet; the sheet stays editable after Move to Process: its cancel cancels the open steps', async () => {
     const b = await fullOrder();
     const sheet = await plan([{ artworkId: b.aw, ups: 6, productionQty: 10000 }]);
     const plate = await one(sheet.id, 'printing_plate');
@@ -471,36 +511,36 @@ describe('the Job Sheet and the Job Card', () => {
     const foils = await one(sheet.id, 'foils');
     await setStatus(b.aw, 'approved');
     await inT((ctx) => sheets().complete(ctx, sheet.id, NO_PDF));
-    const card = await inT((ctx) => app.get(JobCardService).generate(ctx, { jobSheetId: sheet.id }));
-    const shown = (await http().get(`/admin/process-steps/by-card/${card.id}`).set(as('planner'))).body.data;
-    expect(shown).toMatchObject({ jobCardId: card.id, jobCardNumber: card.number, sheetId: sheet.id, sheetNumber: sheet.number, jobCards: [{ id: card.id, status: 'open' }] });
+    const shown = (await http().get(`/admin/process-steps/by-sheet/${sheet.id}`).set(as('planner'))).body.data;
+    expect(shown).toMatchObject({ sheetId: sheet.id, sheetNumber: sheet.number, sheetStatus: 'complete' });
     expect(shown.steps.map((s: { number: string; kind: string; status: string; plateStatus: string; supplierName: string | null }) => [s.number, s.kind, s.status, s.plateStatus, s.supplierName])).toEqual([
       [plate.number, 'printing_plate', 'sent', 'Sent to Vendor', 'Ajanta Plates'], [foils.number, 'foils', 'pending', 'Not Sent', null],
     ]);
     expect(shown.needs.map((n: { kind: string; needed: boolean; open: string[] }) => [n.kind, n.needed, n.open])).toEqual([
       ['printing_plate', true, [plate.number]], ['coating_plate', false, []], ['die_drawing', true, []], ['foils', true, [foils.number]], ['emboss', true, []],
     ]);
-    expect((await http().get(`/admin/process-steps/by-sheet/${sheet.id}`).set(as('planner'))).body.data.steps).toHaveLength(2);
-    expect((await get(plate.id)).jobCards).toEqual([{ id: card.id, number: card.number, status: 'open' }]);
-    // The card completes while the plate is still at the vendor
-    expect((await inT((ctx) => jobComplete(app, ctx, card.id))).status).toBe('completed');
-    // The sheet goes back or is cancelled only once its open steps are dealt with (the current app deleted them with it)
+    // The sheet is reopened and cancelled with its steps open (owner 2026-12-24, as the old team's): a cancel cancels them,
+    // whatever their status (a sent foils step too); a finished one stays
     const o = await fullOrder({ productId: t.product2 });
     const other = await plan([{ artworkId: o.aw, ups: 6, productionQty: 10000 }]);
     const die = await one(other.id, 'die_drawing');
+    const otherFoils = await one(other.id, 'foils');
+    await send(otherFoils.id, { fileUrl: DRIVE });
+    const otherPlate = await one(other.id, 'printing_plate');
+    await inT((ctx) => steps().markDone(ctx, otherPlate.id, { note: 'plates in' }));
     await setStatus(o.aw, 'approved');
     await inT((ctx) => sheets().complete(ctx, other.id, NO_PDF));
-    expect(await refusal(inT((ctx) => sheets().reopen(ctx, other.id, 'UPS to change')))).toBe(`Can't reopen ${other.number}: ${die.number} (pending) is still open. Deal with it first.`);
-    expect(await refusal(inT((ctx) => sheets().cancel(ctx, other.id, 'job dropped')))).toBe(`Can't cancel ${other.number}: ${die.number} (pending) is still open. Deal with it first.`);
-    await cancel(die.id, 'job dropped');
+    expect((await inT((ctx) => sheets().reopen(ctx, other.id, 'UPS to change'))).status).toBe('pending');
     expect((await inT((ctx) => sheets().cancel(ctx, other.id, 'job dropped'))).status).toBe('cancelled');
+    expect([(await get(die.id)).status, (await get(die.id)).cancelReason, (await get(otherFoils.id)).status, (await get(otherPlate.id)).status])
+      .toEqual(['cancelled', `Job Sheet ${other.number} cancelled: job dropped`, 'cancelled', 'done']);
     expect(await refusal(inT((ctx) => steps().reinstate(ctx, die.id)))).toBe(`Can't reinstate ${die.number}: ${other.number} is cancelled`);
     expect(await refusal(make(other.id, 'printing_plate'))).toBe(`${other.number} is cancelled: no process steps are made from it`);
   });
 });
 
 describe('reusable tools', () => {
-  test('a die drawing approved registers its offset die; a repeat order of the product reuses it (at its UPS), or a new one is made after all', async () => {
+  test('a die drawing approved puts its offset die into the Tool master; a repeat order of the product reuses it (at its UPS), or a new one is made after all', async () => {
     const first = await fullOrder({ artworkNumber: 'PNT-40' });
     const sheet = await plan([{ artworkId: first.aw, ups: 6, productionQty: 10000 }]);
     const die = await one(sheet.id, 'die_drawing');
@@ -508,20 +548,21 @@ describe('reusable tools', () => {
     expect(await refusal(register(die.id))).toBe(`${die.number} is pending: its tool is registered once it is approved`);
     const sent = await inT((ctx) => steps().send(ctx, die.id, { supplierId: t.ajanta, sendToVendor: true, fileUrl: 'https://files.example/die.pdf' }));
     await respond(tokenOf(sent.links));
-    await inT((ctx) => steps().review(ctx, die.id, { action: 'Approved' }));
-    const { step, tool } = await register(die.id);
+    // Approved: its die goes into the Tool master by itself, coded with the step's number (as a received one)
+    const step = await inT((ctx) => steps().review(ctx, die.id, { action: 'Approved' }));
+    const tool = await inT((ctx) => app.get(ToolsService).get(ctx, step.toolId as string));
     expect(tool).toMatchObject({
-      kind: 'offset_die', code: 'OD-101', name: 'Offset Die for Pantop 40 carton', productId: t.product, artworkNumber: 'PNT-40', clientId: t.client, supplierId: t.ajanta, ups: 6,
-      dieType: 'Flatbed', sourceStepId: die.id, status: 1,
+      kind: 'offset_die', code: die.number, name: 'Offset Die for Pantop 40 carton', productId: t.product, artworkNumber: 'PNT-40', clientId: t.client, supplierId: t.ajanta, ups: 6,
+      sourceStepId: die.id, status: 1,
     });
-    expect(step.tool).toMatchObject({ id: tool.id, code: 'OD-101' });
-    expect(await refusal(register(die.id, { code: 'OD-102' }))).toBe(`${die.number} already has its tool OD-101`);
+    expect(step.tool).toMatchObject({ id: tool.id, code: die.number });
+    expect(await refusal(register(die.id, { code: 'OD-102' }))).toBe(`${die.number} already has its tool ${die.number}`);
 
     // A repeat order of the design, at the same UPS: its die drawing reuses OD-101 (no vendor)
     const repeat = await fullOrder({ artworkKind: 'repeat', artworkNumber: 'PNT-40' });
     const sheet2 = await plan([{ artworkId: repeat.aw, ups: 6, productionQty: 10000 }]);
     const reused = await make(sheet2.id, 'die_drawing');
-    expect([reused.steps[0].status, reused.steps[0].plateStatus, reused.steps[0].tool?.code, reused.notes]).toEqual(['reused', 'Reused', 'OD-101', [`${reused.steps[0].number}: repeat order, Offset Die OD-101 reused`]]);
+    expect([reused.steps[0].status, reused.steps[0].plateStatus, reused.steps[0].tool?.code, reused.notes]).toEqual(['reused', 'Reused', die.number, [`${reused.steps[0].number}: repeat order, Offset Die ${die.number} reused`]]);
     // Reused is finished: no second die drawing for the sheet is open; the user may still want a new die
     expect(await refusal(send(reused.steps[0].id))).toBe(`Can't send ${reused.steps[0].number}: it is reused`);
     const fresh = await inT((ctx) => steps().makeNew(ctx, reused.steps[0].id, 'old die worn'));
@@ -532,8 +573,8 @@ describe('reusable tools', () => {
     const repeat2 = await fullOrder({ artworkKind: 'repeat', artworkNumber: 'PNT-40' });
     const sheet3 = await plan([{ artworkId: repeat2.aw, ups: 4, productionQty: 10000 }]);
     const notReused = await make(sheet3.id, 'die_drawing');
-    expect([notReused.steps[0].status, notReused.notes]).toEqual(['pending', [`${notReused.steps[0].number}: Repeat order, but OD-101 has 6 UPS and this prints 4: a new offset die is needed`]]);
-    expect(await refusal(inT((ctx) => steps().reuse(ctx, notReused.steps[0].id, { toolId: tool.id })))).toBe(`OD-101 has 6 UPS and ${notReused.steps[0].number} prints 4`);
+    expect([notReused.steps[0].status, notReused.notes]).toEqual(['pending', [`${notReused.steps[0].number}: Repeat order, but ${die.number} has 6 UPS and this prints 4: a new offset die is needed`]]);
+    expect(await refusal(inT((ctx) => steps().reuse(ctx, notReused.steps[0].id, { toolId: tool.id })))).toBe(`${die.number} has 6 UPS and ${notReused.steps[0].number} prints 4`);
     // A new order (not a repeat) is never given an old die; an inactive die is never reused
     const fresh2 = await make((await plan([{ artworkId: (await fullOrder({ artworkNumber: 'PNT-40' })).aw, ups: 6, productionQty: 10000 }])).id, 'die_drawing');
     expect([fresh2.steps[0].status, fresh2.notes]).toEqual(['pending', []]);
@@ -568,7 +609,7 @@ describe('reusable tools', () => {
     expect(await refusal(inT((ctx) => steps().reuse(ctx, plate.id, { toolId: tool.id })))).toBe(`${foils.number} is a foils block: ${plate.number} needs a printing plate`);
   });
 
-  test('a printing plate received goes into the Tool master by itself (owner 2026-11-19); taken back it leaves use, received again it is back; a repeat order reuses it; a ganged sheet\'s shared plate is entered by hand', async () => {
+  test('a printing plate received goes into the Tool master by itself (owner 2026-11-19); taken back it leaves use, received again it is back; a repeat order reuses it; an older sheet\'s shared plate too, for its first product', async () => {
     const first = await fullOrder({ artworkNumber: 'PNT-41' });
     const plate = await one((await plan([{ artworkId: first.aw, ups: 6, productionQty: 10000 }])).id, 'printing_plate');
     const done = await inT((ctx) => steps().markDone(ctx, plate.id, { note: 'plates received' }));
@@ -585,6 +626,20 @@ describe('reusable tools', () => {
     const reused = await make((await plan([{ artworkId: repeat.aw, ups: 6, productionQty: 10000 }])).id, 'printing_plate');
     expect([reused.steps[0].status, reused.steps[0].tool?.code]).toEqual(['reused', plate.number]);
     expect(await refusal(inT((ctx) => steps().undoDone(ctx, plate.id, 'checking the undo')))).toBe(`Can't take back ${plate.number}: its tool ${plate.number} is reused by another step`);
+
+    // An older sheet with a second product on it (before one product a Job Sheet, 2026-12-02): its plate goes into the
+    // Tool master too, the first product's (the order its work order makes), the other named
+    const a = await order({ artworkNumber: 'PNT-77' });
+    const ganged = await plan([{ artworkId: a.aw, ups: 4, productionQty: 10000 }]);
+    const b = await order({ productId: t.product2, quantity: 5000 });
+    const [row] = (await owner.query('select * from job_sheet_rows where sheet_id = $1', [ganged.id])).rows;
+    const cols = Object.keys(row).filter((c) => c !== 'id');
+    const vals = cols.map((c) => ({ line_no: 2, order_id: b.order.id, sob_id: b.sobId, artwork_id: b.aw, ups: 2, production_qty: 5000 } as Record<string, unknown>)[c] ?? row[c]);
+    await owner.query(`insert into job_sheet_rows (${cols.join(', ')}) values (${cols.map((_, i) => `$${i + 1}`).join(', ')})`, vals);
+    const shared = await one(ganged.id, 'printing_plate');
+    const got = await inT((ctx) => steps().markDone(ctx, shared.id, { note: 'plates received' }));
+    const sharedTool = await inT((ctx) => app.get(ToolsService).get(ctx, got.toolId as string));
+    expect([sharedTool.code, sharedTool.productId, sharedTool.ups, sharedTool.remark]).toEqual([shared.number, t.product, 6, `Shared on ${ganged.number} with Pantop 20 carton`]);
   });
 });
 
@@ -715,7 +770,7 @@ describe('the foils and emboss team: drafts and modes (owner decision 2026-10-31
     const o = await fullOrder();
     const sheet = await plan([{ artworkId: o.aw, ups: 6, productionQty: 10000 }]);
     const made = (body: object) => http().post('/admin/process-steps').set(as('designer')).send({ jobSheetId: sheet.id, ...body });
-    expect((await made({ kind: 'die_drawing', drawingType: 'robot' })).body).toEqual({ status: false, message: 'The die drawing\'s type is auto or manual' });
+    expect((await made({ kind: 'die_drawing', drawingType: 'robot' })).body).toEqual({ status: false, message: 'The die drawing\'s type is auto, manual or repeat' });
     expect((await http().post('/admin/process-steps').set(as('admin')).send({ jobSheetId: sheet.id, kind: 'foils', drawingType: 'manual' })).body).toEqual({ status: false, message: 'Only a die drawing has a type (auto or manual)' });
     const manual = await made({ kind: 'die-drawing', drawingType: 'Manual' });
     expect([manual.status, manual.body.data.steps[0].details]).toEqual([201, { kind: 'die_drawing', reference: null, revisions: [], drawingType: 'manual' }]);
@@ -725,7 +780,7 @@ describe('the foils and emboss team: drafts and modes (owner decision 2026-10-31
     expect(edited.body.data.details).toEqual({ kind: 'die_drawing', reference: 'DD-77', revisions: [], drawingType: 'auto' });
     const logged = (await owner.query(`select changes, reason from change_log where doc_id = $1 and action = 'update'`, [id])).rows[0];
     expect([logged.reason, logged.changes[0].from.drawingType, logged.changes[0].to.drawingType]).toEqual(['made from the box style', 'manual', 'auto']);
-    expect((await http().patch(`/admin/process-steps/${id}`).set(as('designer')).send({ details: { drawingType: 'cad' } })).body.message).toBe('The die drawing\'s type is auto or manual');
+    expect((await http().patch(`/admin/process-steps/${id}`).set(as('designer')).send({ details: { drawingType: 'cad' } })).body.message).toBe('The die drawing\'s type is auto, manual or repeat');
     await http().patch(`/admin/process-steps/${id}`).set(as('designer')).send({ details: { drawingType: 'manual' } });
     // Its page and its list (the report's Type)
     expect((await http().get(`/admin/process-steps/${id}`).set(as('designer'))).body.data.details.drawingType).toBe('manual');
@@ -793,7 +848,7 @@ describe('API and rights', () => {
     expect((await http().get(`/admin/process-steps/${id}`).set(as('designer'))).status).toBe(403);
     expect((await http().post(`/admin/process-steps/${dieId}/cancel`).set(as('designer')).send({ reason: 'not needed' })).status).toBe(403);
     expect((await http().post(`/admin/process-steps/${id}/cancel`).set(as('plates')).send({ reason: 'not needed' })).body.data.status).toBe('cancelled');
-    expect((await http().post(`/admin/process-steps/${id}/reinstate`).set(as('plates')).send({})).body.data.status).toBe('pending');
+    expect((await http().post(`/admin/process-steps/${id}/reinstate`).set(as('plates')).send({})).body.data.status).toBe('sent');
     await setStatus(dieId, 'approved');
     const reg = await http().post(`/admin/process-steps/${dieId}/register-tool`).set(as('designer')).send({ code: 'OD-1' });
     expect([reg.status, reg.body.message]).toEqual([403, 'You do not have the right to do this (offsetDie_create)']);
@@ -858,7 +913,7 @@ describe('API and rights', () => {
     const atVapi = await one((await plan([{ artworkId: (await order({ plantId: t.vapi, productId: t.product2 })).aw, ups: 4, productionQty: 10000 }], { plantId: t.vapi })).id, 'printing_plate');
     expect((await http().get(`/admin/documents/${atVapi.id}/messages`).set(as('plates'))).status).toBe(403);
     // Files stay the file types' (MR, RFQ, PO, GRN)
-    expect((await http().get(`/admin/documents/${plate.id}/files`).set(as('plates'))).body.message).toBe('Files are kept only for MR, PRQ, JMD, RFQ, PO, GRN, JS, AW, CPO, DSP');
+    expect((await http().get(`/admin/documents/${plate.id}/files`).set(as('plates'))).body.message).toBe('Files are kept only for MR, PRQ, RFQ, PO, GRN, JS, AW, CPO, DSP');
   });
 
   test('the link\'s days come from the company\'s setting', async () => {
@@ -868,5 +923,310 @@ describe('API and rights', () => {
     const days = (Date.parse(links[0].expiresAt) - Date.now()) / 864e5;
     expect(days).toBeGreaterThan(2.99);
     expect(days).toBeLessThan(3.01);
+  });
+});
+
+describe('Process Approval made to work as the old team\'s (owner 2026-12-24: "make that perfect working")', () => {
+  const screen = (path: string) => ({
+    put: (id: string, body: object, who = 'admin') => http().put(`/compat/admin/${path}/${legacyId(id)}`).set(as(who)).send(body),
+    get: (id: string) => http().get(`/compat/admin/${path}/${legacyId(id)}`).set(as('admin')),
+    list: (filter: object, status = '1') => http().get(`/compat/admin/${path}?status=${status}&page=1&limit=50&filter=${encodeURIComponent(JSON.stringify(filter))}`).set(as('admin')),
+  });
+  const embossOrder = (input: Partial<OrderInput> = {}) => order(input, { front: { colors: cmyk }, emboss: true });
+
+  test('several Job Sheets\' emboss steps in one entry: the others follow its vendor, draft and Complete; the tabs show only its first step; its draft thrown away breaks it up', async () => {
+    const emboss = screen('emboss');
+    const made = [];
+    for (const product of [t.product, t.product2, t.product3]) {
+      const o = await embossOrder({ productId: product });
+      made.push(await one((await plan([{ artworkId: o.aw, ups: 4, productionQty: 10000 }])).id, 'emboss'));
+    }
+    const [main, second, third] = made;
+    // The form's save of a new entry: the first record with the others chosen (selectedEmbossIds), as a draft
+    const saved = await emboss.put(main.id, { embossStatus: 'draft', vendorName: legacyId(t.ajanta), selectedEmbossIds: [legacyId(main.id), legacyId(second.id), legacyId(third.id)], mode: 'new' });
+    expect([saved.status, saved.body.data.embossStatus, saved.body.data.selectedEmbossIds.map((s: { number: string }) => s.number), saved.body.data.jobCardNos.length])
+      .toEqual([200, 'draft', [main.number, second.number, third.number], 3]);
+    // Then each other record as the form sends it (draft_child): it follows its entry
+    expect((await emboss.put(second.id, { embossStatus: 'draft_child', reference: '250610-B' })).status).toBe(200);
+    const child = (await emboss.get(second.id)).body.data;
+    expect([child.embossStatus, child.vendorName?.vendorName, child.reference, child.isEntryMember]).toEqual(['draft_child', 'Ajanta Plates', '250610-B', true]);
+    // The Draft tab shows the entry once (its first step); Pending none of them
+    const tab = async (embossStatus: string) => (await emboss.list({ $and: [{ embossStatus }, { status: 1 }] })).body.data.data.map((r: { number: string }) => r.number);
+    expect([await tab('draft'), await tab('pending')]).toEqual([[main.number], []]);
+    // Another entry can't take one of these; a step on its own can't be sent alone from inside the entry
+    expect(await refusal(inT((ctx) => steps().setGroup(ctx, third.id, [second.id])))).toBe(`${second.number} is already in another entry`);
+    expect(await refusal(send(second.id, { fileUrl: DRIVE }))).toBe(`${second.number} goes with its entry: send the entry's first step`);
+    // Sent: still a draft on the screens (the old team's send changes only the plate status), the others too
+    await send(main.id, { fileUrl: DRIVE });
+    expect([(await emboss.get(main.id)).body.data.embossStatus, (await emboss.get(main.id)).body.data.plateStatus, await tab('draft'), await tab('complete')])
+      .toEqual(['draft', 'Sent to Vendor', [main.number], []]);
+    // A sent emboss step is not cancelled (the old team's "completed or sent records cannot be cancelled")
+    expect(await refusal(cancel(main.id))).toBe(`${main.number} is sent: a emboss step is cancelled only before it is sent`);
+    // Complete on the form: the entry is done, every step of it, each with its block in the Tool master
+    expect((await emboss.put(main.id, { embossStatus: 'complete' })).body.data.embossStatus).toBe('complete');
+    expect([(await get(second.id)).status, (await get(third.id)).status, (await emboss.get(third.id)).body.data.embossStatus]).toEqual(['done', 'done', 'complete_child']);
+    expect([await tab('complete'), await tab('complete_child')]).toEqual([[main.number], [second.number, third.number].sort().reverse()].map((x) => x));
+    // Taken back: the others with it
+    expect((await inT((ctx) => steps().undoDone(ctx, main.id, 'block came in broken'))).status).toBe('sent');
+    expect((await get(second.id)).status).toBe('draft');
+    expect(await refusal(inT((ctx) => steps().undoDone(ctx, second.id, 'block came in broken')))).toBe(`Can't take back the receipt of ${second.number}: it is draft`);
+
+    // A new entry thrown away (the Draft tab's Cancel): every step pending again, on its own
+    const others = [];
+    for (const product of [t.product, t.product2]) {
+      const o = await embossOrder({ productId: product });
+      others.push(await one((await plan([{ artworkId: o.aw, ups: 4, productionQty: 10000 }])).id, 'emboss'));
+    }
+    await emboss.put(others[0].id, { embossStatus: 'draft', selectedEmbossIds: [legacyId(others[0].id), legacyId(others[1].id)] });
+    expect((await get(others[1].id)).status).toBe('draft');
+    expect((await emboss.put(others[0].id, { status: 3, cancelReason: 'wrong blocks put together' })).status).toBe(200);
+    expect([(await get(others[0].id)).status, (await get(others[1].id)).status, (await get(others[0].id)).groupId, (await get(others[1].id)).groupId]).toEqual(['pending', 'pending', null, null]);
+  });
+
+  test('Complete on a foils form finishes it; a die drawing\'s Repeat (its reference) is kept, never sent, received as it is; a foils / emboss reference is kept', async () => {
+    const b = await fullOrder();
+    const sheet = await plan([{ artworkId: b.aw, ups: 6, productionQty: 10000 }]);
+    const foils = await one(sheet.id, 'foils');
+    const form = screen('foils');
+    expect((await form.put(foils.id, { foilsStatus: 'draft', reference: '250610-B', modeFront: 'new' })).body.data).toMatchObject({ foilsStatus: 'draft', reference: '250610-B' });
+    const done = await form.put(foils.id, { foilsStatus: 'complete' });
+    expect([done.body.data.foilsStatus, (await get(foils.id)).status, (await get(foils.id)).toolId === null]).toEqual(['complete', 'done', false]);
+    // The die drawing's Repeat: with the earlier job's reference, kept after a reload; nothing goes to a vendor
+    const die = await one(sheet.id, 'die_drawing');
+    const dd = screen('die-drawing');
+    expect((await dd.put(die.id, { mode: 'repeat' })).body.message).toBe('A repeat die drawing names the earlier job its die is from (the reference)');
+    expect((await dd.put(die.id, { mode: 'repeat', reference: '240901-A' })).body.data).toMatchObject({ mode: 'repeat', reference: '240901-A', dieDrawingStatus: 'pending' });
+    expect((await dd.get(die.id)).body.data.mode).toBe('repeat');
+    expect(await refusal(send(die.id))).toBe(`${die.number} is a repeat: the die of 240901-A is used again, nothing is sent. Mark it received, or set it to new to send it to a vendor`);
+    expect((await inT((ctx) => steps().markDone(ctx, die.id, { note: 'old die checked' }))).status).toBe('done');
+  });
+
+  test('extra printing plates count their quantity and Pantone inks; the reports\' Deleted tab and dates; the step\'s moved history shows', async () => {
+    const o = await order({}, { processSide: 'both', front: { colors: { ...cmyk, pantone: true }, pantoneInkIds: [t.pantone] }, back: { colors: { k: true } } });
+    const plate = await one((await plan([{ artworkId: o.aw, ups: 4, productionQty: 10000 }])).id, 'printing_plate');
+    const form = screen('printing-plate');
+    const entry = {
+      entryDate: localToday('Asia/Kolkata'), extraFrontSide: { colors: { k: true, pantone: true }, pantoneInkCodes: [legacyId(t.pantone)] }, extraBackSide: { colors: { c: true } },
+      extraPlateDetails: { front: { k: '2' }, back: { c: 'scratch on plate' } }, extraPlateColorReasons: { front: { k: 'Plate cracked', pantone: 'Shade off' }, back: { c: 'Scratched' } },
+    };
+    const saved = (await form.put(plate.id, { extraPlate: true, extraPlateEntries: [entry] })).body.data;
+    // K 2 + one Pantone ink + C 1 = 4 extra plates (the old team's Extra Plate Qty); kept as typed after a reload
+    expect([saved.noOfExtraPlates, saved.extraPlateEntries[0].extraPlateDetails.front.k, saved.extraPlateEntries[0].extraFrontSide.pantoneInkCodes.map((x: { materialName: string }) => x.materialName)])
+      .toEqual([4, '2', ['Pantone 186 C']]);
+    const listed = await inT((ctx) => steps().list(ctx, { kinds: ['printing_plate'] }));
+    expect([(listed.data[0] as { extraPlates: number }).extraPlates, (listed.data[0] as { totalPlates: number }).totalPlates]).toEqual([4, 5 + 1 + 4]);
+    // The Deleted tab (record status 2) shows the cancelled ones
+    await cancel(plate.id, 'job put off');
+    const deleted = await form.list({ $and: [{ status: 2 }] }, 'all');
+    expect(deleted.body.data.data.map((r: { number: string }) => r.number)).toEqual([plate.number]);
+    // The reports' dates: made on (date), outside the days asked: none
+    const today = localToday('Asia/Kolkata');
+    expect((await form.list({ $and: [{ date: { $gte: today, $lte: today } }] }, 'all')).body.data.data).toHaveLength(1);
+    expect((await form.list({ $and: [{ date: { $gte: '2020-01-01', $lte: '2020-01-31' } }] }, 'all')).body.data.data).toHaveLength(0);
+    // A step moved from the current app shows its old logs and the vendor's emailed responses
+    await owner.query(`insert into change_log (tenant_id, doc_type, doc_id, action, changes, reason, at) values
+      ($1, 'PS', $2, 'update', $3, 'Current app: Viewed by Vendor (opened)', now() - interval '2 days'),
+      ($1, 'PS', $2, 'update', $4, 'Current app: the vendor''s emailed response', now() - interval '1 day')`,
+    [t.tenantId, plate.id, JSON.stringify([{ field: 'currentAppLog', from: null, to: { action: 'Viewed by Vendor', by: 'Vendor', role: 'Vendor', fileUrl: null } }]),
+      JSON.stringify([{ field: 'vendorResponse', from: null, to: { from: 'patelaryan2707+vendor-plates@gmail.com', fileUrl: '/api/public/download-vendor-attachment/PrintingPlate/x/0', comments: 'Plates ready' } }])]);
+    const page = (await form.get(plate.id)).body.data;
+    expect([page.plateLogs.map((l: { action: string }) => l.action), page.vendorResponses.map((r: { comments: string; emailFrom: string }) => [r.comments, r.emailFrom])])
+      .toEqual([['Viewed by Vendor', 'Cancelled'], [['Plates ready', 'patelaryan2707+vendor-plates@gmail.com']]]);
+  });
+
+  test('the Printing Plate form (owner 2026-12-25: "not update that perfect way"): each artwork\'s colours and Pantone inks, the file name sent, an extra plate\'s designer from the form\'s list, who sent, received and took it back', async () => {
+    const o = await order({}, { processSide: 'both', front: { colors: { ...cmyk, pantone: true }, pantoneInkIds: [t.pantone] }, back: { colors: { k: true } } });
+    const plate = await one((await plan([{ artworkId: o.aw, ups: 4, productionQty: 10000 }])).id, 'printing_plate');
+    const form = screen('printing-plate');
+    // What the job prints, per artwork as the old Job Sheet carried it: the form's colour boxes and plate counts come from it
+    const art = (await form.get(plate.id)).body.data.jobCardNo.artWorkDetails[0];
+    expect([art.printingFrontSide.colors, art.printingFrontSide.pantoneInkCodes.map((x: { materialName: string }) => x.materialName), art.printingBackSide.colors])
+      .toEqual([{ ...cmyk, pantone: true }, ['Pantone 186 C'], { c: false, m: false, y: false, k: true, pantone: false }]);
+    // Sent with its file's name: the name is back on the page after a reload, the sender named in the history
+    const sent = await http().post(`/compat/admin/printing-plate/${legacyId(plate.id)}/send-plate`).set(as('admin'))
+      .send({ vendorName: legacyId(t.ajanta), emailRecipients: { sendToVendor: true, sendToManual: false }, plateFileUrl: DRIVE, fileName: 'JS-front.cdr', plateRequirements: 'CTP plates' });
+    expect(sent.status).toBe(200);
+    const page = (await form.get(plate.id)).body.data;
+    expect([page.plateFileName, page.plateLogs.map((l: { action: string; performedByName?: string }) => [l.action, l.performedByName])]).toEqual(['JS-front.cdr', [['Sent to Vendor (Sent 1)', 'admin']]]);
+    // An extra plate whose designer is picked from the form's list (its short id): saved, the designer named
+    const entry = { entryDate: localToday('Asia/Kolkata'), entryDesignerId: legacyId(t.users.admin.id), entryDesignerName: 'admin', extraFrontSide: { colors: { c: true } }, extraPlateDetails: { front: { c: '1' } }, extraPlateColorReasons: { front: { c: 'Vendor Mistake' } } };
+    const saved = await form.put(plate.id, { extraPlate: true, extraPlateEntries: [entry] });
+    expect([saved.status, saved.body.data.extraPlateEntries.map((e: { entryDesignerName: string }) => e.entryDesignerName), saved.body.data.noOfExtraPlates]).toEqual([200, ['admin'], 1]);
+    // Received, then taken back with its reason: both in the history, with who did it
+    expect((await http().post(`/compat/admin/printing-plate/${legacyId(plate.id)}/mark-received`).set(as('admin')).send({})).status).toBe(200);
+    expect((await http().post(`/compat/admin/printing-plate/${legacyId(plate.id)}/undo-received`).set(as('admin')).send({ reason: 'came in for another job' })).status).toBe(200);
+    const after = (await form.get(plate.id)).body.data;
+    expect(after.plateLogs.map((l: { action: string; performedByName?: string; comments?: string | null }) => [l.action, l.performedByName, l.comments ?? null]))
+      .toEqual([['Sent to Vendor (Sent 1)', 'admin', 'CTP plates'], ['Marked Received', 'admin', null], ['Received Taken Back', 'admin', 'came in for another job']]);
+  });
+
+  test('a received plate (owner 2026-12-25, PS "is done: it can\'t be edited"): its extra plates are still added, the form\'s other fields are kept as they were; anything else is refused with what to do', async () => {
+    // Coating: received, then the form saved as it stands with one extra plate
+    const c = await order({ productId: t.product3 }, { processSide: 'both', front: { colors: cmyk }, back: { colors: { k: true }, coatingIds: [t.dripOff] } });
+    const coat = await one((await plan([{ artworkId: c.aw, ups: 4, productionQty: 10000 }])).id, 'coating_plate');
+    const coatForm = screen('coating-plate');
+    await send(coat.id);
+    expect((await http().post(`/compat/admin/coating-plate/${legacyId(coat.id)}/mark-received`).set(as('admin')).send({})).status).toBe(200);
+    const page = (await coatForm.get(coat.id)).body.data;
+    const saved = await coatForm.put(coat.id, { ...page, vendorName: legacyId(t.shiv), extraPlate: true, colorCode: 'k', noOfExtraPlates: 1, extraPlateReason: 'Vendor Mistake', extraPlateDate: localToday('Asia/Kolkata') });
+    expect([saved.status, saved.body.message]).toEqual([200, 'CoatingPlate updated successfully']);
+    const coated = await get(coat.id);
+    expect([coated.status, coated.supplierId, coated.details]).toMatchObject(['done', t.ajanta, { extras: [{ count: 1, reason: 'Vendor Mistake' }] }]);
+    // Saved again with nothing changed: fine
+    expect((await coatForm.put(coat.id, (await coatForm.get(coat.id)).body.data)).status).toBe(200);
+    // Straight to the service: a change other than its extra plates is refused, saying how to change it
+    expect(await refusal(inT((ctx) => steps().update(ctx, coat.id, { supplierId: t.shiv }))))
+      .toBe(`${coat.number} is received: only its extra plates are added now. Take the receipt back (Undo) to change the rest`);
+    // Printing: the same once received
+    const o = await order({}, { front: { colors: cmyk } });
+    const plate = await one((await plan([{ artworkId: o.aw, ups: 4, productionQty: 10000 }])).id, 'printing_plate');
+    await send(plate.id);
+    expect((await http().post(`/compat/admin/printing-plate/${legacyId(plate.id)}/mark-received`).set(as('admin')).send({})).status).toBe(200);
+    const entry = { entryDate: localToday('Asia/Kolkata'), extraFrontSide: { colors: { c: true } }, extraPlateDetails: { front: { c: '1' } }, extraPlateColorReasons: { front: { c: 'Vendor Mistake' } } };
+    const printed = await screen('printing-plate').put(plate.id, { vendorName: legacyId(t.shiv), extraPlate: true, extraPlateEntries: [entry] });
+    expect([printed.status, printed.body.data.noOfExtraPlates]).toEqual([200, 1]);
+    expect([(await get(plate.id)).status, (await get(plate.id)).supplierId]).toEqual(['done', t.ajanta]);
+    // The plate page (owner 2026-12-25, the forms rebuilt): its designer by id, the extra plates as one list of lines
+    // (several for a coating plate too), read back as they were saved
+    expect((await coatForm.get(coat.id)).body.data.designerId).toBe(legacyId(t.users.admin.id));
+    const two = [{ date: localToday('Asia/Kolkata'), designerId: legacyId(t.users.admin.id), count: 2, reason: 'Wrong Gripper' }, { date: localToday('Asia/Kolkata'), designerId: null, count: 1, reason: 'Vendor Mistake' }];
+    expect((await coatForm.put(coat.id, { extras: two })).status).toBe(200);
+    expect((await coatForm.get(coat.id)).body.data.extraRows.map((e: { count: number; reason: string; designerName: string }) => [e.count, e.reason, e.designerName])).toEqual([[2, 'Wrong Gripper', 'admin'], [1, 'Vendor Mistake', '']]);
+    const ink = { date: localToday('Asia/Kolkata'), designerId: legacyId(t.users.admin.id), side: 'back', colour: 'pantone', qty: 1, inkIds: [legacyId(t.pantone)], reason: 'Separation Problem' };
+    const kept = (await screen('printing-plate').get(plate.id)).body.data.extraRows;
+    expect((await screen('printing-plate').put(plate.id, { extras: [...kept, ink] })).status).toBe(200);
+    const lines = (await screen('printing-plate').get(plate.id)).body.data;
+    expect([lines.noOfExtraPlates, lines.extraRows.map((e: { side: string; colour: string; qty: number; inkNames: string[]; reason: string }) => [e.side, e.colour, e.qty, e.inkNames, e.reason])])
+      .toEqual([2, [['front', 'c', 1, [], 'Vendor Mistake'], ['back', 'pantone', 1, ['Pantone 186 C'], 'Separation Problem']]]);
+    // A line without its reason is refused, saying which
+    expect((await coatForm.put(coat.id, { extras: [{ date: localToday('Asia/Kolkata'), count: 1, reason: '' }] })).body.message).toBe('Extra coating plates 1: say why they are needed (the reason)');
+    // A cancelled step is still not edited
+    const die = await one((await plan([{ artworkId: (await order({}, { front: { colors: cmyk }, dieCut: true })).aw, ups: 4, productionQty: 10000 }])).id, 'die_drawing');
+    await cancel(die.id, 'not needed');
+    expect(await refusal(inT((ctx) => steps().update(ctx, die.id, { details: { extras: [] } })))).toBe(`${die.number} is cancelled: it can't be edited`);
+  });
+
+  test('a Job Sheet changed after Move to Process: its open steps follow (plate counts, one no longer needed cancelled, one needed again made); sent ones stay', async () => {
+    const a = await order({}, { front: { colors: cmyk, foils: true, foilsDetails: ['Gold'] } });
+    const sheet = await plan([{ artworkId: a.aw, ups: 4, productionQty: 10000 }]);
+    await setStatus(a.aw, 'approved');
+    await inT((ctx) => sheets().complete(ctx, sheet.id, NO_PDF));
+    const plate = await one(sheet.id, 'printing_plate');
+    const foils = await one(sheet.id, 'foils');
+    expect(plate.details).toMatchObject({ frontPlates: 4, backPlates: 0 });
+    // The SOB changed (black on the back too, no foils now), the sheet completed again
+    const sobId = (await inT((ctx) => app.get(DocumentService).flow(ctx, a.aw))).find((f) => f.docType === 'SOB')?.id as string;
+    const changed = await owner.query(`update sales_order_bookings set process_side = 'both', back = jsonb_set(back, '{colors,k}', 'true'::jsonb), front = jsonb_set(front, '{foils}', 'false'::jsonb) where id = $1`, [sobId]);
+    expect(changed.rowCount).toBe(1);
+    await inT((ctx) => sheets().reopen(ctx, sheet.id, 'back printed too'));
+    await inT((ctx) => sheets().complete(ctx, sheet.id, NO_PDF));
+    expect((await get(plate.id)).details).toMatchObject({ frontPlates: 4, backPlates: 1 });
+    expect(await get(foils.id)).toMatchObject({ status: 'cancelled', cancelReason: `No longer needed on ${sheet.number} after its change` });
+    // Foils back on the SOB: the kind was moved to process on this sheet, so its ArtWork gets a new foils step
+    await owner.query(`update sales_order_bookings set front = jsonb_set(jsonb_set(front, '{foils}', 'true'::jsonb), '{foilsDetails}', '["Silver"]'::jsonb) where id = $1`, [sobId]);
+    await inT((ctx) => sheets().reopen(ctx, sheet.id, 'foils back'));
+    await inT((ctx) => sheets().complete(ctx, sheet.id, NO_PDF));
+    const shown = await inT((ctx) => steps().ofSheet(ctx, sheet.id));
+    expect(shown.steps.filter((x) => x.kind === 'foils').map((x) => [x.status, x.artworkNumber])).toEqual([['cancelled', a.awNumber], ['pending', a.awNumber]]);
+    // Cancelled by hand, it is not made again by a later change
+    await cancel(shown.steps.filter((x) => x.kind === 'foils' && x.status === 'pending')[0].id, 'client dropped the foils');
+    await inT((ctx) => sheets().reopen(ctx, sheet.id, 'paper changed'));
+    await inT((ctx) => sheets().complete(ctx, sheet.id, NO_PDF));
+    expect((await inT((ctx) => steps().ofSheet(ctx, sheet.id))).steps.filter((x) => x.kind === 'foils').map((x) => x.status)).toEqual(['cancelled', 'cancelled']);
+    // A sent step is kept as it was
+    await send(plate.id);
+    await inT((ctx) => sheets().reopen(ctx, sheet.id, 'one more look'));
+    await inT((ctx) => sheets().complete(ctx, sheet.id, NO_PDF));
+    expect((await get(plate.id)).status).toBe('sent');
+  });
+});
+
+describe('the tool cycle (owner 2026-12-24, step 2; the PDF pages 3 and 19)', () => {
+  const tools = () => app.get(ToolsService);
+  const moveTool = (id: string, action: string, input: Record<string, unknown> = {}) => inT((ctx) => tools().move(ctx, id, action, input));
+
+  test('Inspect > Ready > Issued > Returned > Inspect, its uses counted; damaged blocked until repaired and inspected; retired from the store only; every move kept', async () => {
+    await inT((ctx) => app.get(SettingsService).set(ctx, 'tools.received_inspection', true));
+    const die = await inT((ctx) => tools().create(ctx, { kind: 'offset_die', code: 'OD-501', name: 'Pantop 40 die', productId: t.product, ups: 6, revision: 'Rev 1', location: 'Die rack 3' }));
+    // Setting tools.received_inspection on: a new tool is inspected before its first issue
+    expect([die.condition, die.conditionLabel, die.usageCount, die.revision, die.location]).toEqual(['inspect', 'To Inspect', 0, 'Rev 1', 'Die rack 3']);
+    expect(await refusal(moveTool(die.id, 'issue', { issuedTo: 'Die cutting' }))).toBe('OD-501 is to be inspected: inspect it first');
+    expect((await moveTool(die.id, 'inspect_ok')).condition).toBe('ready');
+    expect(await refusal(moveTool(die.id, 'issue'))).toBe('Say what OD-501 is issued to: the operation, its job or the vendor');
+    // Issued to a vendor: it stays visible as at that vendor until it is returned
+    const out = await moveTool(die.id, 'issue', { issuedTo: 'Die cutting outside', supplierId: t.shiv });
+    expect([out.condition, out.issuedTo, out.outSupplierId, out.issuedAt !== null]).toEqual(['issued', 'Die cutting outside', t.shiv, true]);
+    expect(await refusal(inT((ctx) => tools().setStatus(ctx, die.id, 0, 'obsolete')))).toBe('OD-501 is issued: it is returned before it is retired');
+    const back = await moveTool(die.id, 'return', { uses: 3 });
+    expect([back.condition, back.usageCount, back.issuedTo, back.outSupplierId]).toEqual(['inspect', 3, null, null]);
+    // Damaged on inspection: blocked
+    expect(await refusal(moveTool(die.id, 'inspect_damaged'))).toBe('Say why (damaged: OD-501)');
+    expect((await moveTool(die.id, 'inspect_damaged', { note: 'rule chipped at the tuck flap' })).condition).toBe('damaged');
+    expect(await refusal(moveTool(die.id, 'issue', { issuedTo: 'Die cutting' }))).toBe('OD-501 is damaged: it is repaired and inspected again first');
+    expect((await moveTool(die.id, 'repaired', { note: 'rule replaced' })).condition).toBe('inspect');
+    expect((await moveTool(die.id, 'inspect_ok')).condition).toBe('ready');
+    // Retired (made inactive: an obsolete revision); brought back, it is inspected first
+    const retired = await inT((ctx) => tools().setStatus(ctx, die.id, 0, 'Rev 2 made'));
+    expect([retired.status, retired.condition]).toEqual([0, 'retired']);
+    const brought = await inT((ctx) => tools().setStatus(ctx, die.id, 1));
+    expect([brought.status, brought.condition, brought.usageCount]).toEqual([1, 'inspect', 3]);
+    const moves = await inT((ctx) => tools().moves(ctx, die.id));
+    expect(moves.map((m) => [m.action, m.toCondition, m.uses])).toEqual([
+      ['reinstate', 'inspect', null], ['retire', 'retired', null], ['inspect_ok', 'ready', null], ['repaired', 'inspect', null], ['inspect_damaged', 'damaged', null],
+      ['return', 'inspect', 3], ['issue', 'issued', null], ['inspect_ok', 'ready', null], ['registered', 'inspect', null],
+    ]);
+    expect(moves.find((m) => m.action === 'issue')).toMatchObject({ issuedTo: 'Die cutting outside', supplierName: 'Shiv Dies', byName: expect.any(String) });
+    // The moves are history: never changed
+    expect(await refusal(inT((ctx) => ctx.tx.execute('update tool_moves set note = note' as never)))).toMatch(/permission denied/);
+
+    // The Tools page: the move by the job's number, and the history
+    const sheet = await plan([{ artworkId: (await fullOrder()).aw, ups: 6, productionQty: 10000 }]);
+    const [{ number: sheetNumber }] = (await owner.query('select number from documents where id = $1', [sheet.id])).rows;
+    const screen = (path: string, body?: object) => (body ? http().post(`/compat/admin/inventory/tools/${legacyId(die.id)}${path}`).set(as('admin')).send(body) : http().get(`/compat/admin/inventory/tools/${legacyId(die.id)}${path}`).set(as('admin')));
+    expect((await screen('/move', { action: 'inspect_ok' })).body.data.condition).toBe('ready');
+    const issued = await screen('/move', { action: 'issue', docNumber: sheetNumber, issuedTo: 'Die cutting, Bobst 1' });
+    expect([issued.status, issued.body.data.condition, issued.body.data.issuedTo]).toEqual([200, 'issued', 'Die cutting, Bobst 1']);
+    expect((await screen('/move', { action: 'issue', issuedTo: 'again' })).body.message).toBe('OD-501 is issued: it is returned and inspected first');
+    expect((await screen('/moves')).body.data[0]).toMatchObject({ action: 'issue', docNumber: sheetNumber, label: 'Issue', conditionLabel: 'Issued' });
+  });
+
+  test('setting off (the default, owner 2026-12-25): a new tool is Ready at once, and again when back from its job', async () => {
+    await inT((ctx) => app.get(SettingsService).set(ctx, 'tools.received_inspection', false));
+    const block = await inT((ctx) => tools().create(ctx, { kind: 'emboss_block', code: 'EB-501', name: 'Logo block', artworkNumber: 'PNT-40' }));
+    expect(block.condition).toBe('ready');
+    // Back from its job: Ready again, its uses counted
+    await moveTool(block.id, 'issue', { issuedTo: 'Embossing' });
+    const back = await moveTool(block.id, 'return', { uses: 2 });
+    expect([back.condition, back.usageCount]).toEqual(['ready', 2]);
+  });
+
+  test('a damaged die is not reused by a repeat order (nor chosen by hand) until repaired and inspected', async () => {
+    await inT((ctx) => app.get(SettingsService).set(ctx, 'tools.received_inspection', true));
+    const first = await fullOrder({ artworkNumber: 'PNT-41' });
+    const die = await one((await plan([{ artworkId: first.aw, ups: 6, productionQty: 10000 }])).id, 'die_drawing');
+    const sent = await inT((ctx) => steps().send(ctx, die.id, { supplierId: t.ajanta, sendToVendor: true, fileUrl: 'https://files.example/die.pdf' }));
+    await respond(tokenOf(sent.links));
+    const approved = await inT((ctx) => steps().review(ctx, die.id, { action: 'Approved' }));
+    const tool = await inT((ctx) => tools().get(ctx, approved.toolId as string));
+    // Registered from its step: its drawing revision (the round it was approved on), to be inspected
+    expect([tool.condition, tool.revision]).toEqual(['inspect', 'Rev 1']);
+    await moveTool(tool.id, 'inspect_damaged', { note: 'cracked board' });
+    const repeat = await fullOrder({ artworkKind: 'repeat', artworkNumber: 'PNT-41' });
+    const made = await make((await plan([{ artworkId: repeat.aw, ups: 6, productionQty: 10000 }])).id, 'die_drawing');
+    expect([made.steps[0].status, made.notes]).toEqual(['pending', [`${made.steps[0].number}: Repeat order, but ${die.number} is damaged: it is repaired and inspected again first`]]);
+    expect(await refusal(inT((ctx) => steps().reuse(ctx, made.steps[0].id, { toolId: tool.id })))).toBe(`${die.number} is damaged: it is repaired and inspected again first`);
+    await moveTool(tool.id, 'repaired', { note: 'board replaced' });
+    expect((await inT((ctx) => steps().reuse(ctx, made.steps[0].id, { toolId: tool.id }))).status).toBe('reused');
+  });
+
+  test('the plate count: 4 colours on one side are 4 plates; one remake (with its reason) brings it to 5; a remake says why', async () => {
+    const sheet = await plan([{ artworkId: (await order()).aw, ups: 4, productionQty: 10000 }]);
+    const plate = await one(sheet.id, 'printing_plate');
+    const total = (d: { frontPlates: number; backPlates: number; extras: Parameters<typeof extraPlatesIn>[0][] }) => d.frontPlates + d.backPlates + d.extras.reduce((n, e) => n + extraPlatesIn(e), 0);
+    expect(plate.details).toMatchObject({ frontPlates: 4, backPlates: 0, extras: [] });
+    expect(total(plate.details as never)).toBe(4);
+    expect(await refusal(inT((ctx) => steps().update(ctx, plate.id, { details: { extras: [{ date: '2026-12-24', side: 'front', colour: 'm', reason: '' }] } })))).toBe('Extra plate 1: say why it is needed (the reason)');
+    const remade = await inT((ctx) => steps().update(ctx, plate.id, { details: { extras: [{ date: '2026-12-24', side: 'front', colour: 'm', reason: 'Magenta plate scratched' }] }, reason: 'remake' }));
+    expect(total(remade.details as never)).toBe(5);
   });
 });

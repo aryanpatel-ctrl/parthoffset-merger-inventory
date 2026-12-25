@@ -10,7 +10,7 @@ import { useCustomToast } from "../../../../hooks/useCustomToast";
 import { usePermission } from "../../../../hooks/usePermission";
 import { mergeById, useRemoteSearch } from "../../../../hooks/useRemoteSearch";
 import { CustomButton, CustomFormLabel, CustomMultiSelect, CustomSelect } from "../../../../shared/components/forms";
-import { StatusBadge, StatusTabs } from "../../../manufacturing/components/JobSheetParts";
+import { StatusBadge, StatusTabs } from "../../../../shared/list/StatusParts";
 import CustomAlertDialog from "../../../../Admin/components/CustomAlertDialog";
 
 const small = { height: "1.25rem", fontSize: "0.7rem" };
@@ -19,7 +19,7 @@ const idOf = (x) => (x && typeof x === "object" ? x._id || x.id || "" : x || "")
 const th = { fontSize: "xs" };
 // The house style capitalises every heading word (theme: th, !important); a unit keeps its own case (µm, not Μm)
 const unitOf = (unit) => <Box as="span" textTransform="none">{`(${unit})`}</Box>;
-const MATERIAL_ITEMS = "/job-card-generate/material-options";
+const MATERIAL_ITEMS = "/master-items/material-options";
 const STATE = { active: { label: "Active", color: "#1BC5BD" }, inactive: { label: "Inactive", color: "#4A5568" } };
 const COVERS = { full: "The whole sheet", outside_gloss: "The sheet less its gloss (drip-off primer)" };
 
@@ -31,21 +31,22 @@ const COVERS = { full: "The whole sheet", outside_gloss: "The sheet less its glo
 const TABS = {
   coating: {
     label: "Coating", path: "/coating-standard", right: "coating", optionPath: "/coating", color: "#805AD5",
-    formula: "Kg = sheets × sheet m² × g/m² (coated or uncoated board) ÷ 1000 × (1 + wastage %) + dead-load Kg once a job",
-    blank: { name: "", covers: "full", coatedGsm: "", uncoatedGsm: "", wastagePct: "", deadLoadKg: "", itemId: "", optionIds: [] },
+    formula: "Kg = sheets × sheet m² × g/m² (coated or uncoated board) ÷ 1000 × (1 + wastage %) + dead-load Kg once a job; drain-back % of the dead-load is expected back after the job",
+    blank: { name: "", covers: "full", coatedGsm: "", uncoatedGsm: "", wastagePct: "", deadLoadKg: "", drainRecoveryPct: "", itemId: "", optionIds: [] },
     figures: [
-      ["coatedGsm", "Coated board", "g/m²"], ["uncoatedGsm", "Uncoated / Kraft", "g/m²"], ["wastagePct", "Wastage", "%"], ["deadLoadKg", "Dead-load", "Kg"],
+      ["coatedGsm", "Coated board", "g/m²"], ["uncoatedGsm", "Uncoated / Kraft", "g/m²"], ["wastagePct", "Wastage", "%"], ["deadLoadKg", "Dead-load", "Kg"], ["drainRecoveryPct", "Drain-back", "%"],
     ],
     items: [["itemId", "itemName", "Stock item"]],
   },
   film: {
     label: "Lamination film", path: "/lamination-film", right: "lamination", optionPath: "/lamination", color: "#3182CE",
-    formula: "Film Kg = sheets × sheet m² × µm × g/cm³ ÷ 1000 × (1 + spoilage %) + setup Kg once a job. Wet glue Kg = sheets × sheet m² × g/m² ÷ 1000",
-    blank: { name: "", microns: "", density: "", spoilagePct: "", setupKg: "", wetGlueGsm: "", filmItemId: "", glueItemId: "", optionIds: [] },
+    formula: "Film Kg = sheets × film m² × µm × g/cm³ ÷ 1000 × (1 + spoilage %) + setup Kg once a job; film m² = the narrowest roll 10–20 mm wider than the sheet's feeding side × its other side (no roll widths: the sheet's area). Wet glue Kg = sheets × sheet m² × g/m² ÷ 1000",
+    blank: { name: "", microns: "", density: "", spoilagePct: "", setupKg: "", wetGlueGsm: "", rollWidthsMm: "", filmItemId: "", glueItemId: "", optionIds: [] },
     figures: [
       ["microns", "Thickness", "µm"], ["density", "Density", "g/cm³"], ["spoilagePct", "Spoilage", "%"], ["setupKg", "Setup threading", "Kg"], ["wetGlueGsm", "Wet glue (0: thermal)", "g/m²"],
     ],
     items: [["filmItemId", "filmItemName", "Film item"], ["glueItemId", "glueItemName", "Glue item"]],
+    lists: [["rollWidthsMm", "Roll widths", "mm", "e.g. 530, 635, 740"]],
   },
 };
 
@@ -54,12 +55,13 @@ const fromRow = (tab, r) => {
   const out = { id: idOf(r), name: r.name, optionIds: (r.optionIds || []).map(idOf) };
   if (tab === "coating") out.covers = r.covers || "full";
   for (const [f] of t.figures) out[f] = r[f] ?? "";
+  for (const [f] of t.lists || []) out[f] = (r[f] || []).join(", ");
   for (const [f, n] of t.items) { out[f] = idOf(r[f]); out[n] = r[n] || ""; }
   return out;
 };
 
-/** A stock item picked among the materials a job may use */
-function ItemPick({ value, name, onChange, label }) {
+/** A stock item picked among the materials a job may use (Process Options' pasting glue uses it too) */
+export function ItemPick({ value, name, onChange, label }) {
   const { found, search } = useRemoteSearch(MATERIAL_ITEMS, {}, 30);
   const [first, setFirst] = useState([]);
   useEffect(() => { apiClient.get(MATERIAL_ITEMS).then((res) => setFirst(rowsOf(res))).catch(() => setFirst([])); }, []);
@@ -149,6 +151,7 @@ export default function CoatingLamination() {
                 <Th sx={th}>{t.label}</Th>
                 {tab === "coating" && <Th sx={th}>Covers</Th>}
                 {t.figures.map(([f, label, unit]) => <Th key={f} sx={th} isNumeric>{label} {unitOf(unit)}</Th>)}
+                {(t.lists || []).map(([f, label, unit]) => <Th key={f} sx={th}>{label} {unitOf(unit)}</Th>)}
                 {t.items.map(([f, , label]) => <Th key={f} sx={th}>{label}</Th>)}
                 <Th sx={th}>For process options</Th><Th sx={th}>Status</Th><Th sx={th}>Actions</Th>
               </Tr>
@@ -160,6 +163,7 @@ export default function CoatingLamination() {
                   <Td fontWeight="semibold">{r.name}</Td>
                   {tab === "coating" && <Td fontSize="xs">{r.covers === "outside_gloss" ? "Less the gloss" : "Whole sheet"}</Td>}
                   {t.figures.map(([f]) => <Td key={f} isNumeric fontSize="sm">{r[f]}</Td>)}
+                  {(t.lists || []).map(([f]) => <Td key={f} fontSize="sm" data-testid={`finish-${f}`} color={(r[f] || []).length ? undefined : "gray.500"}>{(r[f] || []).length ? r[f].join(", ") : "None"}</Td>)}
                   {t.items.map(([f, n]) => <Td key={f} fontSize="xs" color={r[n] ? undefined : "gray.500"}>{r[n] || "Not set"}</Td>)}
                   <Td fontSize="xs" maxW="14rem" color={(r.options || []).length ? undefined : "gray.500"}>{optionWords(r)}</Td>
                   <Td><StatusBadge tabs={STATE} status={r.status === 1 ? "active" : "inactive"} /></Td>
@@ -214,6 +218,12 @@ export default function CoatingLamination() {
                   </FormControl>
                 ))}
               </SimpleGrid>
+              {(t.lists || []).map(([f, label, unit, hint]) => (
+                <FormControl key={f} mb={3}>
+                  <CustomFormLabel>{`${label} (${unit})`}</CustomFormLabel>
+                  <Input size="sm" placeholder={hint} aria-label={label} value={form[f]} onChange={(e) => setForm({ ...form, [f]: e.target.value })} />
+                </FormControl>
+              ))}
               <SimpleGrid columns={{ base: 1, md: t.items.length }} spacing={3} mb={3}>
                 {t.items.map(([f, n, label]) => (
                   <FormControl key={f}>

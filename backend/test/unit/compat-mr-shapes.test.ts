@@ -91,10 +91,10 @@ describe('the MR', () => {
     expect(oldMr(mrOf({ status: 'approved' }, [line({ decision: 'approved', issuedQty: 10 })]), {
       personOf, history: [], createdAt: null, updatedAt: null, createdBy: null, job: null, parent: null, itemTypes: new Map(),
     }).mrStatus).toBe('partially_fulfilled');
-    // A Job Material Demand: approved by the system as it is made, so the screens read it as approved from then
+    // A job's demand (systemDemand): approved by the system as it is made, so the screens read it as approved from then
     const extras = { personOf, history: [], createdAt: null, updatedAt: null, createdBy: null, job: null, parent: null, itemTypes: new Map() };
     const jmd = oldMr(mrOf({ status: 'approved', systemDemand: true, number: 'JMD-261107-G' }, [line({ decision: 'approved' })]), extras);
-    expect([jmd.mrStatus, jmd.approvedAt, jmd.approvalComment]).toEqual(['approved', new Date('2026-10-31T05:00:00Z'), 'Made by the system with its Job Card']);
+    expect([jmd.mrStatus, jmd.approvedAt, jmd.approvalComment]).toEqual(['approved', new Date('2026-10-31T05:00:00Z'), 'Made by the system with its job']);
     expect(oldMr(mrOf({ status: 'approved', systemDemand: false }, [line({ decision: 'approved' })]), extras).approvedAt).toBeNull();
   });
 
@@ -173,11 +173,11 @@ describe('words and lists', () => {
     expect(oldMrMessage(own, 'approve')).toBe("You requested MR-2026-0001: only a role with 'Approve own MR' may approve it. Ask another approver, or log in as one.");
     expect(oldMrMessage(own, 'reject')).toBe("You requested MR-2026-0001: only a role with 'Approve own MR' may reject it. To withdraw your own MR, delete it (or cancel it).");
     expect(oldMrMessage('JC-2026-0001 needs 800 paper sheets. MR-2026-0001 already asks 800; this MR asks 800. Raise a supplementary MR for wastage if more sheets are really needed.'))
-      .toBe('Job Card JC-2026-0001 needs 800 sheets of paper. MR-2026-0001 already requests 800; this MR asks 800. Raise a supplementary MR for wastage if more sheets are really needed.');
+      .toBe('JC-2026-0001 needs 800 sheets of paper. MR-2026-0001 already requests 800; this MR asks 800. Raise a supplementary MR for wastage if more sheets are really needed.');
     expect(oldMrMessage('JC-2026-0001 needs 12000 paper sheets. this MR asks 15000. Reduce it to 12000 sheets, or raise a supplementary MR for wastage.'))
-      .toBe('Job Card JC-2026-0001 needs 12,000 sheets of paper. this MR asks 15,000. Reduce it to 12,000 sheets, or raise a supplementary MR for wastage.');
+      .toBe('JC-2026-0001 needs 12,000 sheets of paper. this MR asks 15,000. Reduce it to 12,000 sheets, or raise a supplementary MR for wastage.');
     expect(oldMrMessage('JC-2026-0001 already has MR-2026-0001. For extra material, raise a supplementary MR (with the reason) instead of a second MR.'))
-      .toBe('Job Card JC-2026-0001 already has MR-2026-0001. For extra material, raise a supplementary MR (with the reason) instead of a second MR.');
+      .toBe('JC-2026-0001 already has MR-2026-0001. For extra material, raise a supplementary MR (with the reason) instead of a second MR.');
     expect(oldMrMessage('Something else')).toBe('Something else');
     expect(cannotSubmit('pending_approval')).toBe("Cannot submit MR in 'pending_approval' status. Only draft or rejected MRs can be submitted.");
   });

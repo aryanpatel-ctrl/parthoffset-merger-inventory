@@ -5,7 +5,7 @@ import { Text } from "@chakra-ui/react";
 import ListingLayout from "../../../Admin/layouts/ListingLayout";
 import { usePermission } from "../../../hooks/usePermission";
 import { formatDate, formatNumber } from "../../../shared/doc/format.js";
-import { StatusBadge, StatusTabs } from "../../manufacturing/components/JobSheetParts";
+import { StatusBadge, StatusTabs } from "../../../shared/list/StatusParts";
 
 const TABS = {
   all: { label: "All", color: "#275B9B", statuses: ["draft", "submitted"] },

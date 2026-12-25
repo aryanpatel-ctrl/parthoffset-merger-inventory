@@ -12,6 +12,7 @@ import { mainPlant } from '../../core/org/main-plant';
 import { OrgService } from '../../core/org/org.service';
 import { departments, machines, plants, suppliers } from '../../db/schema';
 import { handCode } from './domain/fields';
+import { assertMachineFree } from './floor-use';
 import { idOf, masterName, optionalText, statusOf, textOf } from '../../common/fields';
 import { OperationCatalogue, operationKindOf, operationKindsOf } from './domain/operations';
 import { costPerHourOf, hoursPerDayOf, minutesOf, mmOf, percentOf, plateSizeOf, rupeesPerHourOf, sheetSizesOf, speedOf, speedUnitOf, wholeOf } from './domain/production-masters';
@@ -315,6 +316,7 @@ export class MachinesService {
     const to = statusOf(status);
     const before = await this.get(ctx, id);
     if (before.status === to) return before;
+    if (to === 0) await assertMachineFree(ctx, id, before.name);
     await ctx.tx.update(machines).set({ status: to, updatedAt: new Date() }).where(eq(machines.id, id));
     await this.audit.record(ctx, { docType: 'MACHINE', docId: id, action: 'update', changes: [{ field: 'status', from: before.status, to }], reason: optionalText(reason, 'Reason') });
     return this.get(ctx, id);

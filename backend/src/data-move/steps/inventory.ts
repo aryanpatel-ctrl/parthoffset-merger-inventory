@@ -150,7 +150,8 @@ const mrStep: Step = {
       const status = deletedMr ? 'draft' : mapStatus(m, 'mr.status', MR_STATUS, mr.mrStatus, mr, at, 'cancelled');
       if (!status) continue;
       const id = m.id('materialrequisitions', mr._id);
-      const jobDocId = mr.jobCard ? m.ref('jobcardgenerates', mr.jobCard, `${at}'s Job Card`) : null;
+      // Job Cards are not moved (manufacturing is built again, 2026-12-24): a job MR keeps its type, with no job document
+      const jobDocId = null;
       const mrType = mr.isReorder ? 'reorder' : mr.mrType === 'supplementary' ? 'supplementary' : mr.jobCard ? 'job' : 'advance';
       const urgency = ['normal', 'high', 'critical'].includes(String(mr.urgencyLevel ?? 'normal')) ? String(mr.urgencyLevel ?? 'normal') : null;
       if (!urgency) m.problems.stop('mr.urgency', `${at}: urgency "${mr.urgencyLevel}" is not normal, high or critical`);

@@ -19,7 +19,8 @@ const shot = async (page, name) => {
   await page.screenshot({ path: path.join(process.env.PW_OUT || "test-results", "screens", `${name}.png`), fullPage: false });
 };
 
-test("Extra material request form: the job's line shows its quantity hint (free, coming, projected)", async ({ page, seed }) => {
+// needs the rebuilt production step (2026-12-24): the line is a Job Card's paper
+test.skip("Extra material request form: the job's line shows its quantity hint (free, coming, projected)", async ({ page, seed }) => {
   const jc = await seed.seedJobCard();
   await page.goto(`/admin/inventory/material-requisition/new?jobCardId=${jc.id}`);
   await expect(page.getByText("From Job Card · enter the extra quantity")).toBeVisible({ timeout: 15_000 });

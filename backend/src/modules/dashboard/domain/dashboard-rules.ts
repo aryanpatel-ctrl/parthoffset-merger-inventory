@@ -4,7 +4,6 @@ import { addDays, DEFAULT_TIME_ZONE } from '../../../common/local-dates';
  * read right, as the current app's Dashboard summary (pending / total per stage, the charts) and its inventory
  * dashboard (approvals waiting, GRNs in QC, low stock) have them, on the platform's own statuses.
  */
-import { JOB_CARD_RUNNING } from '../../production/production-types';
 import { OPEN_RFQ } from '../../purchasing/domain/open-statuses';
 import { MR_IN_REVIEW } from '../../stock/domain/mr-rules';
 
@@ -15,15 +14,13 @@ export const CHART_DAYS = 30;
 /**
  * The order flow's stages: pending (the current app's "not complete") and total (not cancelled). As TEAM's summary
  * counts (2026-12-21 compare): an SOB is pending until complete (waiting for approval too), an ArtWork while pending or
- * with the client (approval_pending; one sent back for correction or rejected is not counted), a Job Card until it is
- * complete
+ * with the client (approval_pending; one sent back for correction or rejected is not counted)
  */
 export const PIPELINE = [
   { key: 'orderReceived', docType: 'OR', right: 'orderreceivedreport_read', pending: ['pending'] },
   { key: 'salesOrderBooking', docType: 'SOB', right: 'salesOrderBooking_read', pending: ['pending', 'pending_approval'] },
   { key: 'artwork', docType: 'AW', right: 'artWork_read', pending: ['pending', 'approval_pending'] },
   { key: 'jobsheet', docType: 'JS', right: 'jobSheetPreparation_read', pending: ['pending'] },
-  { key: 'jobcard', docType: 'JC', right: 'jobcardgenerate_read', pending: JOB_CARD_RUNNING },
 ] as const;
 
 /**
@@ -132,11 +129,11 @@ export const HOME_CARDS: readonly HomeCardDef[] = [
   { key: 'artworksToDesign', group: 'Sales', title: 'ArtWorks to prepare', hint: 'Design and send to the client', tone: 'orange', path: '/admin/art-work', tab: 'pending', docType: 'AW', statuses: ['pending'], rights: ['artWork_read'] },
   { key: 'artworksToCorrect', group: 'Sales', title: 'ArtWorks to correct', hint: 'The client asked for changes or rejected them', tone: 'red', path: '/admin/art-work', tab: 'correction_required', docType: 'AW', statuses: ['correction_required', 'rejected'], rights: ['artWork_read'] },
   { key: 'artworksWithClient', group: 'Sales', title: 'ArtWorks with the client', hint: 'Waiting for the client\'s approval', tone: 'blue', path: '/admin/art-work', tab: 'approval_pending', docType: 'AW', statuses: ['approval_pending'], rights: ['artWork_read'] },
-  { key: 'jobSheetsPending', group: 'Planning', title: 'Job Sheets to complete', hint: 'Complete the sheet to make its Job Card', tone: 'orange', path: '/admin/job-sheet-preparation', docType: 'JS', statuses: ['pending'], rights: ['jobSheetPreparation_read'] },
+  { key: 'jobSheetsPending', group: 'Planning', title: 'Job Sheets to complete', hint: 'Fill in and complete the sheet', tone: 'orange', path: '/admin/job-sheet-preparation', docType: 'JS', statuses: ['pending'], rights: ['jobSheetPreparation_read'] },
   { key: 'stepsWithUs', group: 'Planning', title: 'Plates and dies to send', hint: 'Not sent to the vendor yet, or sent back to us', tone: 'orange', path: '/admin/printing-plate', rights: [] },
   { key: 'stepsWithVendor', group: 'Planning', title: 'Plates and dies with vendors', hint: 'Sent, not received yet', tone: 'blue', path: '/admin/printing-plate', rights: [] },
   { key: 'requisitionsToApprove', group: 'Store', title: 'Requisitions to approve', hint: 'Extra material and purchase requisitions waiting for a decision', tone: 'orange', path: '/admin/inventory/review', rights: ['materialRequisition_approve'] },
-  { key: 'issuesToConfirm', group: 'Store', title: 'Issue slips to confirm', hint: 'Saved as drafts: issue them to post the stock', tone: 'orange', path: '/admin/inventory/material-issue', docType: 'MI', statuses: ['draft'], rights: ['stock_read'] },
+  { key: 'issuesToConfirm', group: 'Store', title: 'Issue slips to confirm', hint: 'Saved as drafts: issue them to post the stock', tone: 'orange', path: '/admin/manufacturing/material-issue', docType: 'MI', statuses: ['draft'], rights: ['stock_read'] },
   { key: 'adjustmentsToApprove', group: 'Store', title: 'Stock adjustments to approve', hint: 'Count differences waiting for approval', tone: 'orange', path: '/admin/inventory/stock-adjustment', docType: 'ADJ', statuses: ['pending_approval'], rights: ['stockAdjustment_read'] },
   { key: 'lowStock', group: 'Store', title: 'Items below reorder level', hint: 'Free stock under its reorder point', tone: 'red', path: '/admin/inventory/material-requisition?view=low', rights: ['stock_read'] },
   { key: 'gateOpen', group: 'Store', title: 'Lorries at the gate', hint: 'Gate entries with no GRN yet', tone: 'orange', path: '/admin/inventory/gate-entry', docType: 'GATE', statuses: ['open'], rights: ['grn_read'] },
@@ -147,9 +144,6 @@ export const HOME_CARDS: readonly HomeCardDef[] = [
   { key: 'grnsInQc', group: 'Quality', title: 'GRNs waiting for QC', hint: 'Received goods in quality inspection: not usable until checked', tone: 'orange', path: '/admin/inventory/quality-check', docType: 'GRN', statuses: ['sent_to_qc'], rights: ['grn_read'] },
   { key: 'readyToDispatch', group: 'Dispatch', title: 'Orders ready to dispatch', hint: 'Produced and not fully dispatched', tone: 'orange', path: '/admin/dispatch', rights: ['dispatch_read'] },
   { key: 'dispatchDrafts', group: 'Dispatch', title: 'Dispatches to send', hint: 'Saved as drafts', tone: 'orange', path: '/admin/dispatch', docType: 'DSP', statuses: ['draft'], rights: ['dispatch_read'] },
-  // Owner 2026-12-03: a card's timer running longer than its plant's longest shift was most likely left running
-  { key: 'stepsToClose', group: 'Production', title: 'Steps to close', hint: 'All their material is taken: open each and press Complete', tone: 'orange', path: '/admin/manufacturing/shop-floor', rights: ['jobcardgenerate_read'] },
-  { key: 'timersLeftRunning', group: 'Production', title: 'Timers left running', hint: 'Running longer than a shift: pause or complete them with their real time', tone: 'red', path: '/admin/manufacturing/machines', rights: ['jobcardgenerate_read'] },
 ];
 
 /** An order's due date: its order date and its days to deliver */

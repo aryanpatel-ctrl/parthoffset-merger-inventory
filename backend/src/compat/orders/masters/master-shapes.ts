@@ -107,6 +107,7 @@ export const oldOrderMode = (m: Row) => ({ id: m.id, name: m.name, status: m.sta
 /** A coating / lamination / binding / pesting: { _id, name, status } (a coating also says whether it needs its own plate) */
 export const oldOption = (o: Row) => ({
   id: o.id, name: o.name, ...(o.kind === 'coating' ? { needsPlate: o.needsPlate } : {}), ...(o.kind === 'lamination' ? { role: o.role ?? null } : {}),
+  ...(o.kind === 'pesting' ? { glueFactor: o.glueFactor ?? null, glueItemId: o.glueItemId ?? null, glueItemName: o.glueItemName ?? null } : {}),
   categoryIds: Array.isArray(o.categoryIds) ? o.categoryIds : [], status: o.status, ...dates(o),
 });
 
@@ -277,6 +278,12 @@ export const oldProduct = (p: Row, { populated = true, prefixes = DEFAULT_CODE_P
     boxStyle: p.boxStyle ?? '',
     boardDirection: p.boardDirection ?? '',
     ups: p.ups ?? null,
+    // Its packing (Rev3 packing by pack size): the packing item and the pieces usually in one pack
+    packingItemId: p.packingItemId ?? null,
+    packingItemName: p.packingItemName ?? null,
+    piecesPerPack: p.piecesPerPack ?? null,
+    // Who made it, by name (one product read); "Not recorded" for one made before makers were kept
+    ...(has(p, 'createdByName') ? { createdBy: { name: p.createdByName ?? 'Not recorded' } } : {}),
     ...(has(p, 'rateChangeReason') ? {
       rateChangeReason: p.rateChangeReason ?? null, rateEffectiveDate: p.rateEffectiveDate ?? null, rateChangeSource: sourceWords(p.rateChangeSource), rateChangeRef: p.rateChangeRef ?? null,
       gsmChangeReason: p.gsmChangeReason ?? null, gsmEffectiveDate: p.gsmEffectiveDate ?? null, gsmChangeSource: sourceWords(p.gsmChangeSource), gsmChangeRef: p.gsmChangeRef ?? null,
@@ -301,6 +308,7 @@ export const productInput = (body: Row) => {
   if (has(body, 'rate')) out.rate = body.rate === '' ? null : body.rate;
   if (has(body, 'boardDirection')) out.boardDirection = body.boardDirection === '' ? null : body.boardDirection;
   if (has(body, 'ups')) out.ups = body.ups === '' || body.ups === null ? null : Number(body.ups);
+  if (has(body, 'piecesPerPack')) out.piecesPerPack = body.piecesPerPack === '' || body.piecesPerPack === null ? null : Number(body.piecesPerPack);
   if (has(body, 'rateChangeReason') && str(body.rateChangeReason).trim()) out.rateChangeReason = body.rateChangeReason;
   if (has(body, 'gsmChangeReason') && str(body.gsmChangeReason).trim()) out.gsmChangeReason = body.gsmChangeReason;
   return out;

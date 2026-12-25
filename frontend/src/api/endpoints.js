@@ -91,12 +91,6 @@ export const ENDPOINTS = {
     BY_ART_WORK: (artWorkId) => `/job-sheet-preparation/by-art-work/${artWorkId}`,
   },
 
-  // Job Card Scheduling
-  JOB_CARD_GENERATE: {
-    ...createCrudEndpoints('/job-card-generate'),
-    BY_JOB_SHEET: (jobSheetId) => `/job-card-generate/by-job-sheet/${jobSheetId}`,
-    FULL_DETAILS: (id) => `/job-card-generate/${id}/full-details`,
-  },
 
   // Paper
   PAPER: createCrudEndpoints('/paper'),

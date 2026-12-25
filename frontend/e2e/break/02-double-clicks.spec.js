@@ -249,22 +249,18 @@ test("QC: burst on Complete QC → one QC entry; then burst on Post to stock →
 
 test("Material Issue: burst on Confirm Issue → one issue, stock out once", async ({ page, admin, apiAs, seed, guard }) => {
   await seed.seedStock({ itemName: "Burst issue kraft", quantity: 100, rate: 10, unit: "Kg", batchNumber: "BU1" });
-  const jc = await seed.seedJobCard();
-  const mrId = idOf(await admin.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, mrType: "supplementary", supplementaryReason: { category: "wastage", text: "extra for the e2e run" }, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "Burst issue kraft", quantity: 30, unit: "Kg" }] }));
+  const mrId = idOf(await admin.post("/inventory/material-requisition", { origin: "advance_purchase", purpose: { category: "safety_stock", text: "for the e2e run" }, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "Burst issue kraft", quantity: 30, unit: "Kg" }] }));
   await admin.post(`/inventory/material-requisition/${mrId}/submit`);
   await (await apiAs(seed.approver.token)).post(`/inventory/material-requisition/${mrId}/approve`, { comment: "approved for the burst" });
-  await seed.jobCardStage(jc.id, "submitted"); // Material goes to a job submitted to production (F3)
-  await page.goto("/admin/inventory/material-issue/new");
-  await page.getByRole("button", { name: "Select Job Card", exact: true }).click();
-  await page.getByRole("menuitem", { name: jc.jobCardNo }).click();
-  // The job has its Job Material Demand too: the extra request is picked
+  await page.goto("/admin/manufacturing/material-issue/new");
+  // Every approved MR with items left is offered (the Job Card picker went with the Job Card, 2026-12-24)
   await page.getByRole("button", { name: "Select MR" }).click();
   await page.getByRole("menuitem", { name: /^MR-/ }).click();
   await page.getByRole("button", { name: "Select Person" }).click();
   await page.getByRole("menuitem", { name: /E2E Admin/ }).click();
   await page.getByRole("row", { name: /Burst issue kraft/ }).getByRole("spinbutton").fill("10");
   await burst(page.getByRole("button", { name: "Confirm Issue" }));
-  await expect(page).toHaveURL(/\/inventory\/material-issue\/[0-9a-f]{24}$/);
+  await expect(page).toHaveURL(/\/manufacturing\/material-issue\/[0-9a-f]{24}$/);
   await settle(page);
   const all = rowsOf(await admin.get("/inventory/material-issue", { limit: 50 })).filter((i) => String(i.materialRequisition?._id || i.materialRequisition) === mrId && i.issueStatus !== "cancelled");
   expect(all, "issues after a burst on Confirm Issue").toHaveLength(1);

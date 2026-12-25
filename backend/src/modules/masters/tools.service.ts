@@ -7,7 +7,8 @@ import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
-import { clients, products, suppliers, tools } from '../../db/schema';
+import { clients, documents, products, suppliers, toolMoves, tools, users } from '../../db/schema';
+import { TOOL_MOVES, ToolMove, checkMove, conditionLabel, moveOf, usesOf } from './domain/tool-cycle';
 import { handCode } from './domain/fields';
 import { idOf, masterName, optionalText, statusOf, textOf } from '../../common/fields';
 import { TOOL_KINDS, ToolKind, toolKindOf, upsOf } from './domain/production-masters';
@@ -30,10 +31,26 @@ export interface ToolInput {
   dieTypeId?: string | null;
   reference?: string | null;
   remark?: string | null;
+  /** A die's drawing revision, a plate set's version */
+  revision?: string | null;
+  /** Where it is kept in the tooling store */
+  location?: string | null;
   reason?: string;
 }
 
-const FIELDS = ['name', 'clientId', 'productId', 'artworkNumber', 'supplierId', 'ups', 'dieType', 'dieTypeId', 'reference', 'remark'] as const;
+/** A move of the tool cycle: to which operation and document it is issued (or to a vendor), the uses a return adds, why */
+export interface ToolMoveInput {
+  issuedTo?: string | null;
+  docId?: string | null;
+  supplierId?: string | null;
+  uses?: unknown;
+  note?: string | null;
+}
+
+/** Tools are Ready once received and once back from a job (owner 2026-12-25: received means ready); on, both go To Inspect first (the PDF's cycle) */
+export const TOOL_RECEIVED_INSPECTION = 'tools.received_inspection';
+
+const FIELDS = ['name', 'clientId', 'productId', 'artworkNumber', 'supplierId', 'ups', 'dieType', 'dieTypeId', 'reference', 'remark', 'revision', 'location'] as const;
 /** An offset die's type as Master › Reasons names it now */
 const dieTypeSql = sql<string | null>`(select r.label from reasons r where r.id = ${qualified(tools.dieTypeId)})`;
 
@@ -90,6 +107,7 @@ export class ToolsService {
     return {
       name, clientId, productId, artworkNumber, supplierId, ups: upsOf(pick('ups', before?.ups ?? null)), dieTypeId, dieType: die === undefined ? before?.dieType ?? null : die?.label ?? null,
       reference: optionalText(pick('reference', before?.reference ?? null), 'Reference', 100), remark: optionalText(pick('remark', before?.remark ?? null), 'Remark', 500),
+      revision: optionalText(pick('revision', before?.revision ?? null), 'The revision', 30), location: optionalText(pick('location', before?.location ?? null), 'The location', 100),
     };
   }
 
@@ -107,7 +125,9 @@ export class ToolsService {
     await this.assertCodeFree(ctx, kind, code);
     const v = await this.values(ctx, kind, input);
     const { dieType: _d, ...cols } = v;
-    const [row] = await ctx.tx.insert(tools).values({ tenantId: ctx.tenantId, kind, code, ...cols, sourceStepId, createdBy: ctx.userId }).returning({ id: tools.id });
+    const condition = (await this.settings.get<boolean>(ctx, TOOL_RECEIVED_INSPECTION)).value ? 'inspect' : 'ready';
+    const [row] = await ctx.tx.insert(tools).values({ tenantId: ctx.tenantId, kind, code, ...cols, condition, sourceStepId, createdBy: ctx.userId }).returning({ id: tools.id });
+    await this.moved(ctx, row.id, { action: 'registered', fromCondition: null, toCondition: condition, docId: sourceStepId });
     await this.audit.record(ctx, {
       docType: 'TOOL', docId: row.id, action: 'create',
       changes: [{ field: 'kind', from: null, to: kind }, { field: 'code', from: null, to: code }, { field: 'name', from: null, to: v.name }, ...(sourceStepId ? [{ field: 'sourceStepId', from: null, to: sourceStepId }] : [])],
@@ -128,14 +148,88 @@ export class ToolsService {
     return this.get(ctx, id);
   }
 
-  /** Active (1) or inactive (0, worn out or lost: never reused again) */
+  /**
+   * Active (1) or inactive (0: retired, an obsolete revision, worn out or lost; never reused again). Retired from the
+   * store only (an issued tool is returned first); brought back, it is inspected before it is used
+   */
   async setStatus(ctx: Ctx, id: string, status: unknown, reason?: string) {
     const to = statusOf(status);
-    const before = await this.get(ctx, id);
-    if (before.status === to) return before;
-    await ctx.tx.update(tools).set({ status: to, updatedAt: new Date() }).where(eq(tools.id, id));
-    await this.audit.record(ctx, { docType: 'TOOL', docId: id, action: 'update', changes: [{ field: 'status', from: before.status, to }], reason: optionalText(reason, 'Reason') });
+    const before = await this.locked(ctx, id);
+    if (before.status === to) return this.get(ctx, id);
+    const note = optionalText(reason, 'Reason');
+    const move: ToolMove = to === 0 ? 'retire' : 'reinstate';
+    if (to === 0 && before.condition === 'issued') throw new DomainError(`${before.code} is issued: it is returned before it is retired`, 409);
+    const condition = to === 0 ? 'retired' : TOOL_MOVES.reinstate.to;
+    await ctx.tx.update(tools).set({ status: to, condition, updatedAt: new Date() }).where(eq(tools.id, id));
+    await this.moved(ctx, id, { action: move, fromCondition: before.condition, toCondition: condition, note });
+    await this.audit.record(ctx, { docType: 'TOOL', docId: id, action: 'update', changes: [{ field: 'status', from: before.status, to }, { field: 'condition', from: before.condition, to: condition }], reason: note });
     return this.get(ctx, id);
+  }
+
+  private async locked(ctx: Ctx, id: string) {
+    const [t] = await ctx.tx.select({ id: tools.id, code: tools.code, kind: tools.kind, status: tools.status, condition: tools.condition, usageCount: tools.usageCount, outOrderId: tools.outOrderId })
+      .from(tools).where(eq(tools.id, id)).for('update').limit(1);
+    if (!t) throw new DomainError('Tool not found', 404);
+    return t;
+  }
+
+  private async moved(ctx: Ctx, toolId: string, m: { action: ToolMove | 'registered'; fromCondition: string | null; toCondition: string; issuedTo?: string | null; docId?: string | null; supplierId?: string | null; uses?: number | null; note?: string | null }) {
+    // Its own moment (clock_timestamp, not the transaction's now()): two moves of one save keep their order (return, then damaged)
+    await ctx.tx.insert(toolMoves).values({ tenantId: ctx.tenantId, toolId, ...m, by: ctx.userId, at: sql`clock_timestamp()` });
+  }
+
+  /**
+   * A move of the tool cycle (the PDF: Inspect > Ready > Issued > Returned > Inspect): issued to an operation (words
+   * and / or its document) or to a vendor (it stays visible as at that vendor until it is returned); returned with its
+   * uses (usage count); inspected OK (Ready) or damaged (blocked); repaired (to be inspected again). Retire and bring
+   * back are the tool's status (setStatus)
+   */
+  async move(ctx: Ctx, id: string, action: unknown, input: ToolMoveInput = {}) {
+    const move = moveOf(action);
+    if (move === 'retire' || move === 'reinstate') return this.setStatus(ctx, id, move === 'retire' ? 0 : 1, input.note ?? undefined);
+    const t = await this.locked(ctx, id);
+    const note = optionalText(input.note, 'The note', 500);
+    const inspect = move === 'return' ? !!(await this.settings.get<boolean>(ctx, TOOL_RECEIVED_INSPECTION)).value : true;
+    const to = checkMove(t.code, t.condition, move, note, inspect);
+    const changes: { field: string; from: unknown; to: unknown }[] = [{ field: 'condition', from: t.condition, to }];
+    let set: Partial<typeof tools.$inferInsert> = { condition: to, updatedAt: new Date() };
+    let issuedTo: string | null = null; let docId: string | null = null; let supplierId: string | null = null; let uses: number | null = null;
+    if (move === 'issue') {
+      issuedTo = optionalText(input.issuedTo, 'Issued to', 200);
+      docId = input.docId ? idOf(input.docId, 'document') : null;
+      supplierId = input.supplierId ? idOf(input.supplierId, 'vendor') : null;
+      if (!issuedTo && !docId && !supplierId) throw new DomainError(`Say what ${t.code} is issued to: the operation, its job or the vendor`, 422);
+      let docLabel: string | null = null;
+      if (docId) {
+        const [d] = await ctx.tx.select({ number: documents.number }).from(documents).where(eq(documents.id, docId)).limit(1);
+        if (!d) throw new DomainError('Document not found', 404);
+        docLabel = d.number;
+      }
+      const vendor = supplierId ? await this.suppliers.vendor(ctx, supplierId) : null;
+      issuedTo = issuedTo ?? [docLabel, vendor?.name].filter(Boolean).join(', ');
+      const now = new Date();
+      set = { ...set, issuedTo, issuedDocId: docId, issuedAt: now, ...(vendor ? { outSupplierId: vendor.id, outSince: now } : {}) };
+      changes.push({ field: 'issuedTo', from: null, to: issuedTo });
+    } else if (move === 'return') {
+      uses = usesOf(input.uses);
+      set = { ...set, issuedTo: null, issuedDocId: null, issuedAt: null, usageCount: t.usageCount + uses, ...(t.outOrderId ? {} : { outSupplierId: null, outSince: null }) };
+      changes.push({ field: 'usageCount', from: t.usageCount, to: t.usageCount + uses });
+    }
+    await ctx.tx.update(tools).set(set).where(eq(tools.id, id));
+    await this.moved(ctx, id, { action: move, fromCondition: t.condition, toCondition: to, issuedTo, docId, supplierId, uses, note });
+    await this.audit.record(ctx, { docType: 'TOOL', docId: id, action: 'update', changes, reason: note ?? `${TOOL_MOVES[move].label}: ${conditionLabel(to)}` });
+    return this.get(ctx, id);
+  }
+
+  /** The tool's cycle so far, newest first: each move with who, when, to what and the uses */
+  async moves(ctx: Ctx, id: string) {
+    const rows = await ctx.tx.select({
+      id: toolMoves.id, action: toolMoves.action, fromCondition: toolMoves.fromCondition, toCondition: toolMoves.toCondition, issuedTo: toolMoves.issuedTo,
+      docId: toolMoves.docId, docNumber: documents.number, supplierId: toolMoves.supplierId, supplierName: suppliers.name, uses: toolMoves.uses, note: toolMoves.note,
+      by: toolMoves.by, byName: users.name, at: toolMoves.at,
+    }).from(toolMoves).leftJoin(documents, eq(documents.id, toolMoves.docId)).leftJoin(suppliers, eq(suppliers.id, toolMoves.supplierId)).leftJoin(users, eq(users.id, toolMoves.by))
+      .where(eq(toolMoves.toolId, id)).orderBy(desc(toolMoves.at), desc(toolMoves.id));
+    return rows.map((r) => ({ ...r, label: r.action === 'registered' ? 'Registered' : TOOL_MOVES[r.action as ToolMove].label, conditionLabel: conditionLabel(r.toCondition) }));
   }
 
   /**
@@ -161,7 +255,7 @@ export class ToolsService {
     const row = { ...found.t, dieType: found.dieType };
     const names = await this.names(ctx, [row]);
     const { tenantId: _t, createdBy: _c, ...rest } = row;
-    return { ...rest, kind: row.kind as ToolKind, kindLabel: TOOL_KINDS[row.kind as ToolKind].label, ...names.get(row.id) };
+    return { ...rest, kind: row.kind as ToolKind, kindLabel: TOOL_KINDS[row.kind as ToolKind].label, conditionLabel: conditionLabel(row.condition), ...names.get(row.id) };
   }
 
   /** The client, product and vendor names of these tools */
@@ -189,7 +283,7 @@ export class ToolsService {
     const numbers = [...new Set(f.artworkNumbers.map((n) => n.trim().toLowerCase()).filter(Boolean))];
     const productIds = [...new Set(f.productIds.filter(Boolean))];
     if (!productIds.length && !numbers.length) return [];
-    const rows = await ctx.tx.select({ id: tools.id, kind: tools.kind, code: tools.code, name: tools.name, productId: tools.productId, artworkNumber: tools.artworkNumber, ups: tools.ups, createdAt: tools.createdAt })
+    const rows = await ctx.tx.select({ id: tools.id, kind: tools.kind, code: tools.code, name: tools.name, productId: tools.productId, artworkNumber: tools.artworkNumber, ups: tools.ups, condition: tools.condition, createdAt: tools.createdAt })
       .from(tools).where(and(eq(tools.status, 1), or(
         productIds.length ? inArray(tools.productId, productIds) : undefined,
         numbers.length ? inArray(sql`lower(${tools.artworkNumber})`, numbers) : undefined,
@@ -210,9 +304,10 @@ export class ToolsService {
     const rows = await ctx.tx.select({
       id: tools.id, kind: tools.kind, code: tools.code, name: tools.name, clientId: tools.clientId, productId: tools.productId, artworkNumber: tools.artworkNumber,
       supplierId: tools.supplierId, ups: tools.ups, dieType: dieTypeSql, dieTypeId: tools.dieTypeId, status: tools.status, sourceStepId: tools.sourceStepId,
+      condition: tools.condition, usageCount: tools.usageCount, revision: tools.revision, location: tools.location, issuedTo: tools.issuedTo, issuedAt: tools.issuedAt,
     }).from(tools).where(where).orderBy(asc(tools.kind), asc(tools.code)).limit(paging.limit).offset(paging.offset);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(tools).where(where);
     const names = await this.names(ctx, rows);
-    return paged(rows.map((r) => ({ ...r, ...names.get(r.id) })), total, paging);
+    return paged(rows.map((r) => ({ ...r, conditionLabel: conditionLabel(r.condition), ...names.get(r.id) })), total, paging);
   }
 }

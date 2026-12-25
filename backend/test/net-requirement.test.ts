@@ -15,7 +15,6 @@ import { ProjectedStockService } from '../src/modules/stock/projected-stock.serv
 import { ReorderService } from '../src/modules/stock/reorder.service';
 import { ReservationService } from '../src/modules/stock/reservation.service';
 import { StockLedgerService } from '../src/modules/stock/stock-ledger.service';
-import { PlanningService } from '../src/modules/planning/planning.service';
 import { RfqService } from '../src/modules/purchasing/rfq.service';
 import { buyingSetup, registerTestJob } from './fixtures/purchasing';
 import { startApp } from './helpers';
@@ -115,8 +114,6 @@ describe('what a job MR line asks to buy', () => {
 describe('floor material: the factory owns the purchase, the job only states its need', () => {
   const floor = () => s.inT((ctx) => app.get(ItemsService).update(ctx, s.t.ink, { stockSection: 'floor' }));
   const list = async () => (await s.inT((ctx) => app.get(ReorderService).low(ctx, 'all', {}))).rows.filter((r) => r.itemId === s.t.ink);
-  /** Material Planning's proposals for the ink (what replaced the Buying List) */
-  const proposed = async () => (await s.inT((ctx) => app.get(PlanningService).run(ctx, { companyId: s.t.companyId }), 'nita')).proposals.filter((p) => p.itemId === s.t.ink);
 
   test('a job line never goes to RFQ: it says what is on the Buying List; ten jobs are one row there', async () => {
     await floor();
@@ -127,6 +124,28 @@ describe('floor material: the factory owns the purchase, the job only states its
     const rows = await list();
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ fromJobs: true, suggestedQty: 8, isLow: true });
+  });
+
+  test('a stock MR made from the Buying List buys for the short jobs (pegged): what comes is held for them, even a line the reviewer chose to buy', async () => {
+    await floor();
+    const a = await jobMr(5); const b = await jobMr(3);
+    // The reviewer chose for a: buy all 5, take nothing from stock (Review › Stock ▸)
+    await owner.query('update mr_lines set buy_qty = 5 where id = $1', [a.lines[0].id]);
+    const stockMr = await s.inT((ctx) => mrs().create(ctx, { mrType: 'advance', plantId: s.t.ahd, purposeCategory: 'reorder_level', purpose: 'Low stock', lines: [{ itemId: s.t.ink, quantity: 10 }] }), 'ravi');
+    await s.inT((ctx) => mrs().pegForJobs(ctx, stockMr.id, [stockMr.lines[0].id]), 'ravi');
+    const pegs = (await owner.query('select demand_line_id, seq, quantity from mr_line_pegs where supply_line_id = $1 order by seq', [stockMr.lines[0].id])).rows;
+    // Each short job line, in hold order, for what it is short; the 2 over stay plain stock
+    expect(pegs.map((p) => [p.demand_line_id, p.seq, Number(p.quantity)])).toEqual([[a.lines[0].id, 1, 5], [b.lines[0].id, 2, 3]]);
+    // Made again it adds nothing: what is coming for them already covers them
+    await s.inT((ctx) => mrs().pegForJobs(ctx, stockMr.id, [stockMr.lines[0].id]), 'ravi');
+    expect((await owner.query('select count(*)::int as n from mr_line_pegs where supply_line_id = $1', [stockMr.lines[0].id])).rows[0].n).toBe(2);
+    // Its 10 received: a holds its 5 (its own through the peg, though it takes nothing from free stock), b its 3, 2 free
+    await stock(10);
+    const spy = vi.spyOn(app.get(ProcurementHooks), 'received').mockImplementation(async (_ctx, ids) => new Map(ids.filter((id) => id === stockMr.lines[0].id).map((id) => [id, 10])));
+    try {
+      expect(await figures(a.id)).toMatchObject({ reserved: 5, short: 0 });
+      expect(await figures(b.id)).toMatchObject({ reserved: 3, short: 0 });
+    } finally { spy.mockRestore(); }
   });
 
   test('a job\'s re-order line is a job\'s need too: bought and its goods gone, its original MR closed, the item is still on the list', async () => {
@@ -140,23 +159,6 @@ describe('floor material: the factory owns the purchase, the job only states its
     try {
       expect((await list()).map((r) => r.suggestedQty)).toEqual([5]);
     } finally { spy.mockRestore(); }
-  });
-
-  test('Material Planning proposes the floor item once; its Purchase Requisition goes to RFQ; the job lines say what covers them, nothing is asked twice', async () => {
-    await floor();
-    const a = await jobMr(5);
-    const buy = (await proposed()).filter((p) => p.action === 'buy');
-    expect(buy.map((p) => p.quantity)).toEqual([5]);
-    const mr = await s.inT(async (ctx) => app.get(PlanningService).requisition(ctx, await s.who('ravi'), buy.map((p) => p.id)), 'ravi');
-    expect(mr).toMatchObject({ mrType: 'advance', status: 'pending_approval' });
-    expect(mr.lines[0]).toMatchObject({ itemId: s.t.ink, quantity: 5 });
-    // Asked: the next run buys nothing more
-    expect((await proposed()).filter((p) => p.action === 'buy')).toEqual([]);
-    await s.inT(async (ctx) => app.get(PlanningService).decide(ctx, await s.who('meena'), mr.id, 'approve'), 'meena');
-    const rfq = await s.inT(async (ctx) => rfqs().create(ctx, { plantId: s.t.ahd, lines: [{ mrLineId: mr.lines[0].id }], suppliers: [s.t.local], paymentTerms: 'net_30', quoteDeadline: inDays(5) }, await s.who('nita')), 'nita');
-    const f = await figures(a.id);
-    expect(f).toMatchObject({ coming: 5, onBuyingList: 0, toRfq: 0 });
-    expect(f.comingOn).toEqual([rfq.number]);
   });
 
   test('with a Reorder Quantity the row asks that lot, and an item with a rule shows once', async () => {

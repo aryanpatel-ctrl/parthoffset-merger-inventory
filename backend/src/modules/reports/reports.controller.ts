@@ -109,13 +109,6 @@ export class ReportsController {
     await send(res, progressSheet(stage, localToday(timeZone)), page.data);
   }
 
-  /** ?jobCardId, or jobSheetId, or orderId (its latest live Job Card) */
-  @Get('product-progress/job-card-track')
-  @RequirePermission(PROGRESS_READ)
-  async jobCardTrack(@Auth() who: Principal, @Query() query: { jobCardId?: string; jobSheetId?: string; orderId?: string }) {
-    return ok('Job card process track fetched successfully', await this.run(who, (ctx) => this.progress.jobCardTrack(ctx, query, scopeOfAny(who, [PROGRESS_READ]))));
-  }
-
   @Get('product-progress/:orderId')
   @RequirePermission(PROGRESS_READ)
   async productDetail(@Auth() who: Principal, @Param('orderId', ParseUUIDPipe) orderId: string) {

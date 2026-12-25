@@ -29,7 +29,7 @@
  *   POST /create-user    { name, permissions: [the current app's keys] } → { id, name, token, permissions }
  *   POST /grant          { userId, permissions, remove? } → { permissions } (the user's roles' rights, current keys)
  *   POST /set-password   { userId, password, temporary? } → { ok } (platform only: a known password for the sign-in tests)
- *   POST /seed-order-masters, POST /seed-job-card { sheets? }, POST /seed-floor-job, POST /set-machine-status: the order flow's masters, a real Job Card, a job ready for the floor (scripts/e2e-seed-orders.mjs)
+ *   POST /seed-order-masters, POST /seed-job-sheet { sheets? }, POST /set-machine-status: the order flow's masters, a complete Job Sheet, a machine's status (scripts/e2e-seed-orders.mjs)
  *   the inventory ones (/seed-stock, /seed-bin, /age-po, /seed-item-stock, /set-setting, /seed-list-docs: the list
  *   buttons' documents in given statuses): scripts/e2e-s2-control.mjs; one not built answers 501 (docs/compat-routes.md)
  *
@@ -122,7 +122,13 @@ process.on('SIGINT', () => stop(0));
 
 try {
   const { runMigrations } = requirePlatform('./dist/db/migrate.js');
-  await runMigrations({ ownerUrl: withDatabase(ADMIN_URL, dbName), appRole: APP_ROLE, extraGrants: ['truncate'] });
+  // One shard migrates at a time (2026-12-25): every migration runs in one transaction, and three from scratch at once
+  // (0325 drops 53 tables) overflow Postgres's shared lock table ("out of shared memory", max_locks_per_transaction)
+  await admin(async (c) => {
+    await c.query(`select pg_advisory_lock(hashtext('e2e-platform-migrate'))`);
+    try { await runMigrations({ ownerUrl: withDatabase(ADMIN_URL, dbName), appRole: APP_ROLE, extraGrants: ['truncate'] }); }
+    finally { await c.query(`select pg_advisory_unlock(hashtext('e2e-platform-migrate'))`); }
+  });
   const { loadEnv } = requirePlatform('./dist/config/env.js');
   const { createApp } = requirePlatform('./dist/main.js');
   // Built from scratch: nothing inherited (no DATABASE_URL, no mail or WhatsApp settings), no .env read
@@ -241,7 +247,7 @@ try {
       return { ok: true };
     }),
   };
-  // Orders and production (S3): /seed-order-masters, /seed-job-card (scripts/e2e-seed-orders.mjs)
+  // Orders and production (S3): /seed-order-masters, /seed-job-sheet (scripts/e2e-seed-orders.mjs)
   Object.assign(handlers, orderSeeds({ requirePlatform, app, asAdmin, legacyId }));
   // Phase S2's (inventory) endpoints: scripts/e2e-s2-control.mjs
   const { s2Handlers } = await import('./e2e-s2-control.mjs');
@@ -251,7 +257,7 @@ try {
   });
   Object.assign(handlers, s2.handlers);
   afterSeed.push(...s2.afterSeed);
-  const NOT_YET = ['/seed-stock', '/seed-bin', '/seed-job-card', '/seed-order-masters', '/age-po', '/seed-item-stock', '/set-setting', '/seed-list-docs'].filter((p) => !Object.keys(handlers).some((h) => h.endsWith(` ${p}`)));
+  const NOT_YET = ['/seed-stock', '/seed-bin', '/seed-order-masters', '/age-po', '/seed-item-stock', '/set-setting', '/seed-list-docs'].filter((p) => !Object.keys(handlers).some((h) => h.endsWith(` ${p}`)));
 
   const readJson = (req) => new Promise((resolve, reject) => {
     let raw = '';

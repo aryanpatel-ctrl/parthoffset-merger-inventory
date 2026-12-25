@@ -6,7 +6,8 @@ import { test, expect, API } from "./fixtures";
 
 const CONTROL = API.replace(/:(\d+)$/, (_, port) => `:${Number(port) + 1}`);
 
-test("A session that ends while a page is open: sign in again over the page, what was typed is kept", async ({ pageAs, seed }) => {
+// its page (Downtime Analysis) was removed with manufacturing (2026-12-24): needs a kept page on the platform's own loader
+test.skip("A session that ends while a page is open: sign in again over the page, what was typed is kept", async ({ pageAs, seed }) => {
   const user = await seed.createUser({ name: "Session User", permissions: ["jobcardgenerate_read"] });
   const password = "Session#2026pass";
   expect((await (await seed.control.post(`${CONTROL}/set-password`, { data: { userId: user.id, password } })).json()).ok).toBe(true);

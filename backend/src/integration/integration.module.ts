@@ -7,7 +7,6 @@ import { ArtworkModule } from '../modules/artwork/artwork.module';
 import { PurchasingModule } from '../modules/purchasing/purchasing.module';
 import { ReceivingModule } from '../modules/receiving/receiving.module';
 import { StockModule } from '../modules/stock/stock.module';
-import { PlanningModule } from '../modules/planning/planning.module';
 import { CompanyProfileService } from './company-profile.service';
 import { FILE_STORE, fileStoreFor } from './files/file-store';
 import { FilesController } from './files/files.controller';
@@ -33,7 +32,7 @@ import { WHATSAPP_TRANSPORT, whatsAppTransportFor } from './whatsapp/whatsapp-tr
  * modules' events and reads their records; it writes only its own.
  */
 @Module({
-  imports: [PurchasingModule, ReceivingModule, ArtworkModule, StockModule, PlanningModule],
+  imports: [PurchasingModule, ReceivingModule, ArtworkModule, StockModule],
   controllers: [MessagesController, PublicPoController, PoSupplierLinkController, FilesController, WhatsAppWebhookController],
   providers: [
     { provide: MAIL_TRANSPORT, inject: [ENV], useFactory: (env: Env) => mailTransportFor(env) },

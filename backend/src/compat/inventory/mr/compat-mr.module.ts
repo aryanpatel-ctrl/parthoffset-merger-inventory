@@ -3,7 +3,6 @@ import { MastersModule } from '../../../modules/masters/masters.module';
 import { StockModule } from '../../../modules/stock/stock.module';
 import { ProductionModule } from '../../../modules/production/production.module';
 import { CompatMrActivityController, CompatMrController } from './compat-mr.controller';
-import { CompatOrderIncreaseController } from './compat-order-increase.controller';
 
 /**
  * Phase S2, mr: material requisitions and Inventory › Review (/inventory/material-requisition), and the MR's activity
@@ -12,7 +11,7 @@ import { CompatOrderIncreaseController } from './compat-order-increase.controlle
  */
 @Module({
   imports: [StockModule, MastersModule, ProductionModule],
-  controllers: [CompatMrController, CompatMrActivityController, CompatOrderIncreaseController],
+  controllers: [CompatMrController, CompatMrActivityController],
   providers: [],
 })
 export class CompatMrModule {}

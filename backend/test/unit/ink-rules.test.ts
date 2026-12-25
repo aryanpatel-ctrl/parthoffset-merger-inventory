@@ -1,10 +1,10 @@
 /**
  * The ink calculator's rules, no database: a plate's name (Pantone, process, a cutting shape), the Kg of a job, the same
- * ink on both sides, a press minimum, printers' marks left out, and where the PDF and the Job Card differ.
+ * ink on both sides, a press minimum, and printers' marks left out.
  */
 import { describe, expect, test } from 'vitest';
 import { inWholePacks, packSizeOf } from '../../src/modules/masters/domain/item-types';
-import { gsmOfPaper, InkPlate, inkOfPlates, inPrintOrder, kgOfGrams, pantoneNameOf, pantoneNamesOf, plateOf, platesAgainstCard, DEFAULT_INK_RATES, unreadSides, unreadWords } from '../../src/modules/production/domain/ink-rules';
+import { gsmOfPaper, InkPlate, inkOfPlates, inPrintOrder, kgOfGrams, pantoneNameOf, pantoneNamesOf, plateOf, DEFAULT_INK_RATES } from '../../src/modules/production/domain/ink-rules';
 import { plateOfTiff } from '../../src/modules/production/domain/plate-tiff';
 import { issueOrderOf, takenFrom } from '../../src/modules/stock/domain/storage-policy-rules';
 
@@ -122,26 +122,6 @@ describe('whole packs', () => {
     expect(packSizeOf({ itemType: 'ink', attributes: { packing: '1 Kg' } })).toBeNull();
     expect(packSizeOf({ itemType: 'ink', attributes: {} })).toBeNull();
     expect(packSizeOf({ itemType: 'paper', attributes: { packing: '100' } })).toBeNull();
-  });
-});
-
-describe('the PDF against the Job Card', () => {
-  test('each difference is said; marks do not count as a colour', () => {
-    const plates = [plateOf('Cyan', 5, 0.25), plateOf('Magenta', 0.01, 0.25)];
-    expect(platesAgainstCard('front', plates, { c: true, m: false })).toEqual([]);
-    expect(platesAgainstCard('front', plates, { m: true })).toEqual(['The front PDF prints Cyan, which the Job Card doesn\'t ask', 'The Job Card prints Magenta on the front, which its PDF doesn\'t have']);
-    // One line a side (owner 2026-12-04), not one a colour
-    const cmyk = ['Cyan', 'Magenta', 'Yellow', 'Black'].map((name) => plateOf(name, 40, 0.25));
-    expect(platesAgainstCard('back', cmyk, {})).toEqual(['The back PDF prints Cyan, Magenta, Yellow and Black, but the Job Card prints nothing on the back']);
-  });
-});
-
-describe('a printed side with no PDF read (its ink is estimated, not measured)', () => {
-  test('each side its SOBs print with no PDF read, with what prints there; a side read or printing nothing is none', () => {
-    const sobs = [{ number: 'SOB-5', front: { colors: { c: true, k: true } }, back: { colors: { k: true } } }, { number: 'SOB-6', front: { colors: {}, pantoneInkIds: ['p1', 'p2'] }, back: null }];
-    expect(unreadSides(sobs, { front: true, back: false })).toEqual([{ side: 'back', printed: ['SOB-5: K'] }]);
-    expect(unreadWords(unreadSides(sobs, { front: false, back: false }))).toBe('the front has no PDF read (SOB-5: C K, SOB-6: 2 Pantone); the back has no PDF read (SOB-5: K)');
-    expect(unreadSides([{ number: 'SOB-7', front: { colors: { m: true } }, back: { colors: {} } }], { front: true, back: false })).toEqual([]);
   });
 });
 

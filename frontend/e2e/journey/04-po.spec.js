@@ -271,7 +271,8 @@ test("Supplier renamed after the PO was sent: the PO page, the PO list and the P
   });
 });
 
-test("Paper PO line in Ream: 2 Ream at ₹4,750 = ₹9,500 on the PO; received 2 Ream → 1,000 Sheets in stock at ₹9.50 a sheet", async ({ team, admin, seed }) => {
+// needs the rebuilt production step (2026-12-24): the Sheets MR is a Job Card's paper
+test.skip("Paper PO line in Ream: 2 Ream at ₹4,750 = ₹9,500 on the PO; received 2 Ream → 1,000 Sheets in stock at ₹9.50 a sheet", async ({ team, admin, seed }) => {
   test.info().annotations.push({ type: "proves", description: "Buying in Ream and stocking in Sheets: the PO shows Ream and its money, the receipt converts through the paper master (500 sheets a ream) and the value is unchanged." });
   const p = { requester: await team.api("requester"), approver: await team.api("approver"), buyer: await team.api("buyer") };
   const jc = await seed.seedJobCard({ sheets: 1000 });

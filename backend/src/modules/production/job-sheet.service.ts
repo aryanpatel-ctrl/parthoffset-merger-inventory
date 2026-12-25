@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { holdRefusal } from '../sales/domain/holds';
-import { MIN_REASON } from '../../core/documents/lifecycle';
 import { likeText } from '../../common/like';
 import { Injectable } from '@nestjs/common';
-import { fingerprintProblems } from '../artwork/artwork-fingerprint.service';
+import { changeProblems, fingerprintProblems, lockProblems } from '../artwork/artwork-fingerprint.service';
+import { ARTWORK_LOCK_REQUIRED } from '../artwork/artwork.service';
 import { and, asc, desc, eq, ilike, inArray, ne, or, sql } from 'drizzle-orm';
 import { qualified } from '../../db/sql-helpers';
 import { dateRangeOf, idsOf, ListFilterQuery, localDayOf, oneOf, onLocalDays, statusesOf } from '../../common/list-filters';
@@ -20,7 +20,6 @@ import { Ctx } from '../../db/db.service';
 import { artworks, companies, documents, items, jobSheetBatches, jobSheetPendingClosures, jobSheetRows, jobSheets, plants } from '../../db/schema';
 import { dateOf, idOf, optionalText } from '../../common/fields';
 import { DEFAULT_TIME_ZONE, localToday } from '../../common/local-dates';
-import { CARD_IN_PROCESS, DEMAND_REQUESTED, PLAN_STATUSES, PlanStatus, planStatusAsked } from './domain/plan-status';
 import { ItemsService } from '../masters/items.service';
 import { operationsAsked } from '../masters/domain/operations';
 import { MachinesService } from '../masters/machines.service';
@@ -28,14 +27,13 @@ import { inScope, DataScope } from '../../core/authz/data-scope';
 import { QuantityChange } from '../sales/order-flow-hooks';
 import { OrdersService } from '../sales/orders.service';
 import { SobService } from '../sales/sob.service';
-import { checkProduction, closeReasonOf, closingOf, coloursOf, followedProduction, paperSheetsOf, pendingOf, positionsOf, positiveWhole, producedOf, remainingOf, sheetQuantityOf, wholeOrZero } from './domain/production-rules';
-import { cardRowsOf, JobPlanService, processOfSob } from './job-plan.service';
+import { checkProduction, closeReasonOf, closingOf, followedProduction, paperSheetsOf, pendingOf, positionsOf, positiveWhole, producedOf, remainingOf, sheetQuantityOf, wholeOrZero } from './domain/production-rules';
 import { checkSeparated, pageAgainstSheet, Separated, separatedAgainstSheet, SheetSize, unseparatedLamination } from './domain/sheet-checks';
-import { InkSide, plateWarnings, unreadSides, unreadWords } from './domain/ink-rules';
+import { InkSide, plateWarnings } from './domain/ink-rules';
 import { revisionOf } from '../artwork/domain/artwork-rules';
 import { InkCalculatorService } from './ink-calculator.service';
 import { JobSheetHooks } from './job-sheet-hooks';
-import { ARTWORK, ARTWORK_APPROVED, JC, JS, MAX_OVER_ORDER, ORDER_CLOSED, SOB_TYPE } from './production-types';
+import { ARTWORK, ARTWORK_APPROVED, JS, MAX_OVER_ORDER, ORDER_CLOSED, SOB_TYPE } from './production-types';
 import { toolPicture, toolWarnings } from './domain/tool-needs';
 import { ToolsService } from '../masters/tools.service';
 import { OperationTypesService } from '../masters/operation-types.service';
@@ -45,7 +43,7 @@ import { ProductsService } from '../masters/products.service';
 export const PAPER_TYPE_MATCH = 'production.paper_type_match';
 /** The same for the paper's GSM against its orders' GSM: warn (the default), or stop its completion */
 export const PAPER_GSM_MATCH = 'production.paper_gsm_match';
-export interface JobSheetBatchInput { batchId?: string; ups?: number; productionQty?: number }
+export interface JobSheetBatchInput { batchId?: string; batchName?: string; ups?: number; productionQty?: number }
 export interface JobSheetRowInput {
   artworkId?: string; ups?: number; productionQty?: number; batches?: JobSheetBatchInput[];
   /** A ganged sheet cut into stacks: all three, or null to clear them. Not sent: they stay as they are */
@@ -96,13 +94,37 @@ type RowInputs = Separated & { piecesPerPack: number | null };
 
 type RowValue = {
   artworkId: string; sobId: string; orderId: string; ups: number; productionQty: number;
-  batches: { batchId: string; batchName: string; ups: number; productionQty: number }[];
+  batches: { batchId: string | null; batchName: string; ups: number; productionQty: number }[];
 };
 
-type PlanRow = { artworkId?: string; ups?: number; productionQty?: number; batches?: { batchId?: string | null; ups?: number; productionQty?: number }[] };
+/** The old app's default batch name on an order not in batches (dropped on save, as before) */
+const DEFAULT_BATCH = /^batch\s*1$/i;
+const BATCH_NAME_MAX = 60;
+
+/**
+ * The batch lines of a row whose order is not in batches: kept when the factory typed its own batch numbers (any name
+ * but the lone default "Batch 1"), else none
+ */
+const typedBatchesOf = (lines: JobSheetBatchInput[] | undefined, what: string): RowValue['batches'] => {
+  const named = (lines ?? []).map((b) => ({ ...b, batchName: String(b.batchName ?? '').trim() }));
+  if (!named.length || (named.length === 1 && (DEFAULT_BATCH.test(named[0].batchName) || !named[0].batchName))) return [];
+  return named.map((b, i) => {
+    const label = `${what}, batch ${b.batchName || i + 1}`;
+    if (!b.batchName) throw new DomainError(`${label}: give the batch number`, 422);
+    if (b.batchName.length > BATCH_NAME_MAX) throw new DomainError(`${label}: the batch number is at most ${BATCH_NAME_MAX} characters`, 422);
+    return { batchId: null, batchName: b.batchName, ups: positiveWhole(b.ups, `${label}: the UPS`, UPS_MAX), productionQty: positiveWhole(b.productionQty, `${label}: the production`) };
+  });
+};
+
+type PlanRow = { artworkId?: string; ups?: number; productionQty?: number; batches?: { batchId?: string | null; batchName?: string | null; name?: string | null; ups?: number; productionQty?: number }[] };
 const planOf = (rows: PlanRow[]) => rows.map((r) => {
   const batches = (r.batches ?? []).filter((b) => b.batchId).map((b) => ({ batchId: b.batchId, ups: b.ups, productionQty: b.productionQty }));
-  return { artworkId: r.artworkId, ...(batches.length ? { batches } : { ups: r.ups, productionQty: r.productionQty }) };
+  // Batch numbers typed on the old app are part of the plan too (a change to one is saved), the lone default "Batch 1" not
+  const typed = (r.batches ?? []).filter((b) => !b.batchId).map((b) => ({ name: String(b.batchName ?? b.name ?? '').trim(), ups: b.ups, productionQty: b.productionQty }));
+  const kept = typed.length === 1 && (!typed[0].name || DEFAULT_BATCH.test(typed[0].name)) ? [] : typed;
+  // The form edits the lines, not the row: a row with lines is what its lines say
+  const onLines = (field: 'ups' | 'productionQty') => (typed.length ? typed.reduce((t, b) => t + (b[field] ?? 0), 0) : r[field]);
+  return { artworkId: r.artworkId, ...(batches.length ? { batches } : kept.length ? { typed: kept } : { ups: onLines('ups'), productionQty: onLines('productionQty') }) };
 });
 /**
  * The rows sent are the ones it has. Nothing changed is not checked again: a sheet moved from the current app may break
@@ -112,28 +134,11 @@ const samePlan = (before: PlanRow[], sent: PlanRow[]) => JSON.stringify(planOf(b
 
 /** The Job Sheet list's tabs for its counts: its statuses (the Job Sheet report's pending / completed / deleted) */
 export const JOB_SHEET_TABS = ['pending', 'complete', 'cancelled'] as const;
-/** A Job Card (not cancelled) is made from the sheet */
-const SHEET_VIEWS: Record<string, string> = { complete_no_card: 'none', card_made: 'made' };
-const CARD_MADE = sql`exists (select 1 from job_cards jc join documents cd on cd.id = jc.id where jc.sheet_id = ${qualified(jobSheets.id)} and cd.status <> 'cancelled')`;
-/**
- * The sheet's plan status with ERPNext's words (domain/plan-status.ts planStatusOf, the same rule in SQL for the list and
- * its filter): from the sheet, its live Job Card (the latest not cancelled) and that card's MR
- */
-export const PLAN_STATUS_SQL = sql<PlanStatus>`(case when ${qualified(documents.status)} = 'cancelled' then 'Cancelled' when ${qualified(documents.status)} <> 'complete' then 'Draft' else coalesce((
-  select case when cd.status = 'closed' then 'Closed' when cd.status = 'completed' then 'Completed' when cd.status in ${[...CARD_IN_PROCESS]} then 'In Process'
-    when exists (select 1 from job_material_demands jmd join documents dd on dd.id = jmd.id where jmd.card_id = jc.id and dd.status in ${[...DEMAND_REQUESTED]}) then 'Material Requested'
-    else 'Submitted' end
-  from job_cards jc join documents cd on cd.id = jc.id where jc.sheet_id = ${qualified(jobSheets.id)} and cd.status <> 'cancelled' order by cd.created_at desc, jc.id limit 1), 'Submitted') end)`;
-
 /**
  * The Job Sheet list's filters (the current app's Job Sheet report's): its orders' category and paper type too (the
  * Job Sheet screen's Category filter: a sheet with an order of that category / paper type)
  */
-/**
- * card: made (a Job Card not cancelled is made from it) or none (not yet). planStatus: ERPNext's plan statuses, comma
- * separated ("Not Started" is Submitted); hideClosed: leave Closed plans out (ERPNext's list default, status != Closed)
- */
-export type JobSheetListQuery = ListFilterQuery & { paperItemId?: string; plantId?: string; orderId?: string; artworkId?: string; categoryId?: string; paperTypeId?: string; card?: string; planStatus?: string; hideClosed?: string | boolean };
+export type JobSheetListQuery = ListFilterQuery & { paperItemId?: string; plantId?: string; orderId?: string; artworkId?: string; categoryId?: string; paperTypeId?: string };
 
 /**
  * Job Sheets (doc type JS, JS-{YYYY}-{####}): the production plan that puts one or more artworks (orders, through
@@ -157,46 +162,8 @@ export class JobSheetService {
     private readonly outbox: OutboxService,
     private readonly ink: InkCalculatorService,
     private readonly toolMaster: ToolsService,
-    private readonly plans: JobPlanService,
     private readonly opTypes: OperationTypesService,
   ) {}
-
-  /**
-   * What the steps give, for each SOB of the sheet, from what it prints with its wastage, against what it asks (the
-   * Job Card's own plan: the routing, the machines' make-ready and running waste). Short: the wastage that would be
-   * enough. Said at planning, before the paper is bought (the ten-order scenario: every job fell 1–10% short, found only
-   * at Submit to Production)
-   */
-  async outputOf(ctx: Ctx, sheet: Awaited<ReturnType<JobSheetService['get']>>) {
-    const sobs = [];
-    for (const id of [...new Set(sheet.rows.map((r) => r.sobId))]) sobs.push(await this.sobs.get(ctx, id));
-    const card = {
-      number: sheet.number, plantId: sheet.plantId, paperCut: sheet.paperCut, paperSheets: paperSheetsOf(sheet), sheetQuantity: sheet.sheetQuantity, wastage: sheet.wastage,
-      machineId: sheet.machineId, process: { sobs: sobs.map((x) => processOfSob(x)), colours: coloursOf(sobs.flatMap((x) => [x.front, x.back])) }, rows: cardRowsOf(sheet),
-    };
-    // The routings, machines and standards read once: the search below plans many wastages
-    const planFor = await this.plans.planner(ctx, card);
-    const giveWith = (wastage: number) => {
-      const plan = planFor({ wastage, paperSheets: paperSheetsOf({ ...sheet, wastage }) });
-      return [...new Set(card.rows.map((r) => r.sobId))].flatMap((sobId) => {
-        const last = plan.operations.filter((o) => o.sobId === sobId || o.sobId === null).at(-1);
-        const rows = card.rows.filter((r) => r.sobId === sobId);
-        return last ? [{ sobNumber: rows[0].sobNumber, gives: Math.floor(last.plannedOut), asks: rows.reduce((t, r) => t + r.productionQty, 0) }] : [];
-      });
-    };
-    const now = giveWith(sheet.wastage);
-    const short = now.filter((o) => o.gives < o.asks);
-    if (!short.length) return { short: [], enough: null as number | null };
-    // The least wastage that gives every SOB what it asks (up to the sheets printed again: beyond that, a reprint)
-    let lo = sheet.wastage;
-    let hi = sheet.wastage + Math.max(sheet.sheetQuantity, 1);
-    if (giveWith(hi).some((o) => o.gives < o.asks)) return { short, enough: null };
-    while (hi - lo > 1) {
-      const mid = Math.floor((lo + hi) / 2);
-      if (giveWith(mid).some((o) => o.gives < o.asks)) lo = mid; else hi = mid;
-    }
-    return { short, enough: hi };
-  }
 
   private async plant(ctx: Ctx, plantId: string | undefined) {
     if (!plantId) throw new DomainError('Which plant prints it? (plantId)', 422);
@@ -347,9 +314,14 @@ export class JobSheetService {
         if (Array.isArray(r.batches) && r.batches.some((b) => b.batchId)) throw new DomainError(`${what}: ${order.number} is not in batches`, 422);
         // The form shows that default batch on a new row too, with the row's UPS and production on it
         const onBatches = (field: 'ups' | 'productionQty') => (r.batches?.length ? r.batches.reduce((t, b) => t + (b[field] ?? 0), 0) : undefined);
+        // Batch numbers the factory typed on the old app (26FCP11, C-029: owner 2026-12-24) stay on the sheet as they
+        // were; only that lone default "Batch 1" goes. The row is checked as a whole, as before
+        const typed = typedBatchesOf(r.batches, what);
+        // The form edits the lines, not the row (owner 2026-12-24: an edit of a moved sheet's batch line was lost): a row
+        // with lines is their sum, as an order in batches
         out.push({
-          artworkId, sobId: sob.id, orderId: order.id, ups: positiveWhole(r.ups ?? onBatches('ups'), `${what}: the UPS`, UPS_MAX),
-          productionQty: checkProduction(r.productionQty ?? onBatches('productionQty'), pendingOf(order.quantity, elsewhere.rows, closed.order), maxOver, what, closed.order !== 0), batches: [],
+          artworkId, sobId: sob.id, orderId: order.id, ups: positiveWhole(onBatches('ups') ?? r.ups, `${what}: the UPS`, UPS_MAX),
+          productionQty: checkProduction(onBatches('productionQty') ?? r.productionQty, pendingOf(order.quantity, elsewhere.rows, closed.order), maxOver, what, closed.order !== 0), batches: typed,
         });
       }
     }
@@ -534,7 +506,7 @@ export class JobSheetService {
     let rows: RowValue[] | null = null;
     if (input.rows !== undefined && !samePlan(before.rows, input.rows)) {
       rows = await this.rowValues(ctx, { id, plantId: before.plantId, onSheet: before.rows.map((r) => r.orderId) }, input.rows);
-      const was = before.rows.map((r) => ({ artworkId: r.artworkId, ups: r.ups, productionQty: r.productionQty, batches: r.batches.filter((b) => b.batchId).map((b) => ({ batchId: b.batchId, ups: b.ups, productionQty: b.productionQty })) }));
+      const was = before.rows.map((r) => ({ artworkId: r.artworkId, ups: r.ups, productionQty: r.productionQty, batches: r.batches.map((b) => ({ batchId: b.batchId, ups: b.ups, productionQty: b.productionQty })) }));
       const now = rows.map((r) => ({ artworkId: r.artworkId, ups: r.ups, productionQty: r.productionQty, batches: r.batches.map((b) => ({ batchId: b.batchId, ups: b.ups, productionQty: b.productionQty })) }));
       if (JSON.stringify(was) !== JSON.stringify(now)) changes.push({ field: 'rows', from: was, to: now });
       else rows = null;
@@ -576,8 +548,17 @@ export class JobSheetService {
     if (moved.length) {
       throw new DomainError(`${what}: ${moved.map((r) => `${r.artworkNumber} is now ${revisionOf(r.artworkCurrentVersion)}, and ${sheet.number} was completed on ${revisionOf(r.artworkVersion as number)}`).join('; ')}. Reopen the sheet and complete it again`, 409);
     }
-    // The design approved is the one that goes to production: a file gone or changed since its approval stops it
+    // The design approved is the one that goes to production: a file gone or changed since its approval stops it; with
+    // artwork.lock_required (on), it is also locked by the prepress lead first (Rev3 §01 step 05)
+    const lockRequired = (await this.settings.get<boolean>(ctx, ARTWORK_LOCK_REQUIRED, { companyId: sheet.companyId, plantId: sheet.plantId })).value !== false;
     for (const r of sheet.rows) {
+      if (lockRequired) {
+        const problems = await lockProblems(ctx, r.artworkId);
+        if (problems.length) throw new DomainError(`${what}: ${r.artworkNumber}: ${problems.join('; ')}`, 409);
+        continue;
+      }
+      const change = await changeProblems(ctx, r.artworkId);
+      if (change.length) throw new DomainError(`${what}: ${r.artworkNumber}: ${change.join('; ')}`, 409);
       const problems = await fingerprintProblems(ctx, r.artworkId);
       if (problems.length) throw new DomainError(`${what}: ${r.artworkNumber}: ${problems.join('; ')}. Approve its design again`, 409);
     }
@@ -585,11 +566,10 @@ export class JobSheetService {
 
   /**
    * Completed once every artwork on it is approved; what it plans then counts as completed production (the current app).
-   * A side its SOBs print needs its imposed PDF read: without it the Job Card only estimates that side's ink from its sheets
-   * (SOB-5 printed K on the back with no back PDF: 1.017 Kg of black asked for some 0.03 Kg). That fallback stays the
-   * owner's (2026-11-04), so the sheet completes without the PDF only with the reason, kept with its warnings
+   * The ink is what its PDFs read, nothing else (owner 2026-12-24: "according to the PDF only, no rule"): a side with no
+   * PDF read asks no reason here. `withoutPdfReason`, sent by older screens and scripts, is not used
    */
-  async complete(ctx: Ctx, id: string, input: { withoutPdfReason?: unknown } = {}) {
+  async complete(ctx: Ctx, id: string, _input: { withoutPdfReason?: unknown } = {}) {
     await this.locked(ctx, id);
     const sheet = await this.get(ctx, id);
     if (sheet.status === 'pending') await this.assertArtworksApproved(ctx, sheet, `${sheet.number} can't be completed`);
@@ -609,24 +589,20 @@ export class JobSheetService {
       if (rule === 'stop') throw new DomainError(`${sheet.number} can't be completed: ${gsmOff.join('; ')}. Choose a paper of that GSM (or change the setting)`, 422);
       warnings.push(...gsmOff);
     }
-    const unread = await this.unreadSidesOf(ctx, sheet);
-    const why = optionalText(input.withoutPdfReason, 'The reason to complete it without the PDF');
-    if (unread.length && (!why || why.length < MIN_REASON)) {
-      throw new DomainError(`${sheet.number} can't be completed: ${unreadWords(unread)}, so its ink would only be estimated, not measured (System Settings › Production). Upload that side's imposed PDF, or complete it with the reason (at least 5 characters)`, 422);
-    }
-    if (unread.length) warnings.unshift(`Completed without the PDF: ${unreadWords(unread)}; its ink is estimated from the sheets, not measured (System Settings › Production). Reason: ${why}`);
     await this.docs.transition(ctx, { id, action: 'complete' });
     await ctx.tx.update(jobSheetRows).set({ completedQty: sql`${jobSheetRows.productionQty}` }).where(eq(jobSheetRows.sheetId, id));
     for (const r of sheet.rows) await ctx.tx.update(jobSheetRows).set({ artworkVersion: r.artworkCurrentVersion }).where(eq(jobSheetRows.id, r.id));
     await ctx.tx.update(jobSheetBatches).set({ completedQty: sql`${jobSheetBatches.productionQty}` })
       .where(inArray(jobSheetBatches.rowId, ctx.tx.select({ id: jobSheetRows.id }).from(jobSheetRows).where(eq(jobSheetRows.sheetId, id))));
     await ctx.tx.update(jobSheets).set({ completedAt: new Date(), completionWarnings: warnings, updatedAt: new Date() }).where(eq(jobSheets.id, id));
-    if (warnings.length) await this.audit.record(ctx, { docType: JS, docId: id, action: 'update', changes: [{ field: 'completionWarnings', from: null, to: warnings }], ...(unread.length && why ? { reason: why } : {}) });
-    // Each row's product learns the UPS it prints, when it has none yet (owner 2026-11-17: the next sheet starts with it)
+    if (warnings.length) await this.audit.record(ctx, { docType: JS, docId: id, action: 'update', changes: [{ field: 'completionWarnings', from: null, to: warnings }] });
+    // Each row's product learns the UPS it prints and its pieces in one pack, when it has none yet (owner 2026-11-17: the next sheet starts with it)
     for (const r of sheet.rows) {
       const order = await this.orders.get(ctx, r.orderId);
-      if (order.productId) await this.products.learnSpecs(ctx, order.productId, { ups: r.ups }, sheet.number as string);
+      if (order.productId) await this.products.learnSpecs(ctx, order.productId, { ups: r.ups, piecesPerPack: r.piecesPerPack ?? null }, sheet.number as string);
     }
+    // What was made from it before a reopen follows the change (the process steps)
+    await this.hooks.runCompleted(ctx, { sheetId: id, sheetNumber: sheet.number as string });
     return this.get(ctx, id);
   }
 
@@ -678,21 +654,24 @@ export class JobSheetService {
       const held = await this.toolMaster.heldFor(ctx, { productIds: order.productId ? [order.productId] : [], artworkNumbers: order.artworkNumber ? [order.artworkNumber] : [] });
       out.push(...toolWarnings(r.orderNumber, toolPicture(asked, held.map((t) => ({ id: t.id, kind: t.kind, code: t.code, name: t.name, ups: t.ups, artworkNumber: t.artworkNumber })), kinds).needs, order.artworkKind === 'repeat'));
     }
-    const output = await this.outputOf(ctx, sheet);
-    if (output.short.length) {
-      out.push(`${output.short.map((o) => `${o.sobNumber}: the steps give ${o.gives.toLocaleString('en-IN')} of ${o.asks.toLocaleString('en-IN')} pieces`).join(', ')} with ${sheet.wastage} sheets wastage (the machines' make-ready and running waste)${output.enough !== null ? `. About ${output.enough} sheets wastage would give them all` : ''}`);
-    }
     return [...out, ...unseparatedLamination(laminating)];
   }
 
-  /** The sides the sheet's SOBs print that have no PDF read on the sheet */
-  private async unreadSidesOf(ctx: Ctx, sheet: Awaited<ReturnType<JobSheetService['get']>>) {
+  /**
+   * The processes a sheet's SOBs ask, with the sides a per-side one runs on (the Job Plan's route starts from them),
+   * and the sheet's paper cut (sheeting when it is 2 or more)
+   */
+  async askedOperations(ctx: Ctx, sheetId: string) {
+    const kinds = await this.opTypes.catalogue(ctx);
+    const [h] = await ctx.tx.select({ paperCut: jobSheets.paperCut }).from(jobSheets).where(eq(jobSheets.id, sheetId)).limit(1);
+    if (!h) throw new DomainError('Job Sheet not found', 404);
+    const rows = await ctx.tx.select({ sobId: jobSheetRows.sobId }).from(jobSheetRows).where(eq(jobSheetRows.sheetId, sheetId)).orderBy(asc(jobSheetRows.lineNo));
     const sobs = [];
-    for (const sobId of [...new Set(sheet.rows.map((r) => r.sobId))]) {
+    for (const sobId of [...new Set(rows.map((r) => r.sobId))]) {
       const sob = await this.sobs.get(ctx, sobId);
-      sobs.push({ number: sob.number as string, front: sob.front as never, back: sob.back as never });
+      sobs.push({ sobId, sobNumber: sob.number as string, processSide: sob.processSide, front: sob.front, back: sob.back, finishing: sob as unknown as Record<string, unknown> });
     }
-    return unreadSides(sobs, { front: !!sheet.frontInkReadingId, back: !!sheet.backInkReadingId });
+    return operationsAsked({ paperCut: h.paperCut, sobs }, kinds).operations;
   }
 
   /** The operations a row's SOB asks, from its process */
@@ -710,21 +689,14 @@ export class JobSheetService {
     return { size, gsm: a.gsm ?? null };
   }
 
-  /** A Job Card of the sheet that is not cancelled (open or complete): the plan is then the card's */
-  private async liveCards(ctx: Ctx, id: string) {
-    return (await this.docs.flow(ctx, id)).filter((f) => f.depth === 1 && f.docType === JC && f.status !== 'cancelled');
-  }
-
   /**
-   * Back to pending (to change the plan): only while no Job Card made from it is open or complete. Its next revision
+   * Back to pending (to change the plan): only while nothing made from it is open. Its next revision
    * starts here (the one place it moves): the edits until it is completed again belong to that revision, and a card
    * or calculation frozen on the earlier one sees the sheet moved even if nothing was edited (the designs are
    * read again on completion)
    */
   async reopen(ctx: Ctx, id: string, reason?: string) {
     const sheet = await this.locked(ctx, id);
-    const cards = await this.liveCards(ctx, id);
-    if (cards.length) throw new DomainError(`Can't reopen ${sheet.number}: Job Card ${cards.map((c) => `${c.label} (${c.status})`).join(', ')} is made from it. Cancel it first.`, 409);
     await this.hooks.runReopened(ctx, { sheetId: id, sheetNumber: sheet.number, reason: reason?.trim() || null });
     await this.docs.transition(ctx, { id, action: 'reopen', reason });
     await ctx.tx.update(jobSheetRows).set({ completedQty: 0, artworkVersion: null }).where(eq(jobSheetRows.sheetId, id));
@@ -734,11 +706,9 @@ export class JobSheetService {
     return this.get(ctx, id);
   }
 
-  /** Cancelled with a reason, only while no Job Card made from it is open or complete: what it planned is pending again */
+  /** Cancelled with a reason, only while nothing made from it is open (a process step doesn't hold it: it is cancelled with it): what it planned is pending again */
   async cancel(ctx: Ctx, id: string, reason: string) {
     const sheet = await this.locked(ctx, id);
-    const cards = await this.liveCards(ctx, id);
-    if (cards.length) throw new DomainError(`Can't cancel ${sheet.number}: Job Card ${cards.map((c) => `${c.label} (${c.status})`).join(', ')} is made from it. Cancel it first.`, 409);
     await this.docs.transition(ctx, { id, action: 'cancel', reason });
     await ctx.tx.update(jobSheets).set({ cancelReason: reason.trim(), updatedAt: new Date() }).where(eq(jobSheets.id, id));
     await this.hooks.runCancelled(ctx, { sheetId: id, sheetNumber: sheet.number, reason: reason.trim() });
@@ -934,6 +904,16 @@ export class JobSheetService {
         openingPendingQty: pendingOf(order.quantity, elsewhere.rows, closed.order),
         batches: lines.filter((b) => b.rowId === r.id).map((b) => {
           const batch = order.batches.find((x) => x.id === b.batchId);
+          // A batch number typed on the old app on an order not in batches: the row's order figures, which the save checks
+          // (on an order in batches a line with none of its batches is one the order dropped: no figures of its own)
+          if (!batch && !order.batchRequired) {
+            const rowPending = pendingOf(order.quantity, [...elsewhere.rows, ...(counts ? [counts] : [])], closed.order);
+            return {
+              id: b.id, lineNo: b.lineNo, batchId: b.batchId, name: b.batchName, orderQuantity: order.quantity, ups: b.ups,
+              productionQty: b.productionQty, completedQty: b.completedQty, closedQty: closed.order,
+              pendingQty: rowPending, openingPendingQty: pendingOf(order.quantity, elsewhere.rows, closed.order),
+            };
+          }
           const mine = doc.status === 'cancelled' ? [] : [{ productionQty: b.productionQty, completedQty: b.completedQty }];
           const others = b.batchId ? elsewhere.batchesOf(b.batchId) : [];
           return {
@@ -960,14 +940,12 @@ export class JobSheetService {
    * pending / complete / cancelled, the report's completed and deleted too), by paper, plant, or an order / ArtWork on it
    */
   async list(ctx: Ctx, asked: JobSheetListQuery, scope: DataScope = 'all', paging: Paging = parsePaging(asked)) {
-    // The counts' views are the list's status words too (the shared counts contract): complete, with its Job Card or not yet
-    const view = SHEET_VIEWS[String(asked.status)];
-    const query = view ? { ...asked, status: 'complete', card: view } : asked;
+    const query = asked;
     const where = and(this.listWhere(query, scope), oneOf(documents.status, statusesOf(query.status)));
     const rows = await ctx.tx.select({
       id: jobSheets.id, number: documents.number, status: documents.status, paperName: items.name, sheetQuantity: jobSheets.sheetQuantity, wastage: jobSheets.wastage,
       // ERPNext's Production Plan list: its Posting Date and its status
-      postingDate: jobSheets.postingDate, planStatus: PLAN_STATUS_SQL,
+      postingDate: jobSheets.postingDate,
       paperCut: jobSheets.paperCut, machineId: jobSheets.machineId, machineName: jobSheets.machineName, artworks: sql<number>`(select count(*)::int from job_sheet_rows r where r.sheet_id = ${qualified(jobSheets.id)})`,
       createdAt: jobSheets.createdAt, createdOn: localDayOf(jobSheets.createdAt, jobSheets.companyId), plantId: jobSheets.plantId,
       // The Job Sheet report's columns: its ArtWorks and SOBs, how many ArtWorks are approved of all, a Job Card made (not cancelled)
@@ -977,10 +955,6 @@ export class JobSheetService {
       artworkStatus: sql<string>`(select count(*) filter (where ad.status = 'approved') || '/' || count(*) from job_sheet_rows r join documents ad on ad.id = r.artwork_id where r.sheet_id = ${qualified(jobSheets.id)})`,
       // Its artworks with the client (sent, or sent back for changes): the list's Job Card button says Approval Pending
       artworksWithClient: sql<number>`(select count(*)::int from job_sheet_rows r join documents ad on ad.id = r.artwork_id where r.sheet_id = ${qualified(jobSheets.id)} and ad.status in ('approval_pending', 'correction_required'))`,
-      jobCardFlag: sql<string>`case when exists (select 1 from job_cards jc join documents cd on cd.id = jc.id where jc.sheet_id = ${qualified(jobSheets.id)} and cd.status <> 'cancelled') then 'Done' else 'Pending' end`,
-      // Its next step's facts (owner 2026-11-09, the list's Next step): its Job Card
-      jobCardId: sql<string | null>`(select jc.id from job_cards jc join documents cd on cd.id = jc.id where jc.sheet_id = ${qualified(jobSheets.id)} and cd.status <> 'cancelled' order by cd.created_at desc limit 1)`,
-      jobCardNumber: sql<string | null>`(select cd.number from job_cards jc join documents cd on cd.id = jc.id where jc.sheet_id = ${qualified(jobSheets.id)} and cd.status <> 'cancelled' order by cd.created_at desc limit 1)`,
       clientNames: sql<string[]>`array(select distinct c.name from job_sheet_rows r join orders_received o on o.id = r.order_id join clients c on c.id = o.client_id where r.sheet_id = ${qualified(jobSheets.id)} order by 1)`,
       // The Job Sheet report's Product Name (TEAM 2026-11-17): its products, each once, in row order
       productNames: sql<string[]>`array(select p.name from job_sheet_rows r join orders_received o on o.id = r.order_id join products p on p.id = o.product_id where r.sheet_id = ${qualified(jobSheets.id)} group by p.name order by min(r.line_no))`,
@@ -999,16 +973,10 @@ export class JobSheetService {
 
   /** The list's counts per status (GET /admin/job-sheets/counts): the same query but its status */
   async counts(ctx: Ctx, query: JobSheetListQuery, scope: DataScope = 'all'): Promise<TabCounts> {
-    const where = this.listWhere({ ...query, card: undefined }, scope);
+    const where = this.listWhere(query, scope);
     const rows = await ctx.tx.select({ status: documents.status, n: sql<number>`count(*)::int` }).from(jobSheets).innerJoin(documents, eq(documents.id, jobSheets.id))
       .innerJoin(items, eq(items.id, jobSheets.paperItemId)).where(where).groupBy(documents.status);
-    const counts = statusCountsOf(rows, JOB_SHEET_TABS);
-    // Complete ones split: a Job Card made from it, or not yet (the list's two tabs)
-    const [split] = await ctx.tx.select({
-      made: sql<number>`count(*) filter (where ${CARD_MADE})::int`, none: sql<number>`count(*) filter (where not ${CARD_MADE})::int`,
-    }).from(jobSheets).innerJoin(documents, eq(documents.id, jobSheets.id)).innerJoin(items, eq(items.id, jobSheets.paperItemId))
-      .where(and(where, eq(documents.status, 'complete')));
-    return { ...counts, views: { ...counts.views, complete_no_card: split.none, card_made: split.made } };
+    return statusCountsOf(rows, JOB_SHEET_TABS);
   }
 
   /** The list's conditions but its status */
@@ -1018,7 +986,6 @@ export class JobSheetService {
     const artworkIds = idsOf(query.artworkId, 'ArtWork');
     const categoryIds = idsOf(query.categoryId, 'category');
     const paperTypeIds = idsOf(query.paperTypeId, 'paper type');
-    const planStatuses = this.planStatusesAsked(query.planStatus);
     return and(
       inScope(scope, jobSheets.companyId, jobSheets.plantId),
       oneOf(jobSheets.paperItemId, idsOf(query.paperItemId, 'paper')),
@@ -1035,19 +1002,7 @@ export class JobSheetService {
           left join categories cat on cat.id = o.category_id left join paper_types pt on pt.id = o.paper_type_id
           where r.sheet_id = ${qualified(jobSheets.id)} and (c.name ilike ${likeText(q)} or o.artwork_number ilike ${likeText(q)} or p.name ilike ${likeText(q)} or cat.name ilike ${likeText(q)} or pt.name ilike ${likeText(q)}))`,
         ilike(documents.status, likeText(q))) : undefined,
-      query.card === 'made' ? CARD_MADE : query.card === 'none' ? sql`not ${CARD_MADE}` : undefined,
-      planStatuses.length ? sql`${PLAN_STATUS_SQL} in ${planStatuses}` : undefined,
-      query.hideClosed === true || query.hideClosed === 'true' ? sql`${PLAN_STATUS_SQL} <> 'Closed'` : undefined,
     );
   }
 
-  /** The plan statuses a list asks (ERPNext's words, comma separated): an unknown word is refused, not ignored */
-  private planStatusesAsked(raw: unknown): PlanStatus[] {
-    if (typeof raw !== 'string' || !raw.trim()) return [];
-    return [...new Set(raw.split(',').map((w) => w.trim()).filter(Boolean).map((w) => {
-      const s = planStatusAsked(w);
-      if (!s) throw new DomainError(`"${w}" is not a plan status (one of: ${PLAN_STATUSES.join(', ')}, Not Started)`, 422);
-      return s;
-    }))];
-  }
 }

@@ -72,10 +72,8 @@ import { PUBLIC_API_BASE_URL } from "../../../config/constants";
 // The server's address without /admin, on the host the app was opened on (a LAN address too)
 const FILE_BASE = PUBLIC_API_BASE_URL.replace(/\/$/, "");
 
-const getDirectDownloadLink = (url, docId = null, modelName = "DieDrawing", responseIndex = 0) => {
-  if (!url && docId) {
-    return `${FILE_BASE}/api/public/download-vendor-attachment/${modelName}/${docId}/${responseIndex}`;
-  }
+// A vendor's attachment opens from its own link (the platform keeps links, not files): a reply without one has none
+const getDirectDownloadLink = (url) => {
   if (!url || typeof url !== 'string') return "";
   const trimmed = url.trim();
 
@@ -85,11 +83,8 @@ const getDirectDownloadLink = (url, docId = null, modelName = "DieDrawing", resp
     return `https://drive.google.com/uc?export=download&id=${match[1]}`;
   }
 
-  if (trimmed.includes('/api/public/download-vendor-attachment/')) {
-    const idx = trimmed.indexOf('/api/public/download-vendor-attachment/');
-    const relativePath = trimmed.substring(idx);
-    return `${FILE_BASE}${relativePath}`;
-  }
+  // A moved reply's file stayed on the old app's server (the move brought its link, not the file): no link here
+  if (trimmed.includes('/api/public/download-vendor-attachment/')) return "";
 
   if (trimmed.includes('/uploads/')) {
     const idx = trimmed.indexOf('/uploads/');
@@ -109,10 +104,6 @@ const getDirectDownloadLink = (url, docId = null, modelName = "DieDrawing", resp
       }
     } catch (e) {}
     return trimmed;
-  }
-
-  if (docId) {
-    return `${FILE_BASE}/api/public/download-vendor-attachment/${modelName}/${docId}/${responseIndex}`;
   }
 
   return "";
@@ -1587,8 +1578,7 @@ export default function DieDrawingForm({ id: propId, isReadOnly = false, initial
                   <Stack spacing={2}>
                     {uniqueVendorResponses.map((vr) => {
                       const realIndex = allVendorResponses.indexOf(vr);
-                      const effectiveIdx = realIndex !== -1 ? realIndex : 0;
-                      const downloadLink = getDirectDownloadLink(vr.fileUrl, dieDrawing._id, "DieDrawing", effectiveIdx);
+                      const downloadLink = getDirectDownloadLink(vr.fileUrl);
                       const cleanName = getCleanFileName(vr.fileUrl);
 
                       return (
@@ -1604,7 +1594,7 @@ export default function DieDrawingForm({ id: propId, isReadOnly = false, initial
                                 </a>
                               ) : vr.fileUrl ? (
                                 <Text fontSize="2xs" color="gray.600" fontStyle="italic">
-                                  ({vr.fileUrl})
+                                  {String(vr.fileUrl).includes("/api/public/download-vendor-attachment/") ? "File kept on the old app" : `(${vr.fileUrl})`}
                                 </Text>
                               ) : null}
                             </Flex>
@@ -2058,7 +2048,7 @@ export default function DieDrawingForm({ id: propId, isReadOnly = false, initial
           plateStatus={dieDrawing.plateStatus}
           vendor={dieDrawing.vendorName}
           isReadOnly={isReadOnly}
-          onChange={(doc) => setDieDrawing((prev) => ({ ...prev, plateStatus: doc?.plateStatus, dieDrawingStatus: doc?.dieDrawingStatus }))}
+          onChange={(doc) => { const got = { plateStatus: doc?.plateStatus, dieDrawingStatus: doc?.dieDrawingStatus }; setDieDrawing((prev) => ({ ...prev, ...got })); setInitialDieDrawing((prev) => (prev ? { ...prev, ...got } : prev)); }}
         />
         <ButtonsLayout>
           {!isReadOnly ? (

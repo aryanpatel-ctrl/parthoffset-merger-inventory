@@ -17,12 +17,10 @@ import { AccessService } from '../src/core/authz/access.service';
 import { OrgService } from '../src/core/org/org.service';
 import { DbService } from '../src/db/db.service';
 import { ItemsService } from '../src/modules/masters/items.service';
-import { ProcessOptionsService } from '../src/modules/masters/process-options.service';
 import { StockLedgerService } from '../src/modules/stock/stock-ledger.service';
 import { MrService } from '../src/modules/stock/mr.service';
 import { ReorderService } from '../src/modules/stock/reorder.service';
 import { DirectPoService } from '../src/modules/purchasing/direct-po.service';
-import { SettingsService } from '../src/core/settings/settings.service';
 import { CategoriesService } from '../src/modules/masters/categories.service';
 import { ClientsService } from '../src/modules/masters/clients.service';
 import { MachinesService } from '../src/modules/masters/machines.service';
@@ -438,7 +436,7 @@ describe('the manufacturing movements (M0g)', () => {
     // Refused: posted directly, into a store, as free stock, from a job's stock where free is taken
     expect(await refusal(post([toJob], false))).toBe('Line 1: an issue to a job is posted from its document, not directly');
     expect(await refusal(post([{ ...toJob, toStorageLocationId: store.id, toBatch: 'X' }]))).toBe('Line 1: this issue to a job goes into work in process, not Main store');
-    expect(await refusal(post([{ ...toJob, toSpecialStock: undefined, toSpecialRef: undefined }]))).toBe('Line 1: this issue to a job makes a Job Card\'s stock, not free stock');
+    expect(await refusal(post([{ ...toJob, toSpecialStock: undefined, toSpecialRef: undefined }]))).toBe('Line 1: this issue to a job makes a job\'s stock, not free stock');
     // Issued to the job: in its own lot in work in process (never free stock)
     const issued = await post([toJob]);
     const lots = await inT((ctx) => ledger().balances(ctx, { itemId: glue.id }));
@@ -456,7 +454,7 @@ describe('the manufacturing movements (M0g)', () => {
     await post([{ movementType: 'used_by_job', itemId: glue.id, storageLocationId: wip.id, specialStock: 'job', specialRef: JOB, quantity: 10 }]);
     await post([{ movementType: 'return_from_job', itemId: glue.id, storageLocationId: wip.id, specialStock: 'job', specialRef: JOB, toStorageLocationId: store.id, toSpecialStock: '', quantity: 5 }]);
     expect(await refusal(post([{ movementType: 'used_by_job', itemId: glue.id, storageLocationId: store.id, quantity: 1 }]))).toBe('Line 1: this job consumption comes from work in process, not Main store');
-    expect(await refusal(post([{ movementType: 'used_by_job', itemId: glue.id, storageLocationId: wip.id, quantity: 1 }]))).toBe('Line 1: this job consumption takes a Job Card\'s stock, not free stock');
+    expect(await refusal(post([{ movementType: 'used_by_job', itemId: glue.id, storageLocationId: wip.id, quantity: 1 }]))).toBe('Line 1: this job consumption takes a job\'s stock, not free stock');
     // Finished goods: received for their order in quality stock, passed by final QC, delivered
     await post([{ movementType: 'production_receipt', itemId: fgItem, storageLocationId: fg.id, stockType: 'quality', specialStock: 'order', specialRef: ORDER, batch: 'JC-1', quantity: 1000, rate: 2 }]);
     await post([{ movementType: 'fg_qc', itemId: fgItem, storageLocationId: fg.id, stockType: 'quality', specialStock: 'order', specialRef: ORDER, batch: 'JC-1', toStockType: 'unrestricted', quantity: 990 }]);
@@ -543,7 +541,7 @@ describe('standard values, the standard routing and the starting values', () => 
     expect(routing.steps.filter((s: { workCentreName: string | null }) => s.workCentreName).map((s: { operation: string; workCentreName: string }) => [s.operation, s.workCentreName]))
       .toEqual([['sheeting', 'Cutting'], ['printing', 'Heidelberg CD 102'], ['coating', 'Coating'], ['lamination', 'Thermal Laminator'], ['foil', 'Foil Stamping'], ['spot_uv', 'Spot UV'], ['emboss', 'Emboss'],
         ['die_cut', 'Bobst SP 102'], ['die_cut_emboss', 'Bobst SP 102'], ['guillotine', 'Cutting'], ['stripping', 'Stripping'], ['pasting', 'Pasting'], ['folding', 'Folding'], ['binding', 'Binding'], ['packing', 'Packing']]);
-    expect([r.reasons.added.length, r.reasons.kept, r.shifts.added]).toEqual([34, [], ['Day', 'Night']]);
+    expect([r.reasons.added.length, r.reasons.kept, r.shifts.added]).toEqual([35, [], ['Day', 'Night']]);
     // Its manufacturing places, made as they were missing
     expect([r.places.added, r.places.kept]).toEqual([['Work in process', 'Finished goods store', 'Scrap yard'], []]);
     // The estimates are marked so, the factory's printing figure untouched
@@ -553,7 +551,7 @@ describe('standard values, the standard routing and the starting values', () => 
     expect(standards.filter((s: { source: string }) => s.source === 'estimate').length).toBe(14);
     // Each through its master: its change document
     const [{ n }] = (await owner.query(`select count(*)::int as n from change_log where doc_type in ('OPERATION_STANDARD', 'REASON', 'SHIFT', 'ROUTING') and action = 'create'`)).rows;
-    expect(n).toBe(1 + 1 + 14 + 1 + 34 + 2);
+    expect(n).toBe(1 + 1 + 14 + 1 + 35 + 2);
 
     // Loaded again: nothing added
     const twice = (await post('head', '/manufacturing-baseline', {})).body.data;

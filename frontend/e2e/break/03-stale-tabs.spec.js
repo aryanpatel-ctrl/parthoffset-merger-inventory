@@ -149,19 +149,15 @@ test("RFQ sent for Quotation Review in one window; the other records a quote: re
 
 test("Material Issue form open in two windows for the whole MR: the second Confirm is refused (never issued twice)", async ({ page, admin, apiAs, seed, browser }) => {
   await seed.seedStock({ itemName: "Two issue kraft", quantity: 100, rate: 10, unit: "Kg", batchNumber: "TI1" });
-  const jc = await seed.seedJobCard();
-  const mrId = idOf(await admin.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, mrType: "supplementary", supplementaryReason: { category: "wastage", text: "extra for the e2e run" }, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "Two issue kraft", quantity: 30, unit: "Kg" }] }));
+  const mrId = idOf(await admin.post("/inventory/material-requisition", { origin: "advance_purchase", purpose: { category: "safety_stock", text: "for the e2e run" }, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "Two issue kraft", quantity: 30, unit: "Kg" }] }));
   await admin.post(`/inventory/material-requisition/${mrId}/submit`);
   await (await apiAs(seed.approver.token)).post(`/inventory/material-requisition/${mrId}/approve`, { comment: "approved for two windows" });
-  await seed.jobCardStage(jc.id, "submitted"); // Material goes to a job submitted to production (F3)
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   await ctx.addInitScript((t) => window.localStorage.setItem("admin_accessToken", t), seed.token);
   const b = await ctx.newPage();
   for (const p of [page, b]) {
-    await p.goto("/admin/inventory/material-issue/new");
-    await p.getByRole("button", { name: "Select Job Card", exact: true }).click();
-    await p.getByRole("menuitem", { name: jc.jobCardNo }).click();
-    // The job has its Job Material Demand too: the extra request is picked
+    await p.goto("/admin/manufacturing/material-issue/new");
+    // Every approved MR with items left is offered (the Job Card picker went with the Job Card, 2026-12-24)
     await p.getByRole("button", { name: "Select MR" }).click();
     await p.getByRole("menuitem", { name: /^MR-/ }).click();
     await p.getByRole("button", { name: "Select Person" }).click();
@@ -169,7 +165,7 @@ test("Material Issue form open in two windows for the whole MR: the second Confi
     await p.getByRole("row", { name: /Two issue kraft/ }).getByRole("spinbutton").fill("30");
   }
   await page.getByRole("button", { name: "Confirm Issue" }).click();
-  await expect(page).toHaveURL(/\/inventory\/material-issue\/[0-9a-f]{24}$/);
+  await expect(page).toHaveURL(/\/manufacturing\/material-issue\/[0-9a-f]{24}$/);
   await b.getByRole("button", { name: "Confirm Issue" }).click();
   await settle(b);
   const issued = rowsOf(await admin.get("/inventory/material-issue", { limit: 50 })).filter((i) => String(i.materialRequisition?._id || i.materialRequisition) === mrId && i.issueStatus !== "cancelled");

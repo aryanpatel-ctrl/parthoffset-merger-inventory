@@ -271,7 +271,7 @@ export default function CustomerPos() {
               <Tbody>
                 {r.orders.map((o, n) => (
                   <Tr key={o._id || n}>
-                    <Td>{o._id ? <RowLink to={`/admin/order-received/view/${o._id}`}>{o.number || "Open"}</RowLink> : <Text color="fg.subtle">—</Text>}</Td>
+                    <Td>{o._id ? <RowLink to={`/admin/order-received/update/${o._id}`}>{o.number || "Open"}</RowLink> : <Text color="fg.subtle">—</Text>}</Td>
                     <Td>
                       <Text>{o.productName}</Text>
                       {o.artworkNumber && <Text fontSize="xs" color="fg.subtle">{`Artwork ${o.artworkNumber}`}</Text>}

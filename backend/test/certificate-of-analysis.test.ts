@@ -22,7 +22,6 @@ import { ItemsService } from '../src/modules/masters/items.service';
 import { OrderModesService } from '../src/modules/masters/order-modes.service';
 import { PaperTypesService } from '../src/modules/masters/paper-types.service';
 import { ProductsService } from '../src/modules/masters/products.service';
-import { JobCardService } from '../src/modules/production/job-card.service';
 import { JobSheetService } from '../src/modules/production/job-sheet.service';
 import { OrderFlowService } from '../src/modules/sales/order-flow.service';
 import { OrdersService } from '../src/modules/sales/orders.service';
@@ -38,7 +37,9 @@ let t: { tenantId: string; ahd: string; vapi: string; mode: string; client: stri
 
 const gstin = (first14: string) => first14 + gstinCheckChar(first14);
 const inT = <T>(work: (ctx: Ctx) => Promise<T>) => db.inContext({ tenantId: t.tenantId, userId: t.users.admin.id }, work);
-const setStatus = (id: string, status: string) => owner.query('update documents set status = $2 where id = $1', [id, status]);
+// An ArtWork set approved here is locked too, as the prepress lead would (Rev3 §01 step 05; artwork.lock_required is on)
+const setStatus = (id: string, status: string) => owner.query('update documents set status = $2 where id = $1', [id, status])
+  .then((r) => (status === 'approved' ? owner.query('update artworks set locked_at = coalesce(locked_at, now()) where id = $1', [id]).then(() => r) : r));
 const as = (name: string) => ({
   get: (p: string) => http().get(`/compat/admin${p}`).set('Authorization', `Bearer ${t.users[name].token}`),
   post: (p: string, body: object = {}) => http().post(`/compat/admin${p}`).set('Authorization', `Bearer ${t.users[name].token}`).send(body),
@@ -51,7 +52,7 @@ const ok = async (p: PromiseLike<{ status: number; body: { message: string; data
   return res.body.data;
 };
 
-/** An order to its SOB (front CMYK + a coating, die cut), its Job Card produced and in finished goods, and dispatched */
+/** An order to its SOB (front CMYK + a coating, die cut), its Job Sheet completed, its pieces in finished goods, and dispatched */
 const dispatched = async (challanNo: string) => inT(async (ctx) => {
   const [o] = await app.get(OrdersService).create(ctx, { plantId: t.ahd, orderModeId: t.mode, clientId: t.client, productId: t.product, quantity: 5000, poNo: 'PO-COA-1', poDate: '2026-12-01' });
   const { sob } = await app.get(OrderFlowService).completeOrder(ctx, o.id);
@@ -64,17 +65,14 @@ const dispatched = async (challanNo: string) => inT(async (ctx) => {
   return inT(async (ctx) => {
   const sheet = await app.get(JobSheetService).create(ctx, { plantId: t.ahd, paperItemId: t.paper, paperCut: 2, wastage: 100, frontImageUrl: 'https://files.example/front.png', rows: [{ artworkId: aw, ups: 4, productionQty: 5200 }] });
   await app.get(JobSheetService).complete(ctx, sheet.id, { withoutPdfReason: 'No PDF in this test: inks estimated' });
-  const card = await app.get(JobCardService).generate(ctx, { jobSheetId: sheet.id });
-  return { orderId: o.id, sobId: sob.id, cardId: card.id };
+  return { orderId: o.id, sobId: sob.id, sheetNo: sheet.number as string };
   });
 }).then(async (x) => {
-  await setStatus(x.cardId, 'completed');
   await inT(async (ctx) => {
-    const card = await app.get(JobCardService).get(ctx, x.cardId);
-    const fg = (await app.get(OrgService).manufacturingPlaces(ctx, card.plantId)).fg;
+    const fg = (await app.get(OrgService).manufacturingPlaces(ctx, t.ahd)).fg;
     const [p] = (await owner.query('select p.id, p.name, p.status from products p where p.id = $1', [t.product])).rows;
     const item = await app.get(ItemsService).finishedFor(ctx, p);
-    await app.get(StockLedgerService).post(ctx, { idempotencyKey: `TEST-FG:${x.cardId}`, lines: [{ movementType: 'production_receipt', itemId: item.id, storageLocationId: fg.id, stockType: 'unrestricted' as const, specialStock: 'order' as const, specialRef: x.orderId, batch: card.number as string, quantity: 5200, rate: 1 }] }, { fromDocument: true });
+    await app.get(StockLedgerService).post(ctx, { idempotencyKey: `TEST-FG:${x.orderId}`, lines: [{ movementType: 'production_receipt', itemId: item.id, storageLocationId: fg.id, stockType: 'unrestricted' as const, specialStock: 'order' as const, specialRef: x.orderId, batch: x.sheetNo, quantity: 5200, rate: 1 }] }, { fromDocument: true });
   });
   const d = await inT((ctx) => app.get(DispatchService).create(ctx, { clientId: t.client, challanNo, lines: [{ orderId: x.orderId, dispatchQty: 3000 }], dispatchNow: true }));
   const sob = await inT((ctx) => app.get(SobService).get(ctx, x.sobId));

@@ -70,7 +70,7 @@ import {
 } from "../utils/pdfChallanParser";
 import { useMasterData } from "../../../Admin/context/MasterDataContext";
 import apiClient from "../../../api/client";
-import { salesOrderBookingService, dispatchService, jobCardService, jobSheetService, orderReceivedService } from "../../../api/services";
+import { salesOrderBookingService, dispatchService, jobSheetService, orderReceivedService } from "../../../api/services";
 
 export default function DispatchForm() {
   // Owner 2026-11-21: the challan reader leaves the masters' category and finish names out of brand matching
@@ -353,10 +353,6 @@ export default function DispatchForm() {
         poTokens.forEach((tok) => {
           promises.push(
             salesOrderBookingService
-              .getAll({ search: tok, limit: 100 })
-              .then((res) => res?.data?.data?.docs || res?.data?.docs || res?.data?.data || (Array.isArray(res?.data) ? res.data : []))
-              .catch(() => []),
-            jobCardService
               .getAll({ search: tok, limit: 100 })
               .then((res) => res?.data?.data?.docs || res?.data?.docs || res?.data?.data || (Array.isArray(res?.data) ? res.data : []))
               .catch(() => [])
@@ -973,10 +969,6 @@ export default function DispatchForm() {
                   .getAll({ search: primaryClientToken, limit: 100 })
                   .then((res) => ({ type: "js", docs: res?.data?.data?.docs || res?.data?.docs || res?.data?.data || [] }))
                   .catch(() => ({ type: "js", docs: [] })),
-                jobCardService
-                  .getAll({ search: primaryClientToken, limit: 100 })
-                  .then((res) => ({ type: "jc", docs: res?.data?.data?.docs || res?.data?.docs || res?.data?.data || [] }))
-                  .catch(() => ({ type: "jc", docs: [] })),
                 salesOrderBookingService
                   .getAll({ search: primaryClientToken, limit: 100 })
                   .then((res) => ({ type: "sob", docs: res?.data?.data?.docs || res?.data?.docs || res?.data?.data || [] }))
@@ -991,11 +983,7 @@ export default function DispatchForm() {
                 salesOrderBookingService
                   .getAll({ search: primaryPo, limit: 50 })
                   .then((res) => ({ type: "sob", docs: res?.data?.data?.docs || res?.data?.docs || res?.data?.data || [] }))
-                  .catch(() => ({ type: "sob", docs: [] })),
-                jobCardService
-                  .getAll({ search: primaryPo, limit: 50 })
-                  .then((res) => ({ type: "jc", docs: res?.data?.data?.docs || res?.data?.docs || res?.data?.data || [] }))
-                  .catch(() => ({ type: "jc", docs: [] }))
+                  .catch(() => ({ type: "sob", docs: [] }))
               );
             }
 
@@ -1011,22 +999,18 @@ export default function DispatchForm() {
             console.warn("Could not query ERP for targeted client/PO:", err);
           }
 
-          // 4. Fallback: If still no Job Cards found, fetch active Job Sheets & Job Cards
+          // 4. Fallback: If still no Job Sheets found, fetch active Job Sheets
           if (targetedJobCards.length === 0) {
             try {
-              const [activeJsRes, activeJcRes] = await Promise.all([
+              const [activeJsRes] = await Promise.all([
                 jobSheetService
                   .getAll({ limit: 100 })
                   .then((res) => res?.data?.data?.docs || res?.data?.docs || res?.data?.data || (Array.isArray(res?.data) ? res.data : []))
-                  .catch(() => []),
-                jobCardService
-                  .getAll({ limit: 100 })
-                  .then((res) => res?.data?.data?.docs || res?.data?.docs || res?.data?.data || (Array.isArray(res?.data) ? res.data : []))
-                  .catch(() => []),
+                  .catch(() => [])
               ]);
-              targetedJobCards.push(...activeJsRes, ...activeJcRes);
+              targetedJobCards.push(...activeJsRes);
             } catch (err) {
-              console.warn("Could not query active Job Sheets / Cards:", err);
+              console.warn("Could not query active Job Sheets:", err);
             }
           }
 

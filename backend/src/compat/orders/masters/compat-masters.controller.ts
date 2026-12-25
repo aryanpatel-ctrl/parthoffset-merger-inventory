@@ -1,6 +1,7 @@
 import { Body, Get, Param, Post, Put, Query, Type } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
-import { and, eq, inArray, ne, sql } from 'drizzle-orm';
+import { and, asc, eq, ilike, inArray, ne, or, sql } from 'drizzle-orm';
+import { likeText } from '../../../common/like';
 import type { AnyPgColumn, PgTable } from 'drizzle-orm/pg-core';
 import { Principal } from '../../../core/authz/authz';
 import { Ctx, DbService } from '../../../db/db.service';
@@ -239,11 +240,14 @@ const machineHolidayList = async (ctx: Ctx, b: Row) => {
   return { holidayListId: b.holidayListId ? await platformId(ctx.tx, holidayLists, b.holidayListId, 'Holiday List not found') : null };
 };
 
-/** What an option's form sends beyond its name: a coating's plate, a lamination's role, the categories it is for */
+/** What an option's form sends beyond its name: a coating's plate, a lamination's role, a pasting's glue, the categories it is for */
 const optionExtras = async (ctx: Ctx, kind: string, b: Row) => ({
   ...(kind === 'coating' && b.needsPlate !== undefined ? { needsPlate: b.needsPlate === true || b.needsPlate === 'true' } : {}),
   ...(b.role !== undefined ? { role: (b.role as string | null) || null } : {}),
   ...(b.categoryIds !== undefined ? { categoryIds: await idsFor(ctx, categories, idsIn(b.categoryIds), 'Category not found') } : {}),
+  // A pasting option's glue (owner's master-table PDF): so many side seams, and its glue item
+  ...(kind === 'pesting' && b.glueFactor !== undefined ? { glueFactor: b.glueFactor } : {}),
+  ...(kind === 'pesting' && b.glueItemId !== undefined ? { glueItemId: b.glueItemId ? await platformId(ctx.tx, items, String(b.glueItemId), 'Glue item not found') : null } : {}),
 });
 const option = (kind: ProcessOptionKind, one: string, many: string, path: string = kind): MasterSpec => ({
   path, right: kind, one, many, table: processOptions, service: ProcessOptionsService,
@@ -310,6 +314,8 @@ const productBody = async (ctx: Ctx, b: Row, creating: boolean) => {
   if (typeof input.rate === 'string') input.rate = Number(input.rate);
   // Its box style by name, as the form keeps it: the platform keeps the option
   if (b.boxStyle !== undefined) input.boxStyleId = b.boxStyle === '' || b.boxStyle === null ? null : await optionIdByName(ctx, 'box_style', String(b.boxStyle));
+  // Its packing item by id (Rev3 packing by pack size)
+  if (b.packingItemId !== undefined) input.packingItemId = linkedId(b.packingItemId) ? await platformId(ctx.tx, items, linkedId(b.packingItemId) as string, 'Packing item not found') : null;
   return input;
 };
 const productFilters = async (ctx: Ctx, query: Row) => {
@@ -451,6 +457,22 @@ export class CompatMasterExtrasController {
   ) {}
 
   // The Process Master's routes: compat-process-master.controller.ts (owner 2026-11-19: one Process Master)
+
+  /**
+   * ?search: the stock items a master row may name (a coating / film standard's item, a pasting option's glue, a
+   * product's packing item): active, no variants, not a finished good, not paper; first matches with their stock unit
+   */
+  @Get('master-items/material-options')
+  @RequirePermission(['coating_read', 'lamination_read', 'pesting_read', 'product_read'])
+  async materialOptions(@Auth() who: Principal, @Query('search') search?: string) {
+    return oldOk('Materials', await readAs(this.db, who, async (ctx) => {
+      const q = typeof search === 'string' ? search.trim() : '';
+      const rows = await ctx.tx.select({ id: items.id, code: items.code, name: items.name, itemType: items.itemType, uom: items.stockUom }).from(items)
+        .where(and(eq(items.status, 1), eq(items.hasVariants, false), ne(items.itemType, 'finished'), ne(items.itemType, 'paper'), q ? or(ilike(items.name, likeText(q)), ilike(items.code, likeText(q))) : undefined))
+        .orderBy(asc(items.name)).limit(30);
+      return mongoIds(rows);
+    }));
+  }
 
   @Get('category/all')
   @RequirePermission('category_read')

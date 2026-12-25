@@ -218,58 +218,6 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
   // State to store MR info when creating Direct PO
   const [linkedMRInfo, setLinkedMRInfo] = useState(null);
 
-  // State for Job Card selection (standalone PO creation)
-  const [selectedJobCard, setSelectedJobCard] = useState("");
-  const [linkedJobCardInfo, setLinkedJobCardInfo] = useState(null);
-
-  // Helper to extract job card number from nested structure
-  const getJobCardNumber = (jobCard) => {
-    if (!jobCard) return "Unknown";
-    // Handle nested structure: jobCard.jobCardNo.jobCardNo (JobCardGenerate → JobSheetPreparation → string)
-    if (typeof jobCard.jobCardNo === "object" && jobCard.jobCardNo?.jobCardNo) {
-      return jobCard.jobCardNo.jobCardNo;
-    }
-    // Handle direct string: jobCard.jobCardNo
-    if (typeof jobCard.jobCardNo === "string" && jobCard.jobCardNo.length < 30) {
-      return jobCard.jobCardNo;
-    }
-    // Fallback
-    return "Unknown";
-  };
-
-  // Get unique Job Cards that have MRs with pending items (for dropdown)
-  const jobCardsWithMR = useMemo(() => {
-    const jobCardMap = new Map();
-
-    approvedMRs.forEach((mr) => {
-      if (mr.jobCard && (mr.jobCard._id || mr.jobCard)) {
-        const jobCardId = mr.jobCard._id || mr.jobCard;
-        const jobCardNo = getJobCardNumber(mr.jobCard);
-
-        if (!jobCardMap.has(jobCardId)) {
-          jobCardMap.set(jobCardId, {
-            _id: jobCardId,
-            jobCardNo: jobCardNo,
-            jobCard: mr.jobCard,
-            mrCount: 1,
-          });
-        } else {
-          jobCardMap.get(jobCardId).mrCount++;
-        }
-      }
-    });
-
-    return Array.from(jobCardMap.values());
-  }, [approvedMRs]);
-
-  // Filter MRs by selected Job Card
-  const filteredMRsByJobCard = useMemo(() => {
-    if (!selectedJobCard) return [];
-    return approvedMRs.filter(
-      (mr) => mr.jobCard && (mr.jobCard._id || mr.jobCard) === selectedJobCard
-    );
-  }, [approvedMRs, selectedJobCard]);
-
   // Define field mappings for data transformation
   const fieldMap = useMemo(() => ({
     supplier: { type: "id" },
@@ -586,16 +534,6 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
           _id: mrId,
           requisitionNo: mrData.requisitionNo || mrData.mrNumber,
         });
-
-        // Store Job Card info from MR
-        if (mrData.jobCard) {
-          const jobCardData = mrData.jobCard;
-          setLinkedJobCardInfo({
-            _id: jobCardData._id || jobCardData,
-            jobCardNo: jobCardData.jobCardNo?.jobCardNo || jobCardData.jobCardNo || "N/A",
-          });
-          setSelectedJobCard(jobCardData._id || jobCardData);
-        }
 
         const prefill = prefillResponse?.data?.data || prefillResponse?.data || {};
         const mappedItems = (prefill.lines || []).map((line) => ({
@@ -1022,102 +960,23 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
         {/* Order Details */}
         <SectionLayout title="Order Details">
           <SimpleGrid columns={{ base: 1, sm: 2, md: 3, lg: 4 }} spacing={2} w="100%">
-            {/* Job Card No - Show as read-only if linked from MR, otherwise selectable */}
-            {(formData.linkedRfq || formData.materialRequisition) ? (
-              // Linked Job Card - Show as read-only info
+            {/* MR Reference: a PO made by hand may order against an approved MR (its lines still to buy are loaded) */}
+            {isCreateMode && !formData.linkedRfq && !formData.materialRequisition ? (
               <FormControl>
-                <CustomFormLabel>Job Card No</CustomFormLabel>
-                <CustomInput
-                  value={
-                    linkedJobCardInfo?.jobCardNo ||
-                    poData?.materialRequisition?.jobCard?.jobCardNo?.jobCardNo ||
-                    "N/A"
-                  }
-                  isReadOnly={true}
-                  style={{ height: "1.5rem", fontSize: "0.75rem", backgroundColor: "#f7fafc" }}
-                />
-              </FormControl>
-            ) : (
-              // Standalone PO - Show selectable dropdown (only Job Cards with MRs that have pending items)
-              <FormControl isRequired>
-                <CustomFormLabel>Job Card No</CustomFormLabel>
+                <CustomFormLabel>MR Reference</CustomFormLabel>
                 <CustomSelect
-                  placeholder="Select Job Card"
-                  value={selectedJobCard}
+                  placeholder={approvedMRs.length ? "Select MR" : "No MR with items to buy"}
+                  value=""
                   onChange={(e) => {
-                    const jobCardId = e.target.value;
-                    setSelectedJobCard(jobCardId);
-
-                    // Clear previous selections
-                    setFormData((prev) => ({
-                      ...prev,
-                      materialRequisition: "",
-                      items: [{ ...emptyItem, taxPercent: defaultGst() }],
-                    }));
-                    setLinkedMRInfo(null);
-                    setLinkedJobCardInfo(null);
-
-                    // Auto-select MR if only one MR exists for this Job Card
-                    if (jobCardId) {
-                      const mrsForJobCard = approvedMRs.filter(
-                        (mr) => mr.jobCard && (mr.jobCard._id || mr.jobCard) === jobCardId
-                      );
-
-                      if (mrsForJobCard.length === 1) {
-                        // Auto-populate MR
-                        const mr = mrsForJobCard[0];
-                        setLinkedMRInfo({
-                          _id: mr._id,
-                          requisitionNo: mr.requisitionNo || mr.mrNumber,
-                        });
-                        setLinkedJobCardInfo({
-                          _id: jobCardId,
-                          jobCardNo: getJobCardNumber(mr.jobCard),
-                        });
-                        // Fetch MR data to populate items
-                        fetchMRData(mr._id);
-                      }
-                    }
-                  }}
-                  isReadOnly={isViewMode}
-                  isLoading={dropdownsLoading}
-                >
-                  {jobCardsWithMR.map((jc) => (
-                    <option key={jc._id} value={jc._id}>
-                      {jc.jobCardNo}
-                    </option>
-                  ))}
-                </CustomSelect>
-              </FormControl>
-            )}
-
-            {/* MR Reference: picked here when the Job Card has more than one MR to order against */}
-            {isCreateMode && !formData.linkedRfq && filteredMRsByJobCard.length > 1 ? (
-              <FormControl isRequired>
-                <CustomFormLabel>
-                  MR Reference
-                  <Text as="span" fontSize="xs" color="gray.500" fontWeight="normal" ml={1}>
-                    ({filteredMRsByJobCard.length} MRs on this Job Card)
-                  </Text>
-                </CustomFormLabel>
-                <CustomSelect
-                  placeholder="Select MR"
-                  value={formData.materialRequisition || ""}
-                  onChange={(e) => {
-                    const mrId = e.target.value;
-                    const mr = filteredMRsByJobCard.find((m) => m._id === mrId);
-                    if (!mr) {
-                      setLinkedMRInfo(null);
-                      handleChange("materialRequisition", "");
-                      return;
-                    }
+                    const mr = approvedMRs.find((m) => m._id === e.target.value);
+                    if (!mr) return;
                     setLinkedMRInfo({ _id: mr._id, requisitionNo: mr.requisitionNo || mr.mrNumber });
-                    setLinkedJobCardInfo({ _id: selectedJobCard, jobCardNo: getJobCardNumber(mr.jobCard) });
                     // Loads the MR's lines that still need buying (and sets materialRequisition)
                     fetchMRData(mr._id);
                   }}
+                  isLoading={dropdownsLoading}
                 >
-                  {filteredMRsByJobCard.map((mr) => (
+                  {approvedMRs.map((mr) => (
                     <option key={mr._id} value={mr._id}>
                       {mr.requisitionNo || mr.mrNumber}
                       {mr.requiredDate ? ` · needed ${new Date(mr.requiredDate).toLocaleDateString("en-IN")}` : ""}
@@ -1127,20 +986,13 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
               </FormControl>
             ) : (
             <FormControl>
-              <CustomFormLabel>
-                MR Reference
-                {!formData.linkedRfq && linkedMRInfo && (
-                  <Text as="span" fontSize="xs" color="green.500" fontWeight="normal" ml={1}>
-                    (auto-selected)
-                  </Text>
-                )}
-              </CustomFormLabel>
+              <CustomFormLabel>MR Reference</CustomFormLabel>
               <CustomInput
                 value={
                   poData?.materialRequisition?.requisitionNo ||
                   linkedMRInfo?.requisitionNo ||
                   approvedMRs.find(mr => mr._id === formData.materialRequisition)?.requisitionNo ||
-                  (selectedJobCard ? "Loading..." : "Select Job Card first")
+                  "—"
                 }
                 isReadOnly={true}
                 style={{ height: "1.5rem", fontSize: "0.75rem", backgroundColor: "#f7fafc" }}

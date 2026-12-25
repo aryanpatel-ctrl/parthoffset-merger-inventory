@@ -8,7 +8,7 @@ import ErpDialog from "../../../../shared/erp/ErpDialog";
 import apiClient from "../../../../api/client";
 import { useCustomToast } from "../../../../hooks/useCustomToast";
 import { usePermission } from "../../../../hooks/usePermission";
-import { StatusBadge, StatusTabs } from "../../../manufacturing/components/JobSheetParts";
+import { StatusBadge, StatusTabs } from "../../../../shared/list/StatusParts";
 import useAttributeValues from "./useAttributeValues";
 
 const PATH = "/inventory/item-templates";

@@ -161,6 +161,7 @@ export default function PoItemsGrid({ mode = "read", items = [], amounts = [], o
       <Box>
         <Text fontSize="sm" color="fg.default">{l.itemName || dash}</Text>
         {l.rateContract && <Muted>rate contract</Muted>}
+        {!l.jobCancelled && l.forJobs?.length > 0 && <Muted>{`For ${l.forJobs.map((j) => (l.forJobs.length > 1 ? `${j.job} (${j.quantity})` : j.job)).join(", ")}`}</Muted>}
         {l.jobCancelled && <Text fontSize="xs" color="red.600">{`Its job ${l.jobCancelled.job || l.jobCancelled.mr || ""} is cancelled`.replace("  ", " ")}</Text>}
       </Box>
     ), edit: itemCell },

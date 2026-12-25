@@ -107,7 +107,7 @@ type ValueRule = 'given' | 'average' | 'pair' | 'reverses' | 'target' | 'repack'
 const isUsable = (kind: string, lot: { stockType: string; specialStock: string }) => lot.stockType === 'unrestricted' && lot.specialStock === '' && USABLE_KINDS.includes(kind);
 const olderOf = (a: Date | null, b: Date | null) => (a && b ? (a <= b ? a : b) : a ?? b);
 const kindWords = (kinds: readonly string[]) => kinds.map((k) => LOCATION_KINDS[k as LocationKind]?.toLowerCase() ?? k).join(' or ');
-const specialWords = (s: SpecialStock) => (s === 'job' ? 'a Job Card\'s stock' : s === 'order' ? 'an order\'s stock' : s === 'vendor' ? 'stock at a supplier' : 'free stock');
+const specialWords = (s: SpecialStock) => (s === 'job' ? 'a job\'s stock' : s === 'order' ? 'an order\'s stock' : s === 'vendor' ? 'stock at a supplier' : 'free stock');
 /**
  * Where a movement may post (review M8): work in process, finished goods and a job worker's place take only
  * manufacturing documents' movements (a plain receipt, issue, transfer, count or adjustment never moves a job's or the

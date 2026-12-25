@@ -65,6 +65,9 @@ export const jobDetailsOf = async (ctx: Ctx, sobsService: SobService, masters: S
 
 const RIGHT = 'artWork';
 const REVERT = 'artWork_revert';
+const LOCK = 'artWork_lock';
+const CHANGE = 'artWork_change';
+const CHANGE_APPROVE = 'artWork_changeApprove';
 /** The Job Sheet form's artwork picker: any one of these, as the current app's route */
 export const PICKER_READERS = ['artWork_read', 'jobSheetPreparation_read', 'jobSheetPreparation_create', 'jobSheetPreparation_update'];
 const NOT_FOUND = 'ArtWork not found';
@@ -152,7 +155,7 @@ export class CompatArtworkController {
     const cancels = list.length ? await ctx.tx.select({ id: changeLog.id, docId: changeLog.docId, changes: changeLog.changes, reason: changeLog.reason, userId: changeLog.userId, at: changeLog.at })
       .from(changeLog).where(and(inArray(changeLog.docId, list.map((a) => a.id)), sql`${changeLog.meta}->>'action' in ('withdraw', 'revert', 'order_cancel')`)).orderBy(changeLog.seq) : [];
     // Who made each ArtWork is named too, and who cancelled an approval
-    wanted[0]?.users.push(...list.map((a) => a.createdBy).filter((u): u is string => !!u), ...cancels.map((c) => c.userId).filter((u): u is string => !!u));
+    wanted[0]?.users.push(...list.flatMap((a) => [a.createdBy, a.lockedBy]).filter((u): u is string => !!u), ...cancels.map((c) => c.userId).filter((u): u is string => !!u));
     const m = await loadMasters(ctx, this.masters, wanted);
     // The UPS its product usually prints (owner 2026-11-17): the Job Sheet row starts with it
     const productIds = [...new Set(list.map((a) => a.order.productId).filter((p): p is string => !!p))];
@@ -178,6 +181,9 @@ export class CompatArtworkController {
       return [{
         ...old, reminderLogs: old.reminders, cancellationLogs, isApprovalCancelled,
         ups: (a.order.productId ? ups.get(a.order.productId) : null) ?? null, createdBy: userRef(m, a.createdBy),
+        // Rev3 §01 step 05: locked for production (who, when, the evidence); approved by us, Lock asks for a link to the evidence
+        lock: a.lockedAt ? { at: a.lockedAt, by: a.lockedBy ? userRef(m, a.lockedBy) : null, evidence: a.lockEvidence, note: a.lockNote, atCutover: !a.lockedBy } : null,
+        lockNeedsEvidence: !a.versions.find((v) => v.id === a.approvedVersionId)?.decision?.viaLink,
       }];
     });
   }
@@ -533,6 +539,75 @@ export class CompatArtworkController {
   @RequirePermission(`${RIGHT}_read`)
   async prepress(@Auth() who: Principal, @Param('id') id: string) {
     return oldOk('Prepress checks', mongoIds(await readAs(this.db, who, async (ctx) => this.artworks.prepress(ctx, await ownedDoc(this.docs, ctx, who, id, AW, `${RIGHT}_read`, NOT_FOUND)))));
+  }
+
+  /** Lock { evidence?, note? }: the approved ArtWork locked for production (artWork_lock; Rev3 §01 step 05) */
+  @Post(':id/lock')
+  @RequirePermission(LOCK)
+  @HttpCode(200)
+  async lock(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const doc = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, AW, LOCK, NOT_FOUND);
+      await this.artworks.lock(ctx, uuid, { evidence: blank(body?.evidence) ? undefined : body.evidence, note: blank(body?.note) ? undefined : body.note });
+      return this.doc(ctx, uuid);
+    });
+    return oldOk('ArtWork locked', mongoIds(doc));
+  }
+
+  /**
+   * A repeat order (Rev3 §01): the ArtWork approved and locked before under its design number, what changed since
+   * (what the design depends on, and the rest) and why it can't be confirmed as that design now (null: it can)
+   */
+  @Get(':id/repeat')
+  @RequirePermission(`${RIGHT}_read`)
+  async repeat(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Repeat order', mongoIds(await readAs(this.db, who, async (ctx) => this.artworks.repeatOf(ctx, await ownedDoc(this.docs, ctx, who, id, AW, `${RIGHT}_read`, NOT_FOUND)))));
+  }
+
+  /** Confirm repeat { note? }: the earlier approved design copied, approved and locked (artWork_lock) */
+  @Post(':id/confirm-repeat')
+  @RequirePermission(LOCK)
+  @HttpCode(200)
+  async confirmRepeat(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const doc = await runAs(this.db, who, async (ctx) => {
+      const uuid = await ownedDoc(this.docs, ctx, who, id, AW, LOCK, NOT_FOUND);
+      await this.artworks.confirmRepeat(ctx, uuid, { note: blank(body?.note) ? undefined : body.note });
+      return this.doc(ctx, uuid);
+    });
+    return oldOk('ArtWork confirmed as a repeat', mongoIds(doc));
+  }
+
+  /** Its change requests (Rev3 §01 step 05, §10), latest first; the open one with what it affects now */
+  @Get(':id/changes')
+  @RequirePermission(`${RIGHT}_read`)
+  async changes(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Change requests', mongoIds(await readAs(this.db, who, async (ctx) => this.artworks.changesOf(ctx, await ownedDoc(this.docs, ctx, who, id, AW, `${RIGHT}_read`, NOT_FOUND)))));
+  }
+
+  /** Change request { cause: client / ours / spec, reason, newFile? } on a locked ArtWork: its order held */
+  @Post(':id/change')
+  @RequirePermission(CHANGE)
+  @HttpCode(200)
+  async raiseChange(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    return oldOk('Change request raised', mongoIds(await runAs(this.db, who, async (ctx) => this.artworks.raiseChange(ctx, await ownedDoc(this.docs, ctx, who, id, AW, CHANGE, NOT_FOUND),
+      { cause: body?.cause, reason: body?.reason, newFile: blank(body?.newFile) ? undefined : body.newFile }))));
+  }
+
+  /** { decision: approved / rejected, note } on the raised change request */
+  @Post(':id/change/decide')
+  @RequirePermission(CHANGE_APPROVE)
+  @HttpCode(200)
+  async decideChange(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    return oldOk('Change request decided', mongoIds(await runAs(this.db, who, async (ctx) => this.artworks.decideChange(ctx, await ownedDoc(this.docs, ctx, who, id, AW, CHANGE_APPROVE, NOT_FOUND),
+      { decision: body?.decision, note: blank(body?.note) ? undefined : body.note }))));
+  }
+
+  /** { disposition }: the approved change verified on the new locked version; the hold comes off */
+  @Post(':id/change/verify')
+  @RequirePermission(CHANGE_APPROVE)
+  @HttpCode(200)
+  async verifyChange(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    return oldOk('Change request verified', mongoIds(await runAs(this.db, who, async (ctx) => this.artworks.verifyChange(ctx, await ownedDoc(this.docs, ctx, who, id, AW, CHANGE_APPROVE, NOT_FOUND), { disposition: body?.disposition }))));
   }
 
   /** { checks: { dieline: true, … } }: done or taken back */

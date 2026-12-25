@@ -5,18 +5,15 @@
  *   POST /seed-order-masters → { client: { id, name }, product: { id, name }, box, artCard, email, p186, millA: { id, name }, millB }
  *        the masters a sales order needs: client Mehta Pharma Pvt Ltd (office in Ahmedabad), its product Paracetamol
  *        500 mg Carton (category Box, 300 GSM), paper type Art Card (allowed for Box), the order mode EMail (the
- *        standard one), the paper Art Card - 300 GSM - ITC 23 x 36, CMYK process inks (in the master, not set as production.process_inks: the Job Card's MR asks its paper alone, as the current app's seed)
+ *        standard one), the paper Art Card - 300 GSM - ITC 23 x 36, CMYK process inks (in the master, not set as production.process_inks)
  *        and Pantone 186 C, the lamination Gloss Thermal and the pesting Side+Bottom, two paper suppliers (Mill One Papers, Mill Two Papers); made once, found again after
- *   POST /seed-job-card { sheets? } → { id, jobCardNo }
- *        a real Job Card through the order flow: an order of `sheets` (default 1000) → its SOB (front CMYK) → its
- *        ArtWork approved by us (NVZ No, a design image) → a Job Sheet on the Art Card paper (UPS 1, no wastage, cut 1:
- *        the card's paper sheets are `sheets`) → complete → the card, numbered JC-E2E-<n> as the current app's
- *   POST /seed-floor-job { sheets? } → { id, jobCardNo, press, otherPress, productId }
- *        an open card ready to release: two presses and a finishing bench, a
- *        routing of five steps, the Job Sheet on the first press, its plate done, its MR approved, its paper in stock
+ *   POST /seed-job-sheet { sheets?, dieCut? } → { id, jobSheetNo }
+ *        a complete Job Sheet through the order flow: an order of `sheets` (default 1000) → its SOB (front CMYK) → its
+ *        ArtWork approved by us and locked → a Job Sheet on the Art Card paper (UPS 1, no wastage, cut 1: its paper
+ *        sheets are `sheets`) → complete. Manufacturing after the Job Sheet is being built again (2026-12-24): no seed
+ *        goes past it
+ *   POST /seed-other-paper, POST /seed-incoming: a paper of the same Paper Type with stock; an open PO for an item
  *   POST /set-machine-status { name, status }: a machine taken out of use or back
- *   POST /job-in-process { id, paper? }: a floor job submitted (Send for material issue) and its draft issue issued with
- *        `paper` sheets of its paper (Confirm Issue), its other lines as drafted
  *
  * Every id answered is a 24-hex legacy id (src/compat/compat-ids.ts). Only the owner's email addresses.
  */
@@ -41,21 +38,24 @@ export const orderSeeds = ({ requirePlatform, app, asAdmin, legacyId }) => {
     sobs: get('./dist/modules/sales/sob.service.js', 'SobService'),
     artworks: get('./dist/modules/artwork/artwork.service.js', 'ArtworkService'),
     sheets: get('./dist/modules/production/job-sheet.service.js', 'JobSheetService'),
-    cards: get('./dist/modules/production/job-card.service.js', 'JobCardService'),
     machines: get('./dist/modules/masters/machines.service.js', 'MachinesService'),
-    routings: get('./dist/modules/masters/routings.service.js', 'RoutingsService'),
-    steps: get('./dist/modules/process-steps/process-steps.service.js', 'ProcessStepsService'),
-    mrs: get('./dist/modules/stock/mr.service.js', 'MrService'),
     ledger: get('./dist/modules/stock/stock-ledger.service.js', 'StockLedgerService'),
-    docs: get('./dist/core/documents/documents.service.js', 'DocumentService'),
-    opTypes: get('./dist/modules/masters/operation-types.service.js', 'OperationTypesService'),
-    jobs: get('./dist/modules/manufacturing/production-job.service.js', 'ProductionJobService'),
-    issues: get('./dist/modules/stock/material-issue.service.js', 'MaterialIssueService'),
   };
   const L = legacyId;
   const named = (list, name) => list.data.find((r) => String(r.name).trim().toLowerCase() === name.toLowerCase());
   const found = async (service, ctx, name, query = {}) => named(await service.list(ctx, { q: name, status: 'all', limit: '200', ...query }), name);
-  let cards = 0;
+  let seeded = 0;
+
+  /**
+   * Approved and locked as a prepress lead would (Rev3 §01 steps 03-05): every prepress check done, approved by us, then
+   * locked with a link to the client's approval; the Job Sheet completes only on a locked ArtWork
+   */
+  const approveAndLock = async (ctx, id) => {
+    const { checks } = await svc.artworks.prepress(ctx, id);
+    await svc.artworks.setChecks(ctx, id, { checks: Object.fromEntries(checks.map((c) => [c.key, true])) });
+    await svc.artworks.approveInternal(ctx, id, { imageUrl: 'https://res.cloudinary.com/demo/image/upload/e2e-artwork.jpg', note: 'Approved for the browser tests' });
+    await svc.artworks.lock(ctx, id, { evidence: 'https://mail.example/e2e-client-approval', note: 'Seeded for the browser tests' });
+  };
 
   /** The masters, once per seeded database (found by name after) */
   const masters = (ctx) => (async () => {
@@ -103,27 +103,26 @@ export const orderSeeds = ({ requirePlatform, app, asAdmin, legacyId }) => {
         email: L(m.email.id), p186: L(m.p186.id), millA: { id: L(m.millA.id), name: m.millA.name }, millB: { id: L(m.millB.id), name: m.millB.name },
       };
     }),
-    'POST /seed-job-card': async ({ sheets, dieCut } = {}) => asAdmin(async (ctx, who) => {
+    'POST /seed-job-sheet': async ({ sheets, dieCut } = {}) => asAdmin(async (ctx) => {
       const m = await masters(ctx);
       const quantity = Number(sheets) || 1000;
       const plants = await ctx.tx.execute(requirePlatform('drizzle-orm').sql`select id from plants order by code limit 1`);
       const plantId = plants.rows[0].id;
-      const [order] = await svc.orders.create(ctx, { plantId, orderModeId: m.email.id, clientId: m.client.id, productId: m.product.id, paperTypeId: m.artCard.id, quantity, artworkNumber: `AW-E2E-${cards + 1}` });
+      const [order] = await svc.orders.create(ctx, { plantId, orderModeId: m.email.id, clientId: m.client.id, productId: m.product.id, paperTypeId: m.artCard.id, quantity, artworkNumber: `AW-E2E-${seeded + 1}` });
       const { sob } = await svc.flow.completeOrder(ctx, order.id);
       await svc.sobs.update(ctx, sob.id, { processSide: 'front', front: { colors: { c: true, m: true, y: true, k: true, pantone: false }, pantoneInkIds: [] }, ...(dieCut ? { dieCut: true } : {}) });
       await svc.flow.completeSob(ctx, sob.id);
       const aw = await svc.artworks.openOfSob(ctx, sob.id);
       await svc.artworks.update(ctx, aw.id, { nvz: ['No'] });
-      await svc.artworks.approveInternal(ctx, aw.id, { imageUrl: 'https://res.cloudinary.com/demo/image/upload/e2e-artwork.jpg', note: 'Approved for the browser tests' });
+      await approveAndLock(ctx, aw.id);
       const sheet = await svc.sheets.create(ctx, {
         plantId, paperItemId: m.paper.id, paperCut: 1, wastage: 0, jobSize: '23 x 36', frontImageUrl: 'https://res.cloudinary.com/demo/image/upload/e2e-front.jpg',
         rows: [{ artworkId: aw.id, ups: 1, productionQty: quantity }],
       });
       await svc.sheets.complete(ctx, sheet.id, { withoutPdfReason: 'E2E seed: no imposed PDF, inks at 1 Kg a colour' });
-      cards += 1;
-      const card = await svc.cards.generate(ctx, { jobSheetId: sheet.id, number: `JC-E2E-${cards}` });
-      void who;
-      return { id: L(card.id), jobCardNo: card.number, sheetId: L(sheet.id) };
+      seeded += 1;
+      const done = await svc.sheets.get(ctx, sheet.id);
+      return { id: L(sheet.id), jobSheetNo: done.number };
     }),
     // A paper of the same Paper Type as the given one, bigger, with stock in the main plant's store (owner 2026-11-23:
     // Review › Stock ▸ lists the other papers of a line's Paper Type); the given paper gets a Paper Type when it has none
@@ -160,90 +159,6 @@ export const orderSeeds = ({ requirePlatform, app, asAdmin, legacyId }) => {
       if (line) await ctx.tx.execute(sql`update po_lines set mr_line_id = ${line} where po_id = ${draft.id}`);
       const po = await svc.pos.send(ctx, draft.id, 'manual', who);
       return { id: L(draft.id), number: po.number };
-    }),
-    'POST /seed-floor-job': async ({ sheets, noPress, floorGlue, noFloorSupply } = {}) => asAdmin(async (ctx, who) => {
-      const { sql } = requirePlatform('drizzle-orm');
-      const m = await masters(ctx);
-      const quantity = Number(sheets) || 1000;
-      const [{ id: plantId }] = (await ctx.tx.execute(sql`select id from plants order by code limit 1`)).rows;
-      const [{ id: storageLocationId }] = (await ctx.tx.execute(sql`select id from storage_locations where plant_id = ${plantId} and kind = 'store' order by code limit 1`)).rows;
-      const press = await svc.machines.create(ctx, { name: 'Heidelberg E2E', machineType: 'Printing', operationKinds: ['printing'], maxColours: 6, speedPerHour: 8000, makeReadyMinutes: 30 });
-      const otherPress = await svc.machines.create(ctx, { name: 'Komori E2E', machineType: 'Printing', operationKinds: ['printing'], maxColours: 6, speedPerHour: 4000, makeReadyMinutes: 60 });
-      const bench = await svc.machines.create(ctx, { name: 'Finishing Bench E2E', machineType: 'Finishing', operationKinds: ['guillotine', 'pasting', 'folding', 'packing'], speedPerHour: 6000, makeReadyMinutes: 10 });
-      const step = (operation) => ({ operation, workCentreId: bench.id, required: true });
-      // Its routing always pastes: the glue is typed on its Job Card (owner 2026-11-17), 2.5 Kg per 1,000 pieces
-      // floorGlue (owner 2026-11-23): the glue a Floor item, kept on the Production Floor, used at its step (in the store only, at first)
-      const glue = await svc.items.create(ctx, { itemType: 'other', name: `Carton Glue E2E ${Date.now() % 100000}`, stockUom: 'Kg', ...(floorGlue ? { stockSection: 'floor' } : {}) });
-      if (floorGlue) {
-        const [floor] = (await ctx.tx.execute(sql`select id from storage_locations where plant_id = ${plantId} and kind = 'production' limit 1`)).rows;
-        if (!floor) await svc.org.createStorageLocation(ctx, { plantId, code: 'FLOOR', name: 'Production Floor (floor stock)', kind: 'production' });
-      }
-      // noFloorSupply: sending the job to production asks the store for nothing (the spec asks by hand)
-      await svc.settings.set(ctx, 'manufacturing.floor_supply_on_submit', !noFloorSupply);
-      // This factory keeps its glue as Other: its Process Master says pasting needs Other (owner 2026-11-19, a setting)
-      await svc.opTypes.setNeeds(ctx, 'pasting', { materials: ['other'] });
-      await svc.ledger.post(ctx, { lines: [{ movementType: 'opening', itemId: glue.id, storageLocationId, quantity: 100, rate: 1 }] });
-      await svc.routings.create(ctx, who, { categoryId: m.box.id, plantId, steps: [{ operation: 'printing' }, step('guillotine'), step('pasting'), step('folding'), step('packing')] });
-      const [order] = await svc.orders.create(ctx, { plantId, orderModeId: m.email.id, clientId: m.client.id, productId: m.product.id, paperTypeId: m.artCard.id, quantity, artworkNumber: `AWF-${Date.now() % 100000000}` });
-      const { sob } = await svc.flow.completeOrder(ctx, order.id);
-      await svc.sobs.update(ctx, sob.id, { processSide: 'front', front: { colors: { c: true, m: true, y: true, k: true, pantone: false }, pantoneInkIds: [] } });
-      await svc.flow.completeSob(ctx, sob.id);
-      const aw = await svc.artworks.openOfSob(ctx, sob.id);
-      await svc.artworks.update(ctx, aw.id, { nvz: ['No'] });
-      await svc.artworks.approveInternal(ctx, aw.id, { imageUrl: 'https://res.cloudinary.com/demo/image/upload/e2e-artwork.jpg', note: 'Approved for the browser tests' });
-      const sheet = await svc.sheets.create(ctx, {
-        plantId, paperItemId: m.paper.id, paperCut: 1, wastage: 0, jobSize: '23 x 36', machineId: noPress ? undefined : press.id, frontImageUrl: 'https://res.cloudinary.com/demo/image/upload/e2e-front.jpg',
-        rows: [{ artworkId: aw.id, ups: 1, productionQty: quantity }],
-      });
-      await svc.sheets.complete(ctx, sheet.id, { withoutPdfReason: 'E2E seed: no imposed PDF, inks at 1 Kg a colour' });
-      cards += 1;
-      const card = await svc.cards.generate(ctx, { jobSheetId: sheet.id, number: `JC-E2E-${cards}` });
-      await svc.cards.addMaterial(ctx, card.id, { itemId: glue.id, quantity: Math.ceil(quantity * 2.5) / 1000, remark: 'Pasting' });
-      const plate = await svc.steps.makeFromSheet(ctx, { jobSheetId: sheet.id, kind: 'printing_plate' });
-      await ctx.tx.execute(sql`update documents set status = 'done' where id = ${plate.steps[0].id}`);
-      // The job's demand: made with the card and approved, it holds the stock as it comes. With its MR made from Material
-      // Planning: made by the Job Card's Create MR (production.demand_on_button on) it has none yet: the spec makes it
-      await svc.cards.demandOf(ctx, card.id).catch((e) => { if (!/has no MR yet/.test(e?.message || '')) throw e; });
-      await svc.ledger.post(ctx, { lines: [{ movementType: 'opening', itemId: m.paper.id, storageLocationId, quantity: quantity * 2, rate: 1 }] });
-      return { id: L(card.id), jobCardNo: card.number, press: L(press.id), otherPress: L(otherPress.id), productId: L(m.product.id) };
-    }),
-    // A job taken to the stage a spec works from, through its real status moves (submitted: material goes to it, F3;
-    // backend/docs/manufacturing-erp-flow.md)
-    'POST /job-card-stage': async ({ id, stage }) => asAdmin(async (ctx) => {
-      const { sql } = requirePlatform('drizzle-orm');
-      const [{ id: uuid }] = (await ctx.tx.execute(sql`select id from job_cards where replace(id::text, '-', '') like ${`${id}%`}`)).rows;
-      // submitted: as Submit to Production leaves it (its check and Operation Cards are F2's own tests)
-      const route = { submitted: ['submit'] }[stage];
-      if (!route) throw new Error(`No stage ${stage}`);
-      for (const action of route) await svc.docs.transition(ctx, { id: uuid, action }); // eslint-disable-line no-await-in-loop
-      return { ok: true };
-    }),
-    // A floor job sent for material issue and its paper issued (`paper` sheets; the rest of its draft issue as made),
-    // as Send for material issue and Issue Material › Confirm Issue do: for the specs about what comes after (owner
-    // 2026-12-22: the screens of those two steps are tested once, in production-jobs.spec.js, not in every spec)
-    'POST /job-in-process': async ({ id, paper }) => asAdmin(async (ctx, who) => {
-      const { sql } = requirePlatform('drizzle-orm');
-      const [{ id: uuid }] = (await ctx.tx.execute(sql`select id from job_cards where replace(id::text, '-', '') like ${`${id}%`}`)).rows;
-      await svc.jobs.submit(ctx, uuid, { reason: 'the client takes what comes' });
-      const [draft] = (await ctx.tx.execute(sql`select mi.id from material_issues mi join material_requisitions m on m.id = mi.mr_id join documents d on d.id = mi.id
-        where m.job_doc_id = ${uuid} and d.status = 'draft' order by d.created_at limit 1`)).rows;
-      if (!draft) throw new Error('The job has no draft Material Issue after Send for material issue');
-      const slip = await svc.issues.get(ctx, draft.id);
-      const lines = slip.lines.map((l) => ({ mrLineId: l.mrLineId, quantity: paper && l.itemType === 'paper' ? Number(paper) : l.quantity }));
-      await svc.issues.update(ctx, draft.id, { mrId: slip.mrId, issuedTo: who.userId, lines }, who);
-      await svc.issues.issue(ctx, draft.id, who);
-      return { issueId: L(draft.id) };
-    }),
-    // An Operation Card's step done outside (job work): a job worker and its outside work centre, the card put on it
-    'POST /make-outside': async ({ opcId }) => asAdmin(async (ctx) => {
-      const { sql } = requirePlatform('drizzle-orm');
-      const [{ id }] = (await ctx.tx.execute(sql`select id from operation_cards where replace(id::text, '-', '') like ${`${opcId}%`}`)).rows;
-      const [{ operation }] = (await ctx.tx.execute(sql`select operation from operation_cards where id = ${id}`)).rows;
-      const n = Date.now() % 100000;
-      const worker = await svc.suppliers.create(ctx, { name: `Shree Job Works E2E ${n}`, gstRegistrationType: 'unregistered', roles: ['job_work'] });
-      const centre = await svc.machines.create(ctx, { name: `Shree Job Works E2E ${n} (job work)`, machineType: 'Job work', supplierId: worker.id, operationKinds: [operation] });
-      await ctx.tx.execute(sql`update operation_cards set outside = true, supplier_id = ${worker.id}, machine_id = ${centre.id} where id = ${id}`);
-      return { supplierName: worker.name };
     }),
     'POST /set-machine-status': async ({ name, status }) => asAdmin(async (ctx) => {
       const { sql } = requirePlatform('drizzle-orm');

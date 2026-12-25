@@ -115,6 +115,7 @@ describe('the Job Sheet list', () => {
   test('its rows are list rows with their ArtWorks, SOBs, clients, products and orders\' names', async () => {
     const a = await order();
     await owner.query(`update documents set status = 'approved' where id = $1`, [a.aw]);
+    await owner.query('update artworks set locked_at = now() where id = $1', [a.aw]);
     const sheet = await plan([{ artworkId: a.aw, ups: 4, productionQty: 10000 }]);
     const [row] = (await http().get('/compat/admin/job-sheet-preparation?limit=10').set(as('admin')).expect(200)).body.data.data;
     expect(row).toMatchObject({ _id: legacyId(sheet.id), jobCardNo: sheet.number, jobSheetStatus: 'pending', category: { name: 'Box' } });

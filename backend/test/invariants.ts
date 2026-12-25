@@ -68,7 +68,7 @@ export interface Lifecycles { types: Record<string, LifecycleInfo>; passive: str
  * Starting documents (a store's own MR, a stock entry, an adjustment, a transfer, a Customer PO …) are not in the list.
  * A job's MR (job_doc_id set) is checked too
  */
-export const CHILD_TYPES = ['JMD', 'OPC', 'MI', 'PRD', 'FQC', 'PQC', 'RJN', 'WTR', 'SCO', 'SCR', 'JWC', 'GRN', 'PR', 'DN', 'QR'];
+export const CHILD_TYPES = ['MI', 'GRN', 'PR', 'DN', 'QR'];
 
 type Q = Pick<Pool, 'query'>;
 /** An amendment is made from its cancelled original on purpose (ERPNext: amended_from): no cancel waits for it */

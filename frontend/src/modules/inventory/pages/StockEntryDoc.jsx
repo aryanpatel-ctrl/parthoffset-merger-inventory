@@ -12,7 +12,7 @@ import { formatDate, formatDateTime } from "../../../shared/doc/format.js";
 import { CustomFormLabel } from "../../../shared/components/forms";
 import { ReasonDialog } from "../components";
 import useInventoryEnums from "../hooks/useInventoryEnums";
-import { StatusBadge } from "../../manufacturing/components/JobSheetParts";
+import { StatusBadge } from "../../../shared/list/StatusParts";
 import { STOCK_ENTRY_STATUS } from "./StockEntry";
 
 const PATH = "/inventory/stock-entries";

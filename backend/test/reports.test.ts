@@ -3,7 +3,7 @@
  * Sheets planning them as a running balance, per batch; the active view and the history; the current page's filters
  * and search; Set to 0 only on the latest sheet, with a reason, the pending the person saw, and its own right for the
  * sheet's plant); Product-Wise Progress from the document flow (each stage, the summary, the filters, the detail
- * page) and the Job Card track; the document lists with the old report pages' filters (dates, statuses with the
+ * page); the document lists with the old report pages' filters (dates, statuses with the
  * report tabs' words, cancelled for Cancelled Records, client / category / paper ids); every route's right.
  */
 import type { INestApplication } from '@nestjs/common';
@@ -16,7 +16,6 @@ import { DocumentService } from '../src/core/documents/documents.service';
 import { gstinCheckChar } from '../src/core/tax/gstin';
 import { Ctx, DbService } from '../src/db/db.service';
 import { ArtworkService } from '../src/modules/artwork/artwork.service';
-import { DispatchService } from '../src/modules/dispatch/dispatch.service';
 import { localToday } from '../src/common/local-dates';
 import { CategoriesService } from '../src/modules/masters/categories.service';
 import { ClientsService } from '../src/modules/masters/clients.service';
@@ -26,9 +25,6 @@ import { PaperTypesService } from '../src/modules/masters/paper-types.service';
 import { ProductsService } from '../src/modules/masters/products.service';
 import { ReasonsService } from '../src/modules/masters/reasons.service';
 import { ProcessStepsService } from '../src/modules/process-steps/process-steps.service';
-import { JobCardService } from '../src/modules/production/job-card.service';
-import { jobComplete } from './fixtures/jobs';
-import { FinishedGoodsOpeningService } from '../src/modules/manufacturing/fg-opening.service';
 import { JobSheetInput, JobSheetService } from '../src/modules/production/job-sheet.service';
 import { OrderFlowService } from '../src/modules/sales/order-flow.service';
 import { OrderInput, OrdersService } from '../src/modules/sales/orders.service';
@@ -86,6 +82,7 @@ const made_ = (input: Partial<OrderInput>, upTo: string, plantId?: string) => in
   if (upTo === 'approved') {
     await app.get(ArtworkService).update(ctx, aw, { nvz: ['No'] });
     await app.get(ArtworkService).approveInternal(ctx, aw, { imageUrl: 'https://files.example/final.jpg' });
+    await app.get(ArtworkService).lock(ctx, aw, { evidence: 'https://mail.example/approval' });
   }
   return { order: await app.get(OrdersService).get(ctx, o.id), sob: sob.id, aw };
 });
@@ -94,7 +91,6 @@ const sheetInput = (rows: JobSheetInput['rows'], plantId?: string): JobSheetInpu
 });
 const plan = (rows: JobSheetInput['rows'], plantId?: string) => inT((ctx) => sheets().create(ctx, sheetInput(rows, plantId)));
 const complete = (sheetId: string) => inT((ctx) => sheets().complete(ctx, sheetId, NO_PDF));
-const card = (sheetId: string) => inT((ctx) => app.get(JobCardService).generate(ctx, { jobSheetId: sheetId }));
 const pendingRows = async (query = '', name = 'admin') => {
   const res = await http().get(`/admin/reports/pending-qty${query}`).set(as(name));
   expect(res.status).toBe(200);
@@ -178,7 +174,6 @@ describe('Pending Qty', () => {
     const s1 = await plan([{ artworkId: a.aw, ups: 4, productionQty: 6000 }]);
     const s2 = await plan([{ artworkId: a.aw, ups: 4, productionQty: 3500 }]);
     await complete(s1.id);
-    const jc = await card(s1.id);
 
     const page = await pendingRows();
     expect(page).toMatchObject({ status: true, message: 'Pending quantity report fetched successfully', pagination: { total: 2, page: 1, limit: 10, totalPages: 1 } });
@@ -186,10 +181,10 @@ describe('Pending Qty', () => {
     expect(row).toMatchObject({
       orderNo: a.order.number, poNo: 'PO-7781', productName: 'Pantop 40 carton', clientName: 'Sun Pharma Ltd', categoryName: 'Box', paperTypeName: 'Art Card',
       orderQty: 10000, productionQty: 9500, pendingQuantity: 500, pendingQtyDisplay: '-500', pendingQtyTotal: 500, exceedQtyTotal: 0, canClosePendingQty: true, jobSheetId: s2.id,
-      jobCardNo: jc.number, isOrderGrouped: false,
+      jobCardNo: '-', isOrderGrouped: false,
     });
     expect(row.batches.map((l: Record<string, unknown>) => [l.jobSheetNumber, l.orderQty, l.productionQty, l.pendingQuantity, l.canClosePendingQty, l.jobCardNo])).toEqual([
-      [s1.number, 10000, 6000, 4000, false, jc.number], [s2.number, 4000, 3500, 500, true, '-'],
+      [s1.number, 10000, 6000, 4000, false, '-'], [s2.number, 4000, 3500, 500, true, '-'],
     ]);
     // An order on no Job Sheet: all of it pending; an order still pending (no SOB): not in the report
     expect(page.data.find((r: { orderId: string }) => r.orderId === unplanned.order.id)).toMatchObject({ pendingQuantity: 5000, canClosePendingQty: false, batches: [] });
@@ -202,8 +197,8 @@ describe('Pending Qty', () => {
     const aRow = page.data.find((r: { orderId: string }) => r.orderId === a.order.id);
     const uRow = page.data.find((r: { orderId: string }) => r.orderId === unplanned.order.id);
     const rowsOfA = [
-      [...head(aRow), '-', 'Sun Pharma Ltd', 'Box', 'Art Card', jc.number, 10000, 9500, '-500'],
-      [...head(aRow), '-', 'Sun Pharma Ltd', 'Box', 'Art Card', jc.number, 10000, 6000, '-4000'],
+      [...head(aRow), '-', 'Sun Pharma Ltd', 'Box', 'Art Card', '-', 10000, 9500, '-500'],
+      [...head(aRow), '-', 'Sun Pharma Ltd', 'Box', 'Art Card', '-', 10000, 6000, '-4000'],
       [...head(aRow), '-', 'Sun Pharma Ltd', 'Box', 'Art Card', '-', 4000, 3500, '-500'],
     ];
     const rowsOfU = [[...head(uRow), '-', 'Sun Pharma Ltd', 'Box', 'Duplex Board', '-', 5000, 0, '-5000']];
@@ -329,13 +324,8 @@ describe('Product-Wise Progress', () => {
     const atArtwork = await order({ productId: t.product3 }, 'processed');
     const atSheet = await order({ orderDate: daysAgo(14) });
     const atCard = await order({ clientId: t.client2, productId: t.productOther });
-    const atDispatch = await order({ quantity: 4000, orderDate: daysAgo(12), etcDays: 13 });
     const sheet = await plan([{ artworkId: atCard.aw, ups: 4, productionQty: 10000 }]);
     await complete(sheet.id);
-    const sheet2 = await plan([{ artworkId: atDispatch.aw, ups: 4, productionQty: 4000 }]);
-    await complete(sheet2.id);
-    const jc = await card(sheet2.id);
-    await inT((ctx) => jobComplete(app, ctx, jc.id));
 
     const page = await progress();
     expect(page.status).toBe(true);
@@ -344,31 +334,29 @@ describe('Product-Wise Progress', () => {
       const r = byOrder.get(o.order.id) as Record<string, unknown> & { stageProgress: { step: number } };
       return [r.currentStage, r.stageProgress.step, r.jobSheetStatusDisplay, r.jobCardStatusDisplay];
     };
-    expect([pending, atSob, atArtwork, atSheet, atCard, atDispatch].map(stageOf)).toEqual([
+    expect([pending, atSob, atArtwork, atSheet, atCard].map(stageOf)).toEqual([
       ['Order Received', 1, 'Pending', 'Pending'], ['SOB', 2, 'Pending', 'Pending'], ['ArtWork', 3, 'Pending', 'Pending'],
-      ['Job Sheet', 4, 'Not Generated', 'Pending'], ['Job Card', 5, 'Completed', 'Not Generated'], ['Dispatch', 6, 'Completed', 'Completed'],
+      ['Job Sheet', 4, 'Not Generated', 'Pending'], ['Job Card', 5, 'Completed', 'Not Generated'],
     ]);
-    const card6 = byOrder.get(atDispatch.order.id) as Record<string, unknown>;
-    expect(card6).toMatchObject({
-      orderNo: atDispatch.order.number, productName: 'Pantop 40 carton', client: 'Sun Pharma Ltd', paperSpec: '300 GSM Art Card', qty: 4000, jobSheetNo: sheet2.number, jobCardNo: jc.number,
-      isSobCompleted: true, isArtworkCompleted: true, artworkStatus: 'approved', orderAgeDays: 13, etcDays: 13, daysLeft: 1, status: 'At Risk', daysElapsed: '13 days',
-      stageIds: { orderId: atDispatch.order.id, sobId: atDispatch.sob, artworkId: atDispatch.aw, jobSheetIds: [sheet2.id], jobCardIds: [jc.id] },
+    expect(byOrder.get(atCard.order.id)).toMatchObject({
+      orderNo: atCard.order.number, client: 'Zydus Lifesciences', jobSheetNo: sheet.number, isSobCompleted: true, isArtworkCompleted: true, artworkStatus: 'approved',
+      stageIds: { orderId: atCard.order.id, sobId: atCard.sob, artworkId: atCard.aw, jobSheetIds: [sheet.id], jobCardIds: [] },
     });
     expect((byOrder.get(atSheet.order.id) as Record<string, unknown>).status).toBe('At Risk');
     expect((byOrder.get(pending.order.id) as Record<string, unknown>)).toMatchObject({ status: 'On Track', etcDays: 10, orderAgeDays: 1, daysInStage: '1 day' });
-    expect(page.summary).toMatchObject({ total: 5, inOrderReceived: 1, inSob: 1, inArtwork: 1, inJobSheet: 1, inJobCard: 1, inDispatch: 1, atRisk: 2, onTrack: 4, overdue: 0, completedMonth: 0, clients: ['Sun Pharma Ltd', 'Zydus Lifesciences'], dispatchBuilt: true });
-    expect(page.pagination).toEqual({ total: 6, page: 1, limit: 10, totalPages: 1, hasNextPage: false, hasPrevPage: false });
+    expect(page.summary).toMatchObject({ total: 5, inOrderReceived: 1, inSob: 1, inArtwork: 1, inJobSheet: 1, inJobCard: 1, inDispatch: 0, atRisk: 1, onTrack: 4, overdue: 0, completedMonth: 0, clients: ['Sun Pharma Ltd', 'Zydus Lifesciences'], dispatchBuilt: true });
+    expect(page.pagination).toEqual({ total: 5, page: 1, limit: 10, totalPages: 1, hasNextPage: false, hasPrevPage: false });
 
     const orders = async (q: string, name = 'admin') => (await progress(q, name)).data.map((r: { orderNo: string }) => r.orderNo).sort();
     expect(await orders('?stage=Job Card')).toEqual([atCard.order.number]);
     expect(await orders('?stage=artwork')).toEqual([atArtwork.order.number]);
     expect(await orders('?stage=All Stages&client=zydus lifesciences')).toEqual([atCard.order.number]);
     expect(await orders(`?clientId=${t.client2}`)).toEqual([atCard.order.number]);
-    expect(await orders('?status=at risk')).toEqual([atSheet.order.number, atDispatch.order.number].sort());
+    expect(await orders('?status=at risk')).toEqual([atSheet.order.number]);
     expect(await orders('?overdueOnly=true')).toEqual([]);
-    expect(await orders(`?q=${encodeURIComponent(jc.number)}`)).toEqual([atDispatch.order.number]);
+    expect(await orders(`?q=${encodeURIComponent(sheet.number)}`)).toEqual([atCard.order.number]);
     expect(await orders('?search=pantop label')).toEqual([atArtwork.order.number]);
-    expect((await progress('?all=true&limit=2')).data).toHaveLength(6);
+    expect((await progress('?all=true&limit=2')).data).toHaveLength(5);
 
     // The download (the current page's export, as Excel): every order of the same query, its stage's number columns
     const everyOrder = (await progress('?all=true')).data as Record<string, unknown>[];
@@ -376,17 +364,14 @@ describe('Product-Wise Progress', () => {
     expect([file.disposition, file.name]).toEqual([`attachment; filename="Product_Wise_Progress_Report_${today()}.xlsx"`, 'Product Wise Progress']);
     expect(file.header).toEqual(['PRODUCT NAME', 'SOB NO', 'JOB SHEET NO', 'JOB CARD NO', 'CLIENT', 'ORDER ID', 'QTY', 'CURRENT STAGE', 'STAGE PROGRESS', 'DAYS ELAPSED', 'DUE DATE', 'STATUS']);
     expect(file.rows.map((r) => r[5])).toEqual(everyOrder.map((r) => r.orderNo));
-    const atDispatchRow = everyOrder.find((r) => r.orderId === atDispatch.order.id) as Record<string, unknown>;
-    expect(file.rows.find((r) => r[5] === atDispatch.order.number)).toEqual([
-      `Pantop 40 carton (${atDispatchRow.productCode})`, atDispatchRow.sobNo, sheet2.number, jc.number, 'Sun Pharma Ltd', atDispatch.order.number, 4000, 'Dispatch', 'Stage 6/6', '13 days',
-      day(atDispatchRow.dueOn as string), 'At Risk',
-    ]);
+    const atCardRow = file.rows.find((r) => r[5] === atCard.order.number) as unknown[];
+    expect([atCardRow[2], atCardRow[7], atCardRow[8]]).toEqual([sheet.number, 'Job Card', 'Stage 5/6']);
     // A stage asked: its columns as the current page shows them (Job Card: no Job Sheet number; Order Received: no numbers)
     const atCardFile = await sheetOf('/admin/reports/product-progress/export?stage=Job Card');
     expect([atCardFile.header, atCardFile.rows.map((r) => r[4])]).toEqual([['PRODUCT NAME', 'SOB NO', 'JOB CARD NO', 'CLIENT', 'ORDER ID', 'QTY', 'CURRENT STAGE', 'STAGE PROGRESS', 'DAYS ELAPSED', 'DUE DATE', 'STATUS'], [atCard.order.number]]);
     expect((await sheetOf('/admin/reports/product-progress/export?stage=Order Received')).header.slice(0, 3)).toEqual(['PRODUCT NAME', 'CLIENT', 'ORDER ID']);
     expect((await sheetOf('/admin/reports/product-progress/export?stage=Job Sheet')).header.slice(0, 4)).toEqual(['PRODUCT NAME', 'SOB NO', 'JOB SHEET NO', 'CLIENT']);
-    expect((await sheetOf('/admin/reports/product-progress/export?status=at risk')).rows.map((r) => r[5]).sort()).toEqual([atSheet.order.number, atDispatch.order.number].sort());
+    expect((await sheetOf('/admin/reports/product-progress/export?status=at risk')).rows.map((r) => r[5])).toEqual([atSheet.order.number]);
     // Its right and plants, as the report's
     expect((await http().get('/admin/reports/product-progress/export').set(as('reader'))).status).toBe(403);
     expect((await sheetOf('/admin/reports/product-progress/export', 'vapiCloser')).rows).toEqual([]);
@@ -395,16 +380,16 @@ describe('Product-Wise Progress', () => {
     // Its own right (the current app: Admins and Super Admins), for the plants held
     expect((await http().get('/admin/reports/product-progress').set(as('reader'))).status).toBe(403);
     expect(await orders('', 'vapiCloser')).toEqual([]);
-    expect((await progress('', 'manager')).pagination.total).toBe(6);
+    expect((await progress('', 'manager')).pagination.total).toBe(5);
 
-    // The detail page: the six stages with their documents
-    const detail = (await http().get(`/admin/reports/product-progress/${atDispatch.order.id}`).set(as('manager'))).body.data;
+    // The detail page: the six stages with their documents (no Job Card is made now: that stage says Not Generated)
+    const detail = (await http().get(`/admin/reports/product-progress/${atCard.order.id}`).set(as('manager'))).body.data;
     expect(detail.stages.map((s: Record<string, unknown>) => [s.name, s.status])).toEqual([
-      ['Order Received', 'Completed'], ['SOB', 'Completed'], ['ArtWork', 'Completed'], ['Job Sheet', 'Completed'], ['Job Card', 'Completed'], ['Dispatch', 'Pending Dispatch'],
+      ['Order Received', 'Completed'], ['SOB', 'Completed'], ['ArtWork', 'Completed'], ['Job Sheet', 'Completed'], ['Job Card', 'Not Generated'], ['Dispatch', 'Pending'],
     ]);
-    expect(detail.stages[4].documents).toEqual([{ id: jc.id, number: jc.number, status: 'completed' }]);
-    expect(detail.stages[5].note).toBeNull(); // dispatch is built: nothing dispatched yet
-    expect((await http().get(`/admin/reports/product-progress/${atDispatch.order.id}`).set(as('vapiCloser'))).body).toEqual({ status: false, message: 'Order not found' });
+    expect(detail.stages[3].documents).toEqual([{ id: sheet.id, number: sheet.number, status: 'complete' }]);
+    expect(detail.stages[4].documents).toEqual([]);
+    expect((await http().get(`/admin/reports/product-progress/${atCard.order.id}`).set(as('vapiCloser'))).body).toEqual({ status: false, message: 'Order not found' });
   });
 
   test('a cancelled document sends the order back to its stage; something still to plan keeps it at Job Sheet; a cancelled order is not shown', async () => {
@@ -426,52 +411,10 @@ describe('Product-Wise Progress', () => {
     expect(await stage()).toBeNull();
   });
 
-  test('Dispatch: a part dispatch keeps the order at Pending Dispatch; once fully dispatched (closed) the stage is done with its dispatches; a cancelled dispatch opens it again', async () => {
-    const a = await order({ quantity: 4000 });
-    const sheet = await plan([{ artworkId: a.aw, ups: 4, productionQty: 4000 }]);
-    await complete(sheet.id);
-    const jc = await card(sheet.id);
-    await inT((ctx) => jobComplete(app, ctx, jc.id));
-    // Its pieces in the finished goods store, as a finished job the move brought (manufacturing F7)
-    await inT((ctx) => app.get(FinishedGoodsOpeningService).openMoved(ctx));
-    const send = (dispatchQty: number, challanNo: string) => inT((ctx) => app.get(DispatchService).create(ctx, { clientId: t.client, challanNo, lines: [{ orderId: a.order.id, dispatchQty }], dispatchNow: true }));
-    const stages = async () => (await http().get(`/admin/reports/product-progress/${a.order.id}`).set(as('admin'))).body.data.stages;
-    const doc = (d: { id: string; number: string | null }) => ({ id: d.id, number: d.number, status: 'dispatched' });
-
-    const part = await send(1500, 'DC/G1');
-    expect((await stages())[5]).toMatchObject({ name: 'Dispatch', status: 'Pending Dispatch', endedOn: null, note: null, documents: [doc(part)] });
-    const rest = await send(2500, 'DC/G2');
-    expect((await stages())[5]).toMatchObject({ status: 'Completed', endedOn: today(), documents: [doc(part), doc(rest)] });
-    const page = await progress('?all=true');
-    expect(page.data.find((r: { orderId: string }) => r.orderId === a.order.id).stageProgress.isDone).toBe(true);
-    expect(page.summary.completedMonth).toBe(1);
-
-    await inT((ctx) => app.get(DispatchService).cancel(ctx, rest.id, 'Wrong vehicle booked'));
-    expect((await stages())[5]).toMatchObject({ status: 'Pending Dispatch', endedOn: null, documents: [doc(part)] });
-  });
-
-  test('the Job Card track: the sheet\'s process steps on their workflows, from the card, the sheet or the order', async () => {
-    const a = await order();
-    const sheet = await plan([{ artworkId: a.aw, ups: 4, productionQty: 10000 }]);
-    const before = (await http().get(`/admin/reports/product-progress/job-card-track?orderId=${a.order.id}`).set(as('manager'))).body.data;
-    expect(before).toMatchObject({ jobSheetId: sheet.id, jobSheetNo: sheet.number, hasJobCard: false, jobCardNo: '-', productName: 'Pantop 40 carton', clientName: 'Sun Pharma Ltd' });
-    expect(before.processes.map((p: Record<string, unknown>) => [p.key, p.isRequired, p.step, p.totalSteps, p.label])).toEqual([['printing_plate', true, 0, 4, 'Not Sent for Process Yet']]);
-    const [plate] = (await inT((ctx) => app.get(ProcessStepsService).makeFromSheet(ctx, { jobSheetId: sheet.id, kind: 'printing_plate' }))).steps;
-    await complete(sheet.id);
-    const jc = await card(sheet.id);
-    const track = (await http().get(`/admin/reports/product-progress/job-card-track?jobCardId=${jc.id}`).set(as('manager'))).body;
-    expect(track).toMatchObject({ status: true, message: 'Job card process track fetched successfully', data: { jobCardId: jc.id, jobCardNo: jc.number, hasJobCard: true } });
-    expect(track.data.processes).toEqual([expect.objectContaining({ key: 'printing_plate', name: 'Printing Plate', isMovedToProcess: true, step: 1, totalSteps: 4, label: 'Ready to Send', number: plate.number, status: 'pending' })]);
-    expect(track.data.availableJobCards).toEqual([{ id: jc.id, number: jc.number, status: 'open' }]);
-    expect((await http().get(`/admin/reports/product-progress/job-card-track?jobSheetId=${sheet.id}`).set(as('manager'))).body.data.jobCardNo).toBe(jc.number);
-    expect((await http().get('/admin/reports/product-progress/job-card-track').set(as('manager'))).body.message).toBe('Which Job Card? (jobCardId, jobSheetId or orderId)');
-    expect((await http().get(`/admin/reports/product-progress/job-card-track?jobCardId=${jc.id}`).set(as('vapiCloser'))).body.message).toBe('Job Sheet not found');
-    expect((await http().get(`/admin/reports/product-progress/job-card-track?jobCardId=${jc.id}`).set(as('designer'))).status).toBe(403);
-  });
 });
 
 describe('document lists with the old report pages\' filters', () => {
-  test('dates, statuses (the report tabs\' words; cancelled: Cancelled Records), ids; on orders, SOBs, ArtWorks, Job Sheets, Job Cards and process steps', async () => {
+  test('dates, statuses (the report tabs\' words; cancelled: Cancelled Records), ids; on orders, SOBs, ArtWorks, Job Sheets and process steps', async () => {
     const a = await order({ orderDate: daysAgo(10) });
     const b = await order({ productId: t.product2, orderDate: daysAgo(2) }, 'processed');
     const c = await order({ productId: t.product3 }, 'pending');
@@ -500,24 +443,20 @@ describe('document lists with the old report pages\' filters', () => {
     expect(await list('/admin/art-work?status=approved')).toEqual(awNumbers.filter((r) => r.status === 'approved').map((r) => r.number));
     expect(await list(`/admin/art-work?status=pending&orderId=${b.order.id}`)).toEqual(awNumbers.filter((r) => r.status === 'pending').map((r) => r.number));
     expect(await list('/admin/art-work?status=need_correction')).toEqual([]);
-    // Job Sheets and Job Cards (pending: open), process steps (complete: done; the die drawing's sending date)
+    // Job Sheets, process steps (complete: done; the die drawing's sending date)
     const s1 = await plan([{ artworkId: a.aw, ups: 4, productionQty: 10000 }]);
     await inT(async (ctx) => app.get(ProcessStepsService).makeFromSheet(ctx, { jobSheetId: s1.id, kind: 'printing_plate' }));
     await complete(s1.id);
-    const jc = await card(s1.id);
     expect(await list('/admin/job-sheets?status=completed')).toEqual([s1.number]);
     expect(await list(`/admin/job-sheets?orderId=${a.order.id}&fromDate=${today()}`)).toEqual([s1.number]);
     expect(await list(`/admin/job-sheets?orderId=${b.order.id}`)).toEqual([]);
     expect(await list(`/admin/job-sheets?paperItemId=${t.paper}&status=deleted`)).toEqual([]);
-    expect(await list('/admin/job-cards?status=pending')).toEqual([jc.number]);
-    expect(await list(`/admin/job-cards?jobSheetId=${s1.id}&toDate=${daysAgo(1)}`)).toEqual([]);
-    expect(await list('/admin/job-cards?status=cancelled')).toEqual([]);
-    await inT((ctx) => app.get(JobCardService).cancel(ctx, jc.id, 'Paper not in stock'));
-    expect(await list('/admin/job-cards?status=deleted')).toEqual([jc.number]);
     const steps = await list(`/admin/process-steps?kind=printing_plate&orderId=${a.order.id}`);
     expect(steps).toEqual([]);
     expect(await list(`/admin/process-steps?kind=printing_plate&jobSheetId=${s1.id}&status=pending&fromDate=${today()}`)).toHaveLength(1);
     expect(await list('/admin/process-steps?kind=printing_plate&status=complete')).toEqual([]);
-    expect(await list(`/admin/process-steps?kind=printing_plate&sentFrom=${daysAgo(30)}`)).toEqual([]);
+    // a step not sent yet counts by the day it was made (as the screen and its Excel show it)
+    expect(await list(`/admin/process-steps?kind=printing_plate&jobSheetId=${s1.id}&sentFrom=${daysAgo(30)}`)).toHaveLength(1);
+    expect(await list(`/admin/process-steps?kind=printing_plate&jobSheetId=${s1.id}&sentTo=${daysAgo(1)}`)).toEqual([]);
   });
 });

@@ -11,33 +11,33 @@ const fy = () => {
   return `${start}-${String((start + 1) % 100).padStart(2, "0")}`;
 };
 
-test("Number Series: the Job Card's pattern, a wrong one refused as it is typed, one by financial year saved and shown, then back to the default", async ({ page, api }) => {
+test("Number Series: the MR's pattern, a wrong one refused as it is typed, one by financial year saved and shown, then back to the default", async ({ page, api }) => {
   await page.goto("/admin/number-series");
-  await page.getByPlaceholder("Search").first().fill("Job Card");
-  const row = page.getByRole("row", { name: /^Job Card JC-\{YYYY\}/ });
+  await page.getByPlaceholder("Search").first().fill("MR");
+  const row = page.getByRole("row", { name: /^MR MR-\{YYYY\}/ });
   await expect(row).toContainText("Each calendar year", { timeout: 30_000 });
   await expect(row).toContainText("Default");
   await row.getByRole("button", { name: "Actions" }).click();
   await page.locator(".chakra-popover__content:visible").getByRole("button", { name: "Edit", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Job Card numbers" });
+  const dialog = page.getByRole("dialog", { name: "MR numbers" });
   const pattern = dialog.getByLabel("Pattern");
   // A wrong pattern: said as it is typed, Save held
-  await pattern.fill("JC-{FY}");
+  await pattern.fill("MR-{FY}");
   await expect(dialog.getByTestId("series-next")).toContainText("needs exactly one running number", { timeout: 30_000 });
   await expect(dialog.getByRole("button", { name: "Save" })).toBeDisabled();
   // By the financial year: the next number shown, then saved
-  await pattern.fill("JC/{FY}/{####}");
-  await expect(dialog.getByTestId("series-next")).toContainText(`The next Job Card will be JC/${fy()}/`, { timeout: 30_000 });
+  await pattern.fill("MR/{FY}/{####}");
+  await expect(dialog.getByTestId("series-next")).toContainText(`The next MR will be MR/${fy()}/`, { timeout: 30_000 });
   await dialog.getByLabel("Why").fill("numbers by financial year");
   await dialog.getByRole("button", { name: "Save" }).click();
   await expect(dialog).toBeHidden();
-  const saved = page.getByRole("row", { name: /^Job Card JC\/\{FY\}/ });
+  const saved = page.getByRole("row", { name: /^MR MR\/\{FY\}/ });
   await expect(saved).toContainText("Each financial year", { timeout: 30_000 });
   await expect(saved).toContainText("You");
-  expect((await api.get("/inventory/number-series")).find((r) => r.docType === "JC")).toMatchObject({ pattern: "JC/{FY}/{####}", own: true });
+  expect((await api.get("/inventory/number-series")).find((r) => r.docType === "MR")).toMatchObject({ pattern: "MR/{FY}/{####}", own: true });
   // Back to the default
   await saved.getByRole("button", { name: "Actions" }).click();
   await page.locator(".chakra-popover__content:visible").getByRole("button", { name: "Edit", exact: true }).click();
-  await page.getByRole("dialog", { name: "Job Card numbers" }).getByRole("button", { name: "Use default" }).click();
-  await expect(page.getByRole("row", { name: /^Job Card JC-\{YYYY\}/ })).toContainText("Default", { timeout: 30_000 });
+  await page.getByRole("dialog", { name: "MR numbers" }).getByRole("button", { name: "Use default" }).click();
+  await expect(page.getByRole("row", { name: /^MR MR-\{YYYY\}/ })).toContainText("Default", { timeout: 30_000 });
 });

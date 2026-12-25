@@ -53,7 +53,7 @@ export interface LineFigures {
 export const checkLine = (label: string, quantity: number, f: LineFigures, overPct: number | null = null, mayExceed = false) => {
   if (f.produced <= 0) throw new DomainError(`${label}: nothing is produced for it yet`, 409);
   if (f.dispatched >= f.ordered && f.dispatched >= f.produced) {
-    throw new DomainError(`${label} is fully dispatched (${f.dispatched} of ${f.ordered}) and nothing more is produced for it (${f.produced} produced): more goes once its Job Cards make more`, 409);
+    throw new DomainError(`${label} is fully dispatched (${f.dispatched} of ${f.ordered}) and nothing more is produced for it (${f.produced} produced): more goes once more is produced`, 409);
   }
   if (f.dispatched + quantity > f.produced) {
     const left = Math.max(0, f.produced - f.dispatched);

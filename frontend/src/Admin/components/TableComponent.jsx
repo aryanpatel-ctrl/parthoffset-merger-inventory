@@ -1383,7 +1383,9 @@ const ActionsRow = ({
 
   // The row's extra actions (rendered once); inside the ⋮ menu they keep it open on rows whose standard actions are hidden
   const extras = renderExtraActions ? renderExtraActions(row) : null;
-  const showMenu = !hideStandardActions || (extraActionsInMenu && !!extras);
+  // The standard buttons this row shows: none (a page with View / Edit / Delete off) leaves no empty box in the menu
+  const hasStandard = !hideStandardActions && !!(viewPermission || updatePermission || canDelete || canCancel);
+  const showMenu = hasStandard || (extraActionsInMenu && !!extras);
 
   return (
     <HStack spacing={1.5} align="center" justifyContent="flex-start" flexWrap="nowrap" whiteSpace="nowrap" onClick={(e) => e.stopPropagation()}>
@@ -1414,7 +1416,7 @@ const ActionsRow = ({
           </PopoverTrigger>
           <Portal>
             <PopoverContent
-              width="auto"
+              width="max-content"
               minW="auto"
               boxShadow="0 4px 12px rgba(0, 0, 0, 0.15)"
               borderRadius="md"
@@ -1425,8 +1427,9 @@ const ActionsRow = ({
             >
               <PopoverArrow bg="white" />
               <PopoverBody p={1.5} bg="white" borderRadius="md">
-                <HStack spacing={1.5}>
-                  {!hideStandardActions && renderButtons()}
+                {/* Its buttons keep their width: a worded one (Raise request) is never squeezed and cut */}
+                <HStack spacing={1.5} sx={{ "& > *": { flexShrink: 0 } }}>
+                  {hasStandard && renderButtons()}
                   {extraActionsInMenu && extras}
                 </HStack>
               </PopoverBody>

@@ -37,10 +37,9 @@ export class ProcessStepsModule implements OnModuleInit {
     // pending → sent (only by the send) → viewed (the link first opened) → responded (the vendor's answer on the page)
     // → done; a die drawing: approved / correction required / rejected by the designer after a response, sent again
     // after a correction or rejection; a repeat order's die or block reused (or a new one made after all); cancelled
-    // with a reason from any open status, reinstated while no other step of its sheet, kind and ArtWork is open. A
-    // foils or emboss step saved as a draft by its team (pending → draft, owner decision 2026-10-31) is open: sent,
-    // reused or cancelled from there. Closed steps don't hold the Job Sheet's cancel or reopen; open ones do; a Job
-    // Card never waits for them
+    // with a reason from any open status (foils and emboss only before they are sent), reinstated to the status it had
+    // while no other step of its sheet, kind and ArtWork is kept. A foils or emboss step saved as a draft by its team
+    // (pending → draft, owner decision 2026-10-31) is open: sent, reused or cancelled from there
     this.types.register({
       type: PS,
       label: 'Process step',
@@ -56,21 +55,36 @@ export class ProcessStepsModule implements OnModuleInit {
           send: { from: ['pending', 'draft', 'sent', 'viewed', 'responded', 'correction_required', 'rejected'], to: 'sent', label: 'send' },
           view: { from: ['sent'], to: 'viewed', label: 'mark as viewed' },
           respond: { from: ['sent', 'viewed'], to: 'responded', label: 'take a response to' },
-          approve: { from: ['responded'], to: 'approved', label: 'approve' },
-          request_correction: { from: ['responded'], to: 'correction_required', label: 'ask for corrections on', requiresReason: true },
-          reject: { from: ['responded'], to: 'rejected', label: 'reject', requiresReason: true },
+          // The designer decides after the vendor's response, and may change the decision until it is approved (the old
+          // team's designer action from Vendor Response Received, Need Corrections or Rejected)
+          approve: { from: ['responded', 'correction_required', 'rejected'], to: 'approved', label: 'approve' },
+          request_correction: { from: ['responded', 'rejected'], to: 'correction_required', label: 'ask for corrections on', requiresReason: true },
+          reject: { from: ['responded', 'correction_required'], to: 'rejected', label: 'reject', requiresReason: true },
           // Plates and blocks are ordered by phone too (no vendor has an email; 1 of 245 finished plates went through the app)
           mark_done: { from: ['pending', 'draft', 'sent', 'viewed', 'responded'], to: 'done', label: 'mark done' },
+          // Back where the vendor flow stood before Received (the old team kept the plate status): sent, viewed or answered
           undo_done: { from: ['done'], to: 'sent', label: 'take back the receipt of', requiresReason: true },
+          undo_done_viewed: { from: ['done'], to: 'viewed', label: 'take back the receipt of', requiresReason: true },
+          undo_done_responded: { from: ['done'], to: 'responded', label: 'take back the receipt of', requiresReason: true },
           undo_done_unsent: { from: ['done'], to: 'pending', label: 'take back the receipt of', requiresReason: true },
           reuse: { from: ['pending', 'draft'], to: 'reused', label: 'reuse a tool for' },
           make_new: { from: ['reused'], to: 'pending', label: 'take back the tool reused for' },
           discard_draft: { from: ['draft'], to: 'pending', label: 'throw away the draft of', requiresReason: true },
           cancel: { from: [...OPEN_STATUSES], to: 'cancelled', label: 'cancel', requiresReason: true },
           reinstate: { from: ['cancelled'], to: 'pending', label: 'reinstate' },
+          // The other steps of one foils / emboss entry follow its first step (the old team's draft_child / complete_child)
+          group_draft: { from: ['pending'], to: 'draft', label: 'put in its entry' },
+          group_done: { from: ['pending', 'draft'], to: 'done', label: 'finish with its entry' },
+          group_undo: { from: ['done'], to: 'draft', label: 'take back with its entry' },
+          group_leave: { from: ['draft'], to: 'pending', label: 'take out of its entry' },
         },
       }),
     });
     this.sheetHooks.onArtworksRemoved((ctx, e) => this.steps.artworksRemoved(ctx, e));
+    // The Job Sheet stays editable after Move to Process (owner 2026-12-24, as the old team's): its steps don't hold its
+    // reopen or cancel; a cancel cancels the open ones, a completion after a change brings them in line
+    this.types.registerPassiveLink('processed_as');
+    this.sheetHooks.onCancelled((ctx, e) => this.steps.sheetCancelled(ctx, e));
+    this.sheetHooks.onCompleted((ctx, e) => this.steps.sheetCompleted(ctx, e));
   }
 }

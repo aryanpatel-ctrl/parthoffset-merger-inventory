@@ -10,6 +10,9 @@ export interface SheetReopened { sheetId: string; sheetNumber: string; reason: s
 /** A Job Sheet cancelled */
 export interface SheetCancelled { sheetId: string; sheetNumber: string; reason: string }
 
+/** A Job Sheet completed (the first time, or again after a reopen and a change) */
+export interface SheetCompleted { sheetId: string; sheetNumber: string }
+
 type Handler<T> = (ctx: Ctx, event: T) => Promise<void>;
 
 /**
@@ -22,6 +25,15 @@ export class JobSheetHooks {
   private readonly removed: Handler<SheetArtworksRemoved>[] = [];
   private readonly reopened: Handler<SheetReopened>[] = [];
   private readonly cancelled: Handler<SheetCancelled>[] = [];
+  private readonly completed: Handler<SheetCompleted>[] = [];
+
+  onCompleted(handler: Handler<SheetCompleted>): void {
+    this.completed.push(handler);
+  }
+
+  async runCompleted(ctx: Ctx, event: SheetCompleted): Promise<void> {
+    for (const h of this.completed) await h(ctx, event);
+  }
 
   onReopened(handler: Handler<SheetReopened>): void {
     this.reopened.push(handler);

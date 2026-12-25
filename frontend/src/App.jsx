@@ -11,6 +11,7 @@ import {
   ArtWorkApprovalPage,
   SupplierQuotePage,
   SupplierPoPage,
+  VendorStepPage,
   FullPageLoader,
 } from "./Admin/utils/lazyLoad.jsx";
 import ErrorBoundary from "./components/feedback/ErrorBoundary";
@@ -51,6 +52,8 @@ function App() {
       <Route path="/vendor-quote/:company/:token" element={<SupplierQuotePage />} />
       {/* The supplier's PO page: the PO email / WhatsApp / copied link opens it directly, no sign-in (2026-11-28: it was missing) */}
       <Route path="/public/purchase-order/:company/:token" element={<SupplierPoPage />} />
+      {/* The tooling vendor's page for a plate, die drawing, foils or emboss step: the "Send to vendor" email's link (2026-12-24: it was missing) */}
+      <Route path="/public/process-step/:company/:token" element={<VendorStepPage />} />
       <Route path="*" element={<AppRoutes />} />
     </Routes>
     </Suspense>

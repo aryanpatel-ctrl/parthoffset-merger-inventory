@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { and, asc, count, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, isNull, sql } from 'drizzle-orm';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import { OutboxService } from '../../core/events/outbox.service';
@@ -94,7 +94,8 @@ export class ProcessStepLinksService {
     const [step] = await ctx.tx.select({ kind: processSteps.kind, currentRound: processSteps.currentRound }).from(processSteps).where(eq(processSteps.id, token.stepId));
     const [round] = await ctx.tx.select().from(processStepRounds).where(eq(processStepRounds.id, token.roundId));
     const responses = await ctx.tx.select().from(processStepResponses).where(eq(processStepResponses.roundId, round.id)).orderBy(asc(processStepResponses.receivedAt));
-    const [review] = await ctx.tx.select().from(processStepReviews).where(eq(processStepReviews.roundId, round.id));
+    // The designer's latest decision on the round (a decision changed later is a new one)
+    const [review] = await ctx.tx.select().from(processStepReviews).where(eq(processStepReviews.roundId, round.id)).orderBy(desc(processStepReviews.decidedAt)).limit(1);
     const latest = round.roundNo === step.currentRound;
     const why = latest ? whyNotRespond(doc.status, doc.label) : 'This link is no longer active: a newer one has been sent';
     const { snapshot } = round;

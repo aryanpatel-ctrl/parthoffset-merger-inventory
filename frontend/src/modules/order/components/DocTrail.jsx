@@ -16,11 +16,10 @@ import { DOC_KEY } from "../../../shared/doc/useFlowDoc";
 /** The flow's steps, in order: each document type, its name and its page */
 export const FLOW_STEPS = [
   { type: "CPO", name: "Customer PO", page: () => "/admin/customer-pos" },
-  { type: "OR", name: "Order", page: (id) => `/admin/order-received/view/${id}` },
+  { type: "OR", name: "Order", page: (id) => `/admin/order-received/update/${id}` },
   { type: "SOB", name: "SOB", page: (id) => `/admin/sales-order-booking/view/${id}` },
   { type: "AW", name: "ArtWork", page: (id) => `/admin/art-work/view/${id}` },
   { type: "JS", name: "Job Sheet", page: (id) => `/admin/job-sheet-preparation/view/${id}` },
-  { type: "JC", name: "Job Card", page: (id) => `/admin/job-card-generate/view/${id}` },
 ];
 
 /** A status in words: approval_pending → Approval pending */

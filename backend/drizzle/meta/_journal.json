@@ -1996,6 +1996,223 @@
       "when": 1795912400000,
       "tag": "0315_stock_repost",
       "breakpoints": true
+    },
+    {
+      "idx": 316,
+      "version": "7",
+      "when": 1795998800000,
+      "tag": "0316_artwork_lock",
+      "breakpoints": true
+    },
+    {
+      "idx": 317,
+      "version": "7",
+      "when": 1796085200000,
+      "tag": "0317_prepress_required_on",
+      "breakpoints": true
+    },
+    {
+      "idx": 318,
+      "version": "7",
+      "when": 1796085300000,
+      "tag": "0318_pasting_glue",
+      "breakpoints": true
+    },
+    {
+      "idx": 319,
+      "version": "7",
+      "when": 1796085400000,
+      "tag": "0319_product_packing",
+      "breakpoints": true
+    },
+    {
+      "idx": 320,
+      "version": "7",
+      "when": 1796085500000,
+      "tag": "0320_film_rolls_drain_back",
+      "breakpoints": true
+    },
+    {
+      "idx": 321,
+      "version": "7",
+      "when": 1796085600000,
+      "tag": "0321_artwork_repeat_of",
+      "breakpoints": true
+    },
+    {
+      "idx": 322,
+      "version": "7",
+      "when": 1796085700000,
+      "tag": "0322_fk_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 323,
+      "version": "7",
+      "when": 1796085800000,
+      "tag": "0323_artwork_changes",
+      "breakpoints": true
+    },
+    {
+      "idx": 324,
+      "version": "7",
+      "when": 1798103321170,
+      "tag": "0324_artwork_job_sheet_as_old_team",
+      "breakpoints": true
+    },
+    {
+      "idx": 325,
+      "version": "7",
+      "when": 1798189721170,
+      "tag": "0325_remove_manufacturing",
+      "breakpoints": true
+    },
+    {
+      "idx": 326,
+      "version": "7",
+      "when": 1798276121170,
+      "tag": "0326_job_plan",
+      "breakpoints": true
+    },
+    {
+      "idx": 327,
+      "version": "7",
+      "when": 1798276181170,
+      "tag": "0327_job_plan_no_packing",
+      "breakpoints": true
+    },
+    {
+      "idx": 328,
+      "version": "7",
+      "when": 1798276241170,
+      "tag": "0328_job_plan_floor_chooses",
+      "breakpoints": true
+    },
+    {
+      "idx": 329,
+      "version": "7",
+      "when": 1798276301170,
+      "tag": "0329_process_steps_groups_coatings",
+      "breakpoints": true
+    },
+    {
+      "idx": 330,
+      "version": "7",
+      "when": 1798276361170,
+      "tag": "0330_tool_cycle",
+      "breakpoints": true
+    },
+    {
+      "idx": 331,
+      "version": "7",
+      "when": 1798276461170,
+      "tag": "0331_work_orders",
+      "breakpoints": true
+    },
+    {
+      "idx": 332,
+      "version": "7",
+      "when": 1798276561170,
+      "tag": "0332_work_order_ready",
+      "breakpoints": true
+    },
+    {
+      "idx": 333,
+      "version": "7",
+      "when": 1798276661170,
+      "tag": "0333_schedule_slots",
+      "breakpoints": true
+    },
+    {
+      "idx": 334,
+      "version": "7",
+      "when": 1798276662170,
+      "tag": "0334_work_order_release",
+      "breakpoints": true
+    },
+    {
+      "idx": 335,
+      "version": "7",
+      "when": 1798276663170,
+      "tag": "0335_work_order_issues",
+      "breakpoints": true
+    },
+    {
+      "idx": 336,
+      "version": "7",
+      "when": 1798276664170,
+      "tag": "0336_shop_floor",
+      "breakpoints": true
+    },
+    {
+      "idx": 337,
+      "version": "7",
+      "when": 1798276724170,
+      "tag": "0337_operation_release",
+      "breakpoints": true
+    },
+    {
+      "idx": 338,
+      "version": "7",
+      "when": 1798276784170,
+      "tag": "0338_in_process_qc",
+      "breakpoints": true
+    },
+    {
+      "idx": 339,
+      "version": "7",
+      "when": 1798276844170,
+      "tag": "0339_job_work_downtime",
+      "breakpoints": true
+    },
+    {
+      "idx": 340,
+      "version": "7",
+      "when": 1798276904170,
+      "tag": "0340_extra_issue_handover",
+      "breakpoints": true
+    },
+    {
+      "idx": 341,
+      "version": "7",
+      "when": 1798276964170,
+      "tag": "0341_finished_goods_receipt",
+      "breakpoints": true
+    },
+    {
+      "idx": 342,
+      "version": "7",
+      "when": 1798276965170,
+      "tag": "0342_job_work_goes_with",
+      "breakpoints": true
+    },
+    {
+      "idx": 343,
+      "version": "7",
+      "when": 1798277025170,
+      "tag": "0343_received_tool_ready",
+      "breakpoints": true
+    },
+    {
+      "idx": 344,
+      "version": "7",
+      "when": 1798277085170,
+      "tag": "0344_tools_ready",
+      "breakpoints": true
+    },
+    {
+      "idx": 345,
+      "version": "7",
+      "when": 1798277145170,
+      "tag": "0345_qc_every_process",
+      "breakpoints": true
+    },
+    {
+      "idx": 346,
+      "version": "7",
+      "when": 1798277146170,
+      "tag": "0346_job_work_from_store",
+      "breakpoints": true
     }
   ]
 }

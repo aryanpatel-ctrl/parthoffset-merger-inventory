@@ -6,8 +6,8 @@ import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
-import { categories, processOptions } from '../../db/schema';
-import { masterName, optionalText, statusOf, textOf } from '../../common/fields';
+import { categories, items, processOptions } from '../../db/schema';
+import { idOf, masterName, optionalText, statusOf, textOf } from '../../common/fields';
 import { seedStartingOptions } from './process-option-views';
 
 export const PROCESS_OPTION_KINDS = { coating: 'Coating', lamination: 'Lamination', binding: 'Binding', pesting: 'Pesting', emboss_type: 'Emboss type', foil_type: 'Foil type', box_style: 'Box style', nvz: 'NVZ area', label_type: 'Label type', prepress_check: 'Prepress check' } as const;
@@ -23,7 +23,22 @@ export const OPTION_READ_RIGHTS: string[] = Object.keys(PROCESS_OPTION_KINDS).ma
 export const LAMINATION_ROLES = { base: 'Base (Silver: a finish may go over it)', finish: 'Finish (over a base, or alone)' } as const;
 export type LaminationRole = keyof typeof LAMINATION_ROLES;
 
-export interface ProcessOptionInput { kind?: string; name?: string; needsPlate?: boolean; role?: string | null; categoryIds?: string[]; reason?: string }
+export interface ProcessOptionInput { kind?: string; name?: string; needsPlate?: boolean; role?: string | null; categoryIds?: string[]; glueFactor?: unknown; glueItemId?: string | null; reason?: string }
+
+/** A pasting option's glue as so many side seams (owner's master-table PDF: Side 1, Side + Bottom 2.2); null: not set */
+const glueFactorOf = (kind: ProcessOptionKind, value: unknown): number | null => {
+  if (value === null || value === undefined || value === '') return null;
+  if (kind !== 'pesting') throw new DomainError('Only a pasting option has a glue', 422);
+  const n = typeof value === 'number' ? value : Number(String(value).trim());
+  if (!Number.isFinite(n) || n < 0 || n > 10) throw new DomainError('The glue is a number of side seams from 0 to 10 (0: no glue, 1: a side seam, 2.2: a crash-lock)', 422);
+  return Math.round(n * 100) / 100;
+};
+
+type Row = typeof processOptions.$inferSelect;
+const shape = (row: Row) => ({
+  id: row.id, kind: row.kind as ProcessOptionKind, name: row.name, code: row.code, needsPlate: row.needsPlate, role: row.role as LaminationRole | null,
+  glueFactor: row.glueFactor === null ? null : Number(row.glueFactor), glueItemId: row.glueItemId, categoryIds: row.categoryIds, status: row.status, createdAt: row.createdAt, updatedAt: row.updatedAt,
+});
 
 const roleOf = (kind: ProcessOptionKind, value: unknown): LaminationRole | null => {
   if (value === null || value === undefined || value === '') return null;
@@ -66,7 +81,9 @@ export class ProcessOptionsService {
     const role = roleOf(kind, input.role);
     const categoryIds = await this.categoriesOf(ctx, input.categoryIds ?? []);
     const code = CODED_KINDS.includes(kind) ? await this.freeCode(ctx, kind, codeFromName(name)) : null;
-    const [row] = await ctx.tx.insert(processOptions).values({ tenantId: ctx.tenantId, kind, name, code, needsPlate, role, categoryIds, createdBy: ctx.userId }).returning({ id: processOptions.id });
+    const glueFactor = glueFactorOf(kind, input.glueFactor);
+    const glueItemId = await this.glueItemOf(ctx, kind, input.glueItemId);
+    const [row] = await ctx.tx.insert(processOptions).values({ tenantId: ctx.tenantId, kind, name, code, needsPlate, role, categoryIds, glueFactor: glueFactor === null ? null : String(glueFactor), glueItemId, createdBy: ctx.userId }).returning({ id: processOptions.id });
     await this.audit.record(ctx, { docType: 'PROCESS_OPTION', docId: row.id, action: 'create', changes: [{ field: 'kind', from: null, to: kind }, { field: 'name', from: null, to: name }] });
     return this.get(ctx, row.id);
   }
@@ -81,10 +98,15 @@ export class ProcessOptionsService {
       ...before, name, needsPlate: input.needsPlate ?? before.needsPlate,
       role: input.role === undefined ? before.role : roleOf(before.kind, input.role),
       categoryIds: input.categoryIds === undefined ? before.categoryIds : await this.categoriesOf(ctx, input.categoryIds),
+      glueFactor: input.glueFactor === undefined ? before.glueFactor : glueFactorOf(before.kind, input.glueFactor),
+      glueItemId: input.glueItemId === undefined ? before.glueItemId : await this.glueItemOf(ctx, before.kind, input.glueItemId),
     };
-    const changes = diff(before, after, ['name', 'needsPlate', 'role', 'categoryIds']);
+    const changes = diff(before, after, ['name', 'needsPlate', 'role', 'categoryIds', 'glueFactor', 'glueItemId']);
     if (!changes.length) return before;
-    await ctx.tx.update(processOptions).set({ name, needsPlate: after.needsPlate, role: after.role, categoryIds: after.categoryIds, updatedAt: new Date() }).where(eq(processOptions.id, id));
+    await ctx.tx.update(processOptions).set({
+      name, needsPlate: after.needsPlate, role: after.role, categoryIds: after.categoryIds,
+      glueFactor: after.glueFactor === null ? null : String(after.glueFactor), glueItemId: after.glueItemId, updatedAt: new Date(),
+    }).where(eq(processOptions.id, id));
     await this.audit.record(ctx, { docType: 'PROCESS_OPTION', docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
     return this.get(ctx, id);
   }
@@ -95,6 +117,17 @@ export class ProcessOptionsService {
     let code = base;
     for (let n = 2; taken.has(code); n += 1) code = `${base}_${n}`;
     return code;
+  }
+
+  /** A pasting option's glue item: an active item of the Item master, not paper; null: none set */
+  private async glueItemOf(ctx: Ctx, kind: ProcessOptionKind, value: unknown) {
+    if (value === null || value === undefined || value === '') return null;
+    if (kind !== 'pesting') throw new DomainError('Only a pasting option has a glue', 422);
+    const [item] = await ctx.tx.select({ id: items.id, name: items.name, itemType: items.itemType, status: items.status }).from(items).where(eq(items.id, idOf(value, 'glue item'))).limit(1);
+    if (!item) throw new DomainError('The glue item is not in the Item master', 404);
+    if (item.status !== 1) throw new DomainError(`${item.name} is inactive: choose an active glue item`, 422);
+    if (item.itemType === 'paper') throw new DomainError(`${item.name} is paper: choose the glue item`, 422);
+    return item.id;
   }
 
   /** The categories an option is for: each one of the Category master's */
@@ -119,7 +152,8 @@ export class ProcessOptionsService {
   async get(ctx: Ctx, id: string) {
     const [row] = await ctx.tx.select().from(processOptions).where(eq(processOptions.id, id)).limit(1);
     if (!row) throw new DomainError('Process option not found', 404);
-    return { id: row.id, kind: row.kind as ProcessOptionKind, name: row.name, code: row.code, needsPlate: row.needsPlate, role: row.role as LaminationRole | null, categoryIds: row.categoryIds, status: row.status, createdAt: row.createdAt, updatedAt: row.updatedAt };
+    const [glue] = row.glueItemId ? await ctx.tx.select({ name: items.name }).from(items).where(eq(items.id, row.glueItemId)).limit(1) : [];
+    return { ...shape(row), glueItemName: glue?.name ?? null };
   }
 
   /** Several options by id as `get` gives each, in one read (one that is gone is left out) */
@@ -127,7 +161,7 @@ export class ProcessOptionsService {
     const unique = [...new Set(ids)];
     if (!unique.length) return [];
     const rows = await ctx.tx.select().from(processOptions).where(inArray(processOptions.id, unique));
-    return rows.map((row) => ({ id: row.id, kind: row.kind as ProcessOptionKind, name: row.name, code: row.code, needsPlate: row.needsPlate, role: row.role as LaminationRole | null, categoryIds: row.categoryIds, status: row.status, createdAt: row.createdAt, updatedAt: row.updatedAt }));
+    return rows.map(shape);
   }
 
   /** Active options of a kind by id, for a document choosing them: every id must be one (refused with what is wrong) */
@@ -179,9 +213,9 @@ export class ProcessOptionsService {
       query.status === 'all' ? undefined : eq(processOptions.status, query.status === '0' ? 0 : 1),
       q ? ilike(processOptions.name, likeText(q)) : undefined,
     );
-    const rows = await ctx.tx.select({ id: processOptions.id, kind: processOptions.kind, name: processOptions.name, needsPlate: processOptions.needsPlate, role: processOptions.role, categoryIds: processOptions.categoryIds, status: processOptions.status })
-      .from(processOptions).where(where).orderBy(asc(processOptions.kind), asc(processOptions.name)).limit(paging.limit).offset(paging.offset);
+    const rows = await ctx.tx.select({ id: processOptions.id, kind: processOptions.kind, name: processOptions.name, needsPlate: processOptions.needsPlate, role: processOptions.role, glueFactor: processOptions.glueFactor, glueItemId: processOptions.glueItemId, glueItemName: items.name, categoryIds: processOptions.categoryIds, status: processOptions.status })
+      .from(processOptions).leftJoin(items, eq(items.id, processOptions.glueItemId)).where(where).orderBy(asc(processOptions.kind), asc(processOptions.name)).limit(paging.limit).offset(paging.offset);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(processOptions).where(where);
-    return paged(rows, total, paging);
+    return paged(rows.map((r) => ({ ...r, glueFactor: r.glueFactor === null ? null : Number(r.glueFactor) })), total, paging);
   }
 }

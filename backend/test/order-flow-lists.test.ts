@@ -1,6 +1,6 @@
 /**
- * The order flow's lists and their Excel exports, through their routes: orders received, SOBs, ArtWorks, Job Sheets,
- * Job Cards and process steps. The filters of the current app's report pages (dates, statuses with the report tabs'
+ * The order flow's lists and their Excel exports, through their routes: orders received, SOBs, ArtWorks, Job Sheets
+ * and process steps. The filters of the current app's report pages (dates, statuses with the report tabs'
  * words, cancelled for Cancelled Records, ids) and search, paging; only the plants where the caller holds the list's
  * read right (403 without it anywhere); the export: the current app's download (its columns, file and sheet names,
  * now with the fields it showed: category, the SOB's date, reference ids, PO numbers, plates and colours …) holding
@@ -26,15 +26,12 @@ import { ProcessOptionsService } from '../src/modules/masters/process-options.se
 import { ProductsService } from '../src/modules/masters/products.service';
 import { SuppliersService } from '../src/modules/masters/suppliers.service';
 import { ArtworkService } from '../src/modules/artwork/artwork.service';
-import { ProcessStepsService, SentLink } from '../src/modules/process-steps/process-steps.service';
-import { JobCardService } from '../src/modules/production/job-card.service';
+import { ProcessStepsService, SentLink, STEP_TABS } from '../src/modules/process-steps/process-steps.service';
 import { JobSheetInput, JobSheetService } from '../src/modules/production/job-sheet.service';
 import { OrderFlowService } from '../src/modules/sales/order-flow.service';
 import { OrderInput, OrdersService } from '../src/modules/sales/orders.service';
 import { SobInput, SobService } from '../src/modules/sales/sob.service';
 import { ARTWORK_TABS } from '../src/modules/artwork/artwork.service';
-import { STEP_TABS } from '../src/modules/process-steps/process-steps.service';
-import { JOB_CARD_TABS } from '../src/modules/production/job-card.service';
 import { JOB_SHEET_TABS } from '../src/modules/production/job-sheet.service';
 import { ORDER_TABS } from '../src/modules/sales/orders.service';
 import { SOB_TABS } from '../src/modules/sales/sob.service';
@@ -62,7 +59,7 @@ const daysAgo = (n: number) => new Date(Date.parse(`${today()}T00:00:00Z`) - n *
 const flow = () => app.get(OrderFlowService);
 const steps = () => app.get(ProcessStepsService);
 const STEP_READS = ['printingPlate_read', 'coatingPlate_read', 'dieDrawing_read', 'foils_read', 'emboss_read'];
-const READS = ['orderreceivedreport_read', 'salesOrderBooking_read', 'artWork_read', 'jobSheetPreparation_read', 'jobcardgenerate_read', ...STEP_READS];
+const READS = ['orderreceivedreport_read', 'salesOrderBooking_read', 'artWork_read', 'jobSheetPreparation_read', ...STEP_READS];
 
 /**
  * An order; completed: its SOB made (pending); processed: the SOB with this process complete (its ArtWork made);
@@ -79,6 +76,7 @@ const order = async (input: Partial<OrderInput> = {}, sob: SobInput = {}, upTo: 
   if (upTo === 'approved') {
     await app.get(ArtworkService).update(ctx, aw?.id as string, { nvz: ['No'] });
     await app.get(ArtworkService).approveInternal(ctx, aw?.id as string, { imageUrl: 'https://files.example/final.jpg' });
+    await app.get(ArtworkService).lock(ctx, aw?.id as string, { evidence: 'https://mail.example/approval' });
   }
   return { order: await app.get(OrdersService).get(ctx, o.id), sobId: made.sob.id, sobNumber: made.sob.number as string, aw: aw?.id as string, awNumber: aw?.label as string };
 });
@@ -224,8 +222,8 @@ describe('orders, SOBs and ArtWorks', () => {
   });
 });
 
-describe('Job Sheets, Job Cards and process steps', () => {
-  test('their lists by plant and right; the Job Sheet, Job Card and five process reports\' downloads with the columns they showed, the same rows as the list', async () => {
+describe('Job Sheets and process steps', () => {
+  test('their lists by plant and right; the Job Sheet and five process reports\' downloads with the columns they showed, the same rows as the list', async () => {
     const a = await order({ poNo: 'PO-7781' }, { referenceId: 'REF-A1', processSide: 'both', front: { colors: { ...cmyk, pantone: true }, pantoneInkIds: [t.pantone], foils: true, foilsDetails: ['Gold'] }, back: { colors: { k: true }, coatingIds: [t.dripOff] }, dieCut: true, emboss: true });
     const pendingAw = await order({ productId: t.labelProduct }, {}, 'processed');
     const sheet = await plan([{ artworkId: a.aw, ups: 4, productionQty: 10000 }]);
@@ -242,12 +240,11 @@ describe('Job Sheets, Job Cards and process steps', () => {
     const token = (sent.links.find((l: SentLink) => l.kind === 'vendor') as SentLink).linkPath.split('/').at(-1) as string;
     expect((await http().post(`/api/public/process-step/parth/${token}/response`).send({ answer: 'ready', message: 'Die drawing attached' })).status).toBe(200);
     await inT((ctx) => steps().review(ctx, die.id, { action: 'Approved' }));
-    const complete = await inT((ctx) => app.get(JobSheetService).complete(ctx, sheet.id, NO_PDF));
-    const card = await inT((ctx) => app.get(JobCardService).generate(ctx, { jobSheetId: sheet.id }));
+    await inT((ctx) => app.get(JobSheetService).complete(ctx, sheet.id, NO_PDF));
     const vapiOrder = await order({ plantId: t.vapi }, {});
     const vapiSheet = await plan([{ artworkId: vapiOrder.aw, ups: 4, productionQty: 10000 }], { plantId: t.vapi });
 
-    // Job Sheets: its ArtWorks and SOBs, approved of all, a Job Card made
+    // Job Sheets: its ArtWorks and SOBs, approved of all
     const JS = '/admin/job-sheets';
     expect(await numbers(JS)).toEqual([sheet.number, waiting.number].sort());
     expect(await numbers(JS, 'vapiSales')).toEqual([vapiSheet.number]);
@@ -255,29 +252,19 @@ describe('Job Sheets, Job Cards and process steps', () => {
     expect(await numbers(`${JS}?orderId=${pendingAw.order.id}`)).toEqual([waiting.number]);
     expect(await refused(JS, 'plates')).toEqual([403, 'You do not have the right to do this (jobSheetPreparation_read)']);
     const sheetRows = (await rowsOf(JS)).data;
-    expect(sheetRows.find((r) => r.id === sheet.id)).toMatchObject({ artworkNumbers: [a.awNumber], sobNumbers: [a.sobNumber], artworkStatus: '1/1', jobCardFlag: 'Done', createdOn: today() });
-    expect(sheetRows.find((r) => r.id === waiting.id)).toMatchObject({ artworkNumbers: [pendingAw.awNumber], artworkStatus: '0/1', jobCardFlag: 'Pending' });
+    expect(sheetRows.find((r) => r.id === sheet.id)).toMatchObject({ artworkNumbers: [a.awNumber], sobNumbers: [a.sobNumber], artworkStatus: '1/1', createdOn: today() });
+    expect(sheetRows.find((r) => r.id === waiting.id)).toMatchObject({ artworkNumbers: [pendingAw.awNumber], artworkStatus: '0/1' });
     const js = await expectExportMatchesList(http, JS, as('sales'), 'jobSheet');
     // The old team's report has the Product Name after the date
     const sheetProducts = sheetRows.find((r) => r.id === sheet.id)?.productNames as string[];
     expect(sheetProducts).toHaveLength(1);
-    expect(js.cells.find((r) => r[0] === sheet.number)).toEqual([sheet.number, new Date(`${today()}T00:00:00Z`), sheetProducts[0], a.awNumber, a.sobNumber, '1/1', 'Complete', 'Done']);
+    expect(js.cells.find((r) => r[0] === sheet.number)).toEqual([sheet.number, new Date(`${today()}T00:00:00Z`), sheetProducts[0], a.awNumber, a.sobNumber, '1/1', 'Complete']);
     await expectExportMatchesList(http, `${JS}?status=pending`, as('admin'), 'jobSheet');
-    expect(await expectCountsMatchList(http, JS, as('sales'), { tabs: JOB_SHEET_TABS, views: ['complete_no_card', 'card_made'] })).toEqual({ total: 2, byStatus: { pending: 1, complete: 1, cancelled: 0 }, views: { complete_no_card: 0, card_made: 1 } });
-    expect(await expectCountsMatchList(http, JS, as('admin'), { tabs: JOB_SHEET_TABS, views: ['complete_no_card', 'card_made'] })).toMatchObject({ total: 3, byStatus: { pending: 2 } });
+    expect(await expectCountsMatchList(http, JS, as('sales'), { tabs: JOB_SHEET_TABS })).toEqual({ total: 2, byStatus: { pending: 1, complete: 1, cancelled: 0 }, views: {} });
+    expect(await expectCountsMatchList(http, JS, as('admin'), { tabs: JOB_SHEET_TABS })).toMatchObject({ total: 3, byStatus: { pending: 2 } });
     expect(await refused(`${JS}/counts`, 'plates')).toEqual([403, 'You do not have the right to do this (jobSheetPreparation_read)']);
-
-    // Job Cards: the SOBs as the card keeps them, their reference ids, the orders' categories and GSMs
-    const JC = '/admin/job-cards';
-    expect(await numbers(JC)).toEqual([card.number]);
-    expect(await numbers(JC, 'vapiSales')).toEqual([]);
-    expect(await numbers(`${JC}?q=${a.order.number}`)).toEqual([card.number]);
-    expect((await rowsOf(JC)).data[0]).toMatchObject({ sobNumbers: [a.sobNumber], referenceIds: ['REF-A1'], categoryNames: ['Box'], gsms: [300], createdOn: today() });
-    const jc = await expectExportMatchesList(http, JC, as('sales'), 'jobCard');
-    expect(jc.cells[0]).toEqual([card.number, new Date(`${today()}T00:00:00Z`), a.sobNumber, 'REF-A1', 'Box', 'Art Card - 300 GSM - ITC', '300', 'Open']);
-    await expectExportMatchesList(http, `${JC}?status=cancelled`, as('admin'), 'jobCard');
-    expect(await expectCountsMatchList(http, JC, as('sales'), { tabs: JOB_CARD_TABS })).toEqual({ total: 1, byStatus: { open: 1, not_started: 0, in_process: 0, stopped: 0, completed: 0, closed: 0, cancelled: 0 }, views: {} });
-    expect((await expectCountsMatchList(http, JC, as('vapiSales'), { tabs: JOB_CARD_TABS })).total).toBe(0);
+    // Paging, newest first
+    expect((await rowsOf(`${JS}?limit=1&page=2`)).data.map((r) => r.number)).toEqual([sheet.number]);
 
     // Process steps: each kind's report download; several kinds at once in one sheet; each kind for the plants of its right
     const P = '/admin/process-steps';
@@ -289,7 +276,6 @@ describe('Job Sheets, Job Cards and process steps', () => {
     expect(await numbers(`${P}?q=ajanta`)).toEqual([die.number]);
     expect(await numbers(`${P}?status=completed`)).toEqual([]);
     expect(await numbers(`${P}?kind=die_drawing&status=approved&sentFrom=${today()}&sentTo=${today()}`)).toEqual([die.number]);
-    expect((await rowsOf(`${JS}?limit=1&page=2`)).data.map((r) => r.number)).toEqual([sheet.number]);
     expect(await numbers(P, 'vapiSales')).toEqual([]);
     expect(await refused(`${P}?kind=foils`, 'plates')).toEqual([403, 'You do not have the right to do this (foils_read)']);
     expect(await refused(`${P}/export?kind=foils`, 'plates')).toEqual([403, 'You do not have the right to do this (foils_read)']);

@@ -161,6 +161,12 @@ const SubNavLink = memo(function SubNavLink({ component, fullLink, isActive, ico
           </TruncatedTextWithTooltip>
           {/* A count of what waits on the page (e.g. items below their reorder level) */}
           {component.badge && <NavBadge kind={component.badge} iconOnly={iconOnly} />}
+          {/* A Manufacturing page not built yet (its link opens the Coming soon page) */}
+          {component.soon && !iconOnly && (
+            <Text as="span" fontSize="10px" color="gray.500" borderWidth="1px" borderColor="gray.300" borderRadius="full" px={1.5} ml="auto" mr={2}>
+              Soon
+            </Text>
+          )}
         </HStack>
       </NavLink>
     </Box>

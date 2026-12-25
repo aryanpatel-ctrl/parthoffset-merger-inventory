@@ -55,7 +55,6 @@ import { fileUpload } from "../../../../Admin/utils/fileUpload";
 import { fetchStoredFile, useStoredFile } from "../../../../hooks/useStoredFile";
 import noImage from "../../../../assets/noimage.png";
 import FormLayout from "../../../../Admin/layouts/FormLayout";
-import PrepressChecks from "./components/PrepressChecks";
 import SectionLayout from "../../../../Admin/layouts/SectionLayout";
 import CustomFormLabel from "../../../../shared/components/forms/CustomFormLabel";
 import { CreatedInfoFields } from "../../../../shared/components/forms";
@@ -325,17 +324,6 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
   }, [artWork?.correctionInformation?.information]);
 
   const effectiveIsReadOnly = isReadOnly || artWork?.artWorkStatus?.toLowerCase() === "complete";
-  // A prepress check is saved on its own and moves the ArtWork's version (__v): the form keeps the new one, else its
-  // next Update was refused as "Changed by someone else" (the change was the user's own tick)
-  const keepVersion = async () => {
-    try {
-      const v = (await apiClient.get(`/art-work/${id}`))?.data?.__v;
-      if (v !== undefined && v !== null) setArtWork((prev) => ({ ...prev, __v: v }));
-    } catch {
-      // Not read: the next save says what is wrong
-    }
-  };
-
   const canAccessDriveLinkAndSend = useMemo(() => {
     if (effectiveIsReadOnly) return false;
     if (artWork?.artWorkStatus === "approved") {
@@ -1283,8 +1271,6 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
         </title>
       </Helmet>
       <FormLayout>
-        {/* The prepress checks of the design: what is checked before it goes to the client */}
-        {id && <PrepressChecks artworkId={id} isReadOnly={isReadOnly} onSaved={keepVersion} />}
         {/* Quick Send Revision Section (Appears only when revision requested) */}
         {showQuickRevisionSend && (artWork.artWorkStatus === 'correction_required' || artWork.artWorkStatus === 'rejected') && !effectiveIsReadOnly && (
           <Box

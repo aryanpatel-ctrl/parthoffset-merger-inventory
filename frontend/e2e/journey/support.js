@@ -291,12 +291,10 @@ export const expectActivity = async (client, docType, id, { name, text, minutes 
 
 // ------------------------------------------------------------------ documents made through the API (setups)
 /**
- * What a buying journey starts from, in the new flow. Buying for stock: a Purchase Requisition (its own number, one
- * approval), sent for RFQ. For a Job Card: its Job Material Demand holds what the job needs; its shortage is run through
- * Material Planning and bought on a requisition. `mr` and `mrId` are what is bought from; `demandId` what the job issues from.
+ * What a buying journey starts from: an MR for stock made by hand (one approval), sent for RFQ. `mr` and `mrId` are what
+ * is bought from.
  */
-export const approvedMr = async ({ requester, approver }, items, { jobCard = null, send = true, purpose = "safety stock for the e2e run" } = {}) => {
-  if (jobCard) return approvedJobCardMr({ requester, approver }, jobCard, { send });
+export const approvedMr = async ({ requester, approver }, items, { send = true, purpose = "safety stock for the e2e run" } = {}) => {
   const mr = await requester.post("/inventory/material-requisition", { origin: "advance_purchase", purpose: { category: "safety_stock", text: purpose }, requestingDepartment: "production", requiredDate: day(10), items });
   const mrId = idOf(mr);
   await requester.post(`/inventory/material-requisition/${mrId}/submit`);
@@ -305,6 +303,7 @@ export const approvedMr = async ({ requester, approver }, items, { jobCard = nul
   return { mrId, mr: await requester.get(`/inventory/material-requisition/${mrId}`) };
 };
 
+// A Job Card's MR (the two below): only the skipped tests that wait for the rebuilt production step (2026-12-24) use them
 /** The Job Card's paper line as its demand holds it (Paper master linked, Sheets) */
 export const jobCardPaperLine = async (client, jobCardId) => {
   const res = await client.get(`/inventory/material-requisition/job-card-lines/${jobCardId}`);

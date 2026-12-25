@@ -82,16 +82,11 @@ export const EXPORT_SHEETS = {
   jobSheet: {
     list: 'GET /admin/job-sheets', currentRoute: '/admin/report-jobsheet/job-sheet', fileName: 'JobSheetReport.xlsx', sheetName: 'Job Sheet Report',
     columns: [c('Job Card No', 'number'), c('Date', 'createdOn', 'date'), c('Product Name', 'productNames'), c('Art Work No', 'artworkNumbers'), c('Sob Id', 'sobNumbers'), c('Artwork Status', 'artworkStatus'),
-      w('Job Sheet Status', 'status', 'jobSheet'), c('Job Card Flag', 'jobCardFlag')],
-  },
-  jobCard: {
-    list: 'GET /admin/job-cards', currentRoute: '/admin/report-jobcard/job-card', fileName: 'JobCardReport.xlsx', sheetName: 'Job Card Report',
-    columns: [c('Job Card No', 'number'), c('Created Date', 'createdOn', 'date'), c('Sob No', 'sobNumbers'), c('Reference ID', 'referenceIds'), c('Category', 'categoryNames'),
-      c('Paper Type', 'paperName'), c('GSM', 'gsms'), w('Status', 'status', 'jobCard')],
+      w('Job Sheet Status', 'status', 'jobSheet')],
   },
   materialRequisition: {
     list: 'GET /admin/material-requisitions', currentRoute: null, fileName: 'MaterialRequisitionReport.xlsx', sheetName: 'Material Requisition',
-    columns: [c('MR number', 'number'), c('Job Card', 'jobNumber'), c('SOB No.', 'sobNumbers'), c('Department', 'departmentName'), c('Customer', 'customers'), c('Items', 'items', 'number'),
+    columns: [c('MR number', 'number'), c('Job', 'jobNumber'), c('SOB No.', 'sobNumbers'), c('Department', 'departmentName'), c('Customer', 'customers'), c('Items', 'items', 'number'),
       c('Urgency', 'urgencyLabel'), w('Status', 'stage', 'mr'), c('Required by', 'requiredBy', 'date')],
   },
   rfq: {
@@ -103,7 +98,7 @@ export const EXPORT_SHEETS = {
   waitingToBuy: {
     list: 'GET /admin/rfqs/waiting-to-buy', currentRoute: null, fileName: 'WaitingToBuyReport.xlsx', sheetName: 'Waiting to buy',
     columns: [c('MR No.', 'mrNumber'), c('Line', 'lineNo', 'number'), c('Item', 'itemName'), c('Specification', 'specification'), c('Item type', 'itemTypeLabel'), c('To buy', 'toBuy', 'number'),
-      c('Unit', 'uom'), c('Required by', 'requiredBy', 'date'), c('Urgency', 'urgencyLabel'), c('Department', 'departmentName'), c('Job Card', 'jobNumber'), c('Waiting since', 'waitingSince', 'date'),
+      c('Unit', 'uom'), c('Required by', 'requiredBy', 'date'), c('Urgency', 'urgencyLabel'), c('Department', 'departmentName'), c('Job', 'jobNumber'), c('Waiting since', 'waitingSince', 'date'),
       c('Last bought from', 'lastSupplierName'), c('Last rate', 'lastRate', 'money'), c('Plant', 'plantName')],
   },
   quotationReview: {

@@ -34,9 +34,8 @@ import { useConfirm } from "../../../shared/doc/useConfirm";
 import { snapshotOf } from "../utils/unsavedChanges.js";
 import { mrPageStepsOf, mrReviewStepsOf, reachedStepOf } from "../utils/stepView.js";
 import { gridErrorLine, itemsPayload, validateMr } from "../components/mr/mrForm";
-import { mrNotice, mrFlags, jobCardNoOf, customerOf, sobNumbersOf, mrReorderNote, withLeadNote, mrItemsAsAsked, canUndoSend } from "../utils/materialRequisition";
+import { mrNotice, mrFlags, customerOf, sobNumbersOf, mrReorderNote, withLeadNote, mrItemsAsAsked, canUndoSend } from "../utils/materialRequisition";
 import { DOCSTATUS, docstatusOf, amendedFromOf, docUrlOf, viewUrlOf } from "../utils/docLifecycle";
-import JobCardDetailsPopup from "../../process_approval/components/JobCardDetailsPopup";
 import AttachmentsPanel from "../components/AttachmentsPanel";
 import FlowConnections from "../../../shared/doc/FlowConnections";
 
@@ -255,7 +254,6 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
   // The requester's choice per rejected item: { [lineId]: { action: "resubmit" | "accept", quantity } }
   const [rejectedChoices, setRejectedChoices] = useState({});
   const setRejectedChoice = useCallback((lineId, value) => setRejectedChoices((prev) => ({ ...prev, [lineId]: value })), []);
-  const [jobCardPopupId, setJobCardPopupId] = useState(null);
 
   const showErrors = (errs) => {
     setErrors(errs);
@@ -448,7 +446,6 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
     }
   };
 
-  const openJobCard = () => setJobCardPopupId(String(mr?.jobCard?._id || mr?.jobCard || ""));
 
   // ---------------------------------------------------------------- head (doc §6.3)
 
@@ -669,14 +666,6 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
     }
     // Once submitted the MR side does nothing by hand (Inventory › Review takes it from there): no Cancel MR, Close,
     // Re-open or Amend here; Delete is on the MR list
-    const jobCardId = String(mr?.jobCard?._id || mr?.jobCard || "");
-    if (mr && flags.approvedOpen && jobCardId && can.create && mr.mrType !== "supplementary" && !mr.isReorder) {
-      groups.push({
-        label: "Create",
-        isPrimary: true,
-        items: [{ label: "Supplementary MR (extra material)", onClick: () => navigate(`/admin/inventory/material-requisition/new?jobCardId=${jobCardId}`) }],
-      });
-    }
   } else if (mr && (viewingPast || !editing)) {
     // Inventory › Review opens in view mode (user decision 2026-10-23). Edit is always shown on an MR in review or
     // approved, on every step, so it never seems to vanish: greyed out with the reason while loading or when there is
@@ -796,7 +785,6 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
 
   // ---------------------------------------------------------------- fields (doc §6.5)
   const amendedFrom = amendedFromOf(mr, "mr");
-  const jcNo = jobCardNoOf(mr) || "";
   const customer = customerOf(mr) || "";
   const sob = sobNumbersOf(mr) || "";
   const sourceReturn = connections?.docs?.purchaseReturn?.[0];
@@ -829,12 +817,6 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
   const fieldMode = editable || onSubmitEditable ? "edit" : "read";
   const headerColumns = [
     [
-      {
-        name: "jobCard", label: "Job Card", editable: false,
-        display: jcNo || jobCardLinked
-          ? <Link as="button" type="button" onClick={openJobCard} textDecoration="underline" _hover={{ opacity: 0.8 }}>{jcNo || "Open Job Card"}</Link>
-          : null,
-      },
       { name: "purpose", label: "Purpose", editable: false, display: purpose || null },
       { name: "customer", label: "Customer", editable: false, value: customer },
       { name: "sob", label: "SOB No.", editable: false, value: sob },
@@ -1099,7 +1081,6 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
       />
 
       {confirmDialog}
-      <JobCardDetailsPopup isOpen={!!jobCardPopupId} onClose={() => setJobCardPopupId(null)} jobCardId={jobCardPopupId} />
     </>
   );
 }

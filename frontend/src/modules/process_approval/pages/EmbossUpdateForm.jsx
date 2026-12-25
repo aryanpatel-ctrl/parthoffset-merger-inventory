@@ -2924,7 +2924,7 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
           plateStatus={emboss.plateStatus}
           vendor={emboss.vendorName}
           isReadOnly={isReadOnly}
-          onChange={(doc) => setEmboss((prev) => ({ ...prev, plateStatus: doc?.plateStatus, embossStatus: doc?.embossStatus }))}
+          onChange={(doc) => { const got = { plateStatus: doc?.plateStatus, embossStatus: doc?.embossStatus }; setEmboss((prev) => ({ ...prev, ...got })); setInitialEmboss((prev) => (prev ? { ...prev, ...got } : prev)); }}
         />
         <ButtonsLayout>
           {!isReadOnly ? (

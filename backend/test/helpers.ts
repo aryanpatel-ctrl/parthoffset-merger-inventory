@@ -13,8 +13,6 @@ export const testEnv = (extra: Record<string, string> = {}) => loadEnv({
   OUTBOX_POLL: 'false',
   // A Job Card's MR approved as it is made, as before (owner 2026-11-11: the review is the factory's default); the tests
   // of the review switch it on (extra, or the setting production.demand_review)
-  JOB_DEMAND_REVIEW: 'false',
-  JOB_DEMAND_BUTTON: 'false',
   ...extra,
 });
 

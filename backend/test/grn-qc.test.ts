@@ -305,6 +305,21 @@ describe('QC', () => {
     expect(await reconcile()).toEqual([]);
   });
 
+  test('an MR closes while the Purchase Return of its rejected goods is a draft (the supplier\'s matter; run 2026-12-25 S05); an open PO still holds it', async () => {
+    const { mr, po: p, grn } = await received('local');
+    const [paper, ink] = grn.lines;
+    const done = await qc(grn.id, { lines: [{ lineId: paper.id, accepted: 2700, rejected: 300, reason: 'gsm_not_matching' }, { lineId: ink.id, accepted: 5 }] });
+    const close = () => s.inT((ctx) => app.get(MrService).close(ctx, mr.id, 'Job done: nothing more needed'));
+    expect(await refusal(close())).toMatch(new RegExp(`^Can't close ${mr.number}: ${p.number} \\(partially received\\)`));
+    // The 300 sent again and accepted: the PO is received; the return of the first 300 is still a draft
+    const again = await create({ poId: p.id, storageLocationId: s.t.store, lines: [{ poLineId: p.lines[0].id, quantity: 300 }] });
+    await sendToQc(again.id);
+    await qc(again.id, { lines: [{ lineId: again.lines[0].id, accepted: 300 }] });
+    expect((await po(p.id)).status).toBe('received');
+    expect((await s.inT((ctx) => app.get(PurchaseReturnService).get(ctx, done.purchaseReturnId as string))).status).toBe('draft');
+    expect((await close()).status).toBe('closed');
+  });
+
   test('everything accepted on two deliveries: the PO is received, nothing more can come; IGST supplier, nothing rejected → no return', async () => {
     const { mr, po: p } = await s.sentPo('mumbai');
     const line = p.lines[0];

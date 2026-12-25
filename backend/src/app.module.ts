@@ -7,7 +7,6 @@ import { ArtworkModule } from './modules/artwork/artwork.module';
 import { AuthGuard } from './modules/auth/auth.guard';
 import { AuthModule } from './modules/auth/auth.module';
 import { DashboardModule } from './modules/dashboard/dashboard.module';
-import { ManufacturingModule } from './modules/manufacturing/manufacturing.module';
 import { DispatchModule } from './modules/dispatch/dispatch.module';
 import { IntegrationModule } from './integration/integration.module';
 import { HealthController } from './modules/health/health.controller';
@@ -16,9 +15,9 @@ import { PurchasingModule } from './modules/purchasing/purchasing.module';
 import { ReceivingModule } from './modules/receiving/receiving.module';
 import { MastersModule } from './modules/masters/masters.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
-import { ProcessStepsModule } from './modules/process-steps/process-steps.module';
 import { ProductionModule } from './modules/production/production.module';
-import { PlanningModule } from './modules/planning/planning.module';
+import { ManufacturingModule } from './modules/manufacturing/manufacturing.module';
+import { ProcessStepsModule } from './modules/process-steps/process-steps.module';
 import { ReportsModule } from './modules/reports/reports.module';
 import { SalesModule } from './modules/sales/sales.module';
 import { TestModeController } from './modules/test-mode/test-mode.controller';
@@ -32,7 +31,7 @@ export class AppModule {
       module: AppModule,
       imports: [
         CoreModule.forRoot(env), AuthModule.forRoot(env), UsersModule, MastersModule, SalesModule, ArtworkModule, StockModule, PurchasingModule, ReceivingModule,
-        ProductionModule, PlanningModule, ProcessStepsModule, ManufacturingModule, DispatchModule, DashboardModule, NotificationsModule, ReportsModule, IntegrationModule,
+        ProductionModule, ProcessStepsModule, ManufacturingModule, DispatchModule, DashboardModule, NotificationsModule, ReportsModule, IntegrationModule,
         // The current screens' paths and shapes under /compat/admin (src/compat)
         CompatModule,
       ],

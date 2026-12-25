@@ -112,13 +112,12 @@ export const averageCoverage = (readings: { plates: { kind: string; coveragePct:
   return Math.round((plates.reduce((t, p) => t + Number(p.coveragePct), 0) / plates.length) * 10) / 10;
 };
 export const estimatedNote = (side: InkSide, c: CoverageSource) => `The ${side} has no PDF read: its ink is estimated at ${c.pct}% coverage a colour (${sourceWords(c)}), not measured. Upload the ${side} PDF to work it out`;
-/** The Job Sheet was completed without that PDF with its reason: Submit doesn't ask it again */
-export const isEstimatedNote = (note: string) => /^The (front|back) has no PDF read: its ink is estimated at /.test(note);
 
 /** Grams to Kg, up to the whole gram: the MR keeps 3 decimals and is never below what the job needs */
 export const kgOfGrams = (grams: number) => Math.ceil(roundTo(grams, 6)) / 1000;
 
-export interface InkRow { side: InkSide; plate: string; kind: PlateKind; coveragePct: number; inkedSqm: number; kg: number; itemId: string | null; itemName: string | null }
+/** missing: why no ink item answers the plate, in words (null: one does) */
+export interface InkRow { side: InkSide; plate: string; kind: PlateKind; coveragePct: number; inkedSqm: number; kg: number; itemId: string | null; itemName: string | null; missing?: string | null }
 export interface InkLine { itemId: string; quantity: number; for: string[]; specification: string }
 
 export interface InkJob {
@@ -150,7 +149,7 @@ export const inkOfPlates = (job: InkJob): { rows: InkRow[]; lines: InkLine[]; sk
       const grams = job.sheets * p.inkedSqm * job.gsm;
       const ink = job.inkOf(p);
       const found = typeof ink === 'string' ? null : ink;
-      rows.push({ side, plate: p.name, kind: p.kind, coveragePct: p.coveragePct, inkedSqm: p.inkedSqm, kg: kgOfGrams(grams), itemId: found?.id ?? null, itemName: found?.name ?? null });
+      rows.push({ side, plate: p.name, kind: p.kind, coveragePct: p.coveragePct, inkedSqm: p.inkedSqm, kg: kgOfGrams(grams), itemId: found?.id ?? null, itemName: found?.name ?? null, missing: found ? null : ink as string });
       if (!found) { skipped.push(ink as string); continue; }
       const line = asked.get(found.id) ?? { grams: 0, spot: p.kind === 'spot', for: [], how: [] };
       line.grams += grams;
@@ -174,43 +173,3 @@ export const plateWarnings = (side: InkSide, plates: InkPlate[]): string[] => pl
   return [];
 });
 
-/** Where a read side and what the Job Card prints there differ, in words: the plates are the file's, the colours the SOB's */
-export const platesAgainstCard = (side: InkSide, plates: InkPlate[], colours: Partial<Record<ProcessColour, boolean>>): string[] => {
-  // One line a side (owner 2026-12-04: four lines for one mismatch was noise)
-  const extra: string[] = [];
-  const missing: string[] = [];
-  for (const key of Object.keys(PROCESS_COLOURS) as ProcessColour[]) {
-    const onFile = plates.some((p) => p.colour === key && p.coveragePct >= PRINTED_FROM_PCT);
-    if (onFile && !colours[key]) extra.push(PROCESS_COLOURS[key]);
-    if (!onFile && colours[key]) missing.push(PROCESS_COLOURS[key]);
-  }
-  const list = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}` : xs[0]);
-  // Nothing printed on that side at all: no process colour and no Pantone
-  const none = !(Object.keys(PROCESS_COLOURS) as ProcessColour[]).some((k) => colours[k]) && !((colours as { pantoneInkIds?: string[] }).pantoneInkIds ?? []).length;
-  const out: string[] = [];
-  if (extra.length) out.push(none ? `The ${side} PDF prints ${list(extra)}, but the Job Card prints nothing on the ${side}` : `The ${side} PDF prints ${list(extra)}, which the Job Card doesn't ask`);
-  if (missing.length) out.push(`The Job Card prints ${list(missing)} on the ${side}, which its PDF doesn't have`);
-  return out;
-};
-
-/** What one side of an SOB prints: its process colours and its Pantone inks */
-export interface PrintedSide { colors?: { c?: boolean; m?: boolean; y?: boolean; k?: boolean } | null; pantoneInkIds?: string[] | null }
-
-/**
- * The sides a sheet's SOBs print that have no PDF read: the Job Card would only estimate their inks from the sheets
- * at the coverage set (owner 2026-12-12), not measure them. Each with what prints there, by SOB:
- * { side: 'back', printed: ['SOB-5: K'] }. A side nothing prints on needs no PDF
- */
-export const unreadSides = (sobs: { number: string; front?: PrintedSide | null; back?: PrintedSide | null }[], read: Record<InkSide, boolean>) =>
-  INK_SIDES.filter((side) => !read[side]).map((side) => ({
-    side,
-    printed: sobs.flatMap((s) => {
-      const c = s[side]?.colors ?? {};
-      const pantones = (s[side]?.pantoneInkIds ?? []).length;
-      const names = [...(['c', 'm', 'y', 'k'] as const).filter((k) => c[k] === true).map((k) => k.toUpperCase()), ...(pantones ? [`${pantones} Pantone`] : [])];
-      return names.length ? [`${s.number}: ${names.join(' ')}`] : [];
-    }),
-  })).filter((x) => x.printed.length > 0);
-
-/** "the back has no PDF read (SOB-5: K)", for each side */
-export const unreadWords = (unread: ReturnType<typeof unreadSides>) => unread.map((u) => `the ${u.side} has no PDF read (${u.printed.join(', ')})`).join('; ');

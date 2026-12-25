@@ -10,7 +10,7 @@ import { DomainError } from '../../core/domain-error';
 import { OutboxService } from '../../core/events/outbox.service';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
-import { categories, changeLog, clients, products, tools } from '../../db/schema';
+import { categories, changeLog, clients, items, products, tools, users } from '../../db/schema';
 import { CategoriesService } from './categories.service';
 import { ClientsService } from './clients.service';
 import { ItemsService } from './items.service';
@@ -23,13 +23,17 @@ import { optionNamesById } from './process-option-views';
 import { ProcessOptionsService } from './process-options.service';
 
 /** A product's usual specs as given (a field not sent keeps what it had); the box style is checked by the caller */
-const specsOf = (input: ProductInput, before?: { boxStyleId: string | null; boardDirection: string | null; ups: number | null }) => {
+const specsOf = (input: ProductInput, before?: { boxStyleId: string | null; boardDirection: string | null; ups: number | null; packingItemId?: string | null; piecesPerPack?: number | null }) => {
   const boxStyleId = input.boxStyleId === undefined ? before?.boxStyleId ?? null : input.boxStyleId || null;
   const boardDirection = input.boardDirection === undefined ? before?.boardDirection ?? null : optionalText(input.boardDirection, 'Grain', 20);
   if (boardDirection && !(BOARD_DIRECTIONS as readonly string[]).includes(boardDirection)) throw new DomainError('The grain is along the length or along the width', 422);
   const ups = input.ups === undefined ? before?.ups ?? null : input.ups === null || (input.ups as unknown) === '' ? null : Number(input.ups);
   if (ups !== null && !(Number.isInteger(ups) && ups >= 1 && ups <= 500)) throw new DomainError('The usual UPS is a whole number from 1 to 500', 422);
-  return { boxStyleId, boardDirection, ups };
+  // Its packing (Rev3 packing by pack size): the item is checked by the caller
+  const packingItemId = input.packingItemId === undefined ? before?.packingItemId ?? null : input.packingItemId ? idOf(input.packingItemId, 'packing item') : null;
+  const piecesPerPack = input.piecesPerPack === undefined ? before?.piecesPerPack ?? null : input.piecesPerPack === null || (input.piecesPerPack as unknown) === '' ? null : Number(input.piecesPerPack);
+  if (piecesPerPack !== null && !(Number.isInteger(piecesPerPack) && piecesPerPack >= 1 && piecesPerPack <= 100000)) throw new DomainError('The pieces in one pack is a whole number from 1 to 100,000', 422);
+  return { boxStyleId, boardDirection, ups, packingItemId, piecesPerPack };
 };
 
 export interface ProductInput {
@@ -45,6 +49,9 @@ export interface ProductInput {
   boxStyleId?: string | null;
   boardDirection?: string | null;
   ups?: number | null;
+  /** Its packing: the packing item (its shipper carton) and the pieces usually in one pack (Rev3 packing by pack size) */
+  packingItemId?: string | null;
+  piecesPerPack?: number | null;
 }
 
 /** An edit; a change of rate or GSM says why (and, from an order document, from when) */
@@ -94,6 +101,15 @@ export class ProductsService {
     if (id && id !== kept) await this.options.activeOfKind(ctx, 'box_style', [id], 'The box style');
   }
 
+  /** A packing item chosen for a product: in the Item master, active, not paper (one kept from before stays) */
+  private async checkPackingItem(ctx: Ctx, id: string | null, kept: string | null = null) {
+    if (!id || id === kept) return;
+    const [item] = await ctx.tx.select({ name: items.name, itemType: items.itemType, status: items.status }).from(items).where(eq(items.id, id)).limit(1);
+    if (!item) throw new DomainError('The packing item is not in the Item master', 404);
+    if (item.status !== 1) throw new DomainError(`${item.name} is inactive: choose an active packing item`, 422);
+    if (item.itemType === 'paper' || item.itemType === 'finished') throw new DomainError(`${item.name} is ${item.itemType === 'paper' ? 'paper' : 'a finished good'}: choose the packing item (its shipper carton)`, 422);
+  }
+
   private async today(ctx: Ctx): Promise<string> {
     return localToday((await this.settings.get<string>(ctx, 'masters.time_zone')).value);
   }
@@ -138,6 +154,7 @@ export class ProductsService {
       artwork: optionalText(input.artwork, 'Artwork', 200), rate: checkRate(input.rate), ...specsOf(input),
     };
     await this.checkBoxStyle(ctx, v.boxStyleId);
+    await this.checkPackingItem(ctx, v.packingItemId);
     await this.assertUnique(ctx, v, { category: category.name, client: client.name });
     let code: string;
     if (textOf(input.code)) {
@@ -178,7 +195,7 @@ export class ProductsService {
    * Its usual specs learnt from an order's document (owner 2026-11-17): only those still empty are filled (what the
    * product master says is kept), recorded with where they came from. A size that does not fit the category is left
    */
-  async learnSpecs(ctx: Ctx, productId: string, seen: { size?: string | null; boxStyleId?: string | null; boardDirection?: string | null; ups?: number | null }, from: string) {
+  async learnSpecs(ctx: Ctx, productId: string, seen: { size?: string | null; boxStyleId?: string | null; boardDirection?: string | null; ups?: number | null; piecesPerPack?: number | null }, from: string) {
     const before = await this.get(ctx, productId);
     const fill: ProductUpdate = {};
     if (!before.size && seen.size) {
@@ -188,6 +205,7 @@ export class ProductsService {
     if (!before.boxStyleId && seen.boxStyleId && (await this.options.getMany(ctx, [seen.boxStyleId])).some((o) => o.kind === 'box_style' && o.status === 1)) fill.boxStyleId = seen.boxStyleId;
     if (!before.boardDirection && seen.boardDirection && (BOARD_DIRECTIONS as readonly string[]).includes(seen.boardDirection)) fill.boardDirection = seen.boardDirection;
     if (!before.ups && seen.ups && Number.isInteger(seen.ups) && seen.ups > 0) fill.ups = seen.ups;
+    if (!before.piecesPerPack && seen.piecesPerPack && Number.isInteger(seen.piecesPerPack) && seen.piecesPerPack > 0) fill.piecesPerPack = seen.piecesPerPack;
     if (!Object.keys(fill).length) return;
     await this.update(ctx, productId, { ...fill, reason: `Its usual specs, from ${from}` });
   }
@@ -212,6 +230,7 @@ export class ProductsService {
       ...specsOf(input, before),
     };
     await this.checkBoxStyle(ctx, v.boxStyleId, before.boxStyleId);
+    await this.checkPackingItem(ctx, v.packingItemId, before.packingItemId);
     if (name.toLowerCase() !== before.name.toLowerCase() || v.clientId !== before.clientId) {
       await this.assertUnique(ctx, { ...v, categoryId: before.categoryId }, { category: before.category.name, client: client?.name ?? before.client.name }, id);
     }
@@ -232,7 +251,7 @@ export class ProductsService {
       if (!change) continue;
       for (const [field, to] of Object.entries(change)) forced.push({ field, from: tracked[field as keyof typeof tracked] ?? null, to });
     }
-    const changes = [...diff(before, { ...before, ...v }, ['name', 'clientId', 'gsm', 'size', 'artwork', 'rate', 'boxStyleId', 'boardDirection', 'ups']), ...forced];
+    const changes = [...diff(before, { ...before, ...v }, ['name', 'clientId', 'gsm', 'size', 'artwork', 'rate', 'boxStyleId', 'boardDirection', 'ups', 'packingItemId', 'piecesPerPack']), ...forced];
     if (!changes.length) return before;
     await ctx.tx.update(products).set({ ...v, rate: v.rate === null ? null : String(v.rate), ...(rateChange ?? {}), ...(gsmChange ?? {}), updatedAt: new Date() })
       .where(eq(products.id, id));
@@ -288,10 +307,13 @@ export class ProductsService {
       .innerJoin(clients, eq(clients.id, products.clientId))
       .where(eq(products.id, id)).limit(1);
     if (!row) throw new DomainError('Product not found', 404);
-    const { tenantId: _t, createdBy: _c, rate, ...rest } = row.p;
+    const { tenantId: _t, createdBy, rate, ...rest } = row.p;
+    // Who made it, by name (none on record: made before makers were kept)
+    const [maker] = createdBy ? await ctx.tx.select({ name: users.name }).from(users).where(eq(users.id, createdBy)).limit(1) : [];
     // Its box style's name, as the master has it now
     const boxStyle = rest.boxStyleId ? (await optionNamesById(ctx, [rest.boxStyleId])).get(rest.boxStyleId) ?? null : null;
-    return { ...rest, boxStyle, rate: n(rate), category: { ...row.category, sizeDimensions: row.category.sizeDimensions as 2 | 3 }, client: row.client };
+    const [packing] = rest.packingItemId ? await ctx.tx.select({ name: items.name }).from(items).where(eq(items.id, rest.packingItemId)).limit(1) : [];
+    return { ...rest, createdByName: maker?.name ?? null, boxStyle, packingItemName: packing?.name ?? null, rate: n(rate), category: { ...row.category, sizeDimensions: row.category.sizeDimensions as 2 | 3 }, client: row.client };
   }
 
   /** Several products by id, their own fields only (no category or client read), in one read; one that is gone is left out */
@@ -315,7 +337,8 @@ export class ProductsService {
       id: products.id, code: products.code, name: products.name, categoryId: products.categoryId, categoryName: categories.name,
       clientId: products.clientId, clientName: clients.name, gsm: products.gsm, size: products.size, artwork: products.artwork, rate: products.rate, status: products.status,
       boxStyleId: products.boxStyleId, boxStyle: sql<string | null>`(select o.name from process_options o where o.id = ${qualified(products.boxStyleId)})`,
-      boardDirection: products.boardDirection, ups: products.ups,
+      boardDirection: products.boardDirection, ups: products.ups, packingItemId: products.packingItemId, piecesPerPack: products.piecesPerPack,
+      packingItemName: sql<string | null>`(select i.name from items i where i.id = ${qualified(products.packingItemId)})`,
     }).from(products)
       .innerJoin(categories, eq(categories.id, products.categoryId))
       .innerJoin(clients, eq(clients.id, products.clientId))

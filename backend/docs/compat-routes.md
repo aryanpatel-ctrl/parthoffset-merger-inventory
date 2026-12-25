@@ -209,7 +209,7 @@ Control server (E2E_PORT + 1), the current app's endpoints:
 | POST `/set-setting` | built (S2, S5b) | the platform setting of the same meaning (stock_aging_retest_days → reports.stock_aging_retest_days; S5b: over_receipt_tolerance_percent → receiving.over_receipt_percent, require_batch_number → receiving.batch_required) → { key, value, platformKey }; adjustment_approval_threshold → an approval rule for stock adjustments with no steps up to that value (the one before switched off) → { key, value, approvalRule }; qc_allow_receiver, qr_allow_self_review, mr_allow_self_approval, adjustment_allow_self_approval → { ignored: true, why } (owner rule 2026-10-25: own-work is a role right, never a global switch); any other key → { ignored: true, key } |
 | POST `/age-po` | built (S2) | { poId, days } → a PO's expected delivery date moved `days` into the past (scripts/e2e-s2/po.mjs) |
 | POST `/seed-list-docs` | not built (S5b) | 501. It stores documents as they are, in any status and with no lines. The statuses it asks for do not all exist after S5b: a purchase return `disputed` (raised on the supplier's return page, not built) or `cancelled` (a return is reviewed, never cancelled), a debit note `draft` / `partially_settled` (no manual debit notes; settled once, for its whole amount). And no platform service makes a document without its lines (writing rows directly would bypass the services' rules) |
-| POST `/seed-job-card` | built | a real Job Card through the order flow ({ sheets }: its paper sheets), JC-E2E-n (scripts/e2e-seed-orders.mjs) |
+| POST `/seed-job-sheet` | built | a complete Job Sheet through the order flow ({ sheets }: its paper sheets; { dieCut }) (scripts/e2e-seed-orders.mjs). `/seed-job-card`, `/seed-floor-job`, `/job-card-stage`, `/job-in-process` and `/make-outside` were removed with manufacturing after the Job Sheet (2026-12-24): the tests that used them are skipped until the rebuilt production step |
 | POST `/seed-order-masters` | built | the masters a sales order needs, its lamination and pesting, CMYK inks as production.process_inks (scripts/e2e-seed-orders.mjs) |
 
 The seed, as the current one: a Super Admin "E2E Admin" (`e2e`) and a second Super Admin "E2E Approver" (`approver`),
@@ -226,7 +226,7 @@ rest from passing is mostly not the compat layer:
   review or an earlier quote) — about 90 tests set up with one
 - the specs' GSTINs (`24AAACA1234A1Z5`, `27AAACB1234B1Z5`, `24AAACO1234O1Z5`) fail the platform's check character
   (valid: …1ZQ, …1ZH, …1ZJ) — the happy path and 9-forward-back
-- `/seed-job-card` (S3) — every Job Card MR test
+- `/seed-job-card` (S3) — every Job Card MR test (removed 2026-12-24 with the Job Card)
 - not on the platform: gate entries, stock transfers, material issues, MR send-back / undo-send / amend / reopen /
   resubmitting a rejected line / changing a decision taken, PO revise / amend / short close, RFQ release (drop-award,
   reaward), a separate GRN post and reset QC, debit-note send / accept / dispute, an adjustment approved by itself

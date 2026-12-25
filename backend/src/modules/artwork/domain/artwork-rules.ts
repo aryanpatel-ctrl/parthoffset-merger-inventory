@@ -1,4 +1,3 @@
-import { z } from 'zod';
 import { DomainError } from '../../../core/domain-error';
 import type { ArtworkPage, CorrectionRevision } from '../../../db/schema/artwork';
 import { fileOrUrlOf, urlOf } from '../../../common/fields';
@@ -281,3 +280,91 @@ export const mailWords = (what: string, links: { email: string }[], emailOff: st
   if (emailOff) return `${what} made, but no email was sent: ${emailOff}. Give the client the link another way`;
   return to.length ? `${what} email queued to ${to.join(', ')}` : `${what} made: no one to email`;
 };
+
+/** A repeat order's spec, as compared with the one its earlier approved design was made for (the SOB and the order) */
+export interface RepeatSpec {
+  sizeInMm: string | null; boxStyleId: string | null; boardDirection: string | null; processSide: string | null;
+  front: RepeatSide; back: RepeatSide;
+  dieCut: boolean; emboss: boolean; embossTypeIds: string[]; dieCutEmboss: boolean; windowPesting: boolean;
+  cutting: boolean; folding: boolean; bindingIds: string[]; pestingId: string | null; backToBackPesting: boolean; otherOperations: string[];
+  paperTypeId: string | null; gsm: number | null;
+}
+export interface RepeatSide {
+  colors: { c: boolean; m: boolean; y: boolean; k: boolean; pantone: boolean }; pantoneInkIds: string[]; coatingIds: string[]; laminationIds: string[];
+  foils: boolean; foilsDetails: string[]; spotUv: boolean; pages: string | null;
+}
+
+const sameList = (a: readonly unknown[] | null | undefined, b: readonly unknown[] | null | undefined) => {
+  const x = [...(a ?? [])].map(String).sort();
+  const y = [...(b ?? [])].map(String).sort();
+  return x.length === y.length && x.every((v, i) => v === y[i]);
+};
+const said = (v: unknown) => (v === null || v === undefined || v === '' ? 'none' : String(v));
+const colourWords = (c: RepeatSide['colors']) => (['c', 'm', 'y', 'k', 'pantone'] as const).filter((k) => c?.[k]).map((k) => (k === 'pantone' ? 'Pantone' : k.toUpperCase())).join('') || 'none';
+const onOff = (v: boolean) => (v ? 'yes' : 'no');
+
+/**
+ * Rev3 §01 (repeat order): what changed since the approved design, in words. `design`: what the artwork itself
+ * depends on (the size, the sides and each side's printing, the box style and the die, emboss and window), so the
+ * earlier approval can't be used again; `other`: changed, but the same design still fits (shown and kept with the
+ * confirmation). Names of the masters by id come from `nameOf`
+ */
+export const repeatChanges = (was: RepeatSpec, now: RepeatSpec, nameOf: (id: string | null) => string = said): { design: string[]; other: string[] } => {
+  const design: string[] = [];
+  const other: string[] = [];
+  const scalar = (to: string[], what: string, a: unknown, b: unknown, words: (v: unknown) => string = said) => {
+    if (said(a).trim().toLowerCase() !== said(b).trim().toLowerCase()) to.push(`${what}: ${words(a)} → ${words(b)}`);
+  };
+  const list = (to: string[], what: string, a: readonly unknown[], b: readonly unknown[], byName = true) => {
+    if (!sameList(a, b)) to.push(`${what}: ${(a ?? []).map((x) => (byName ? nameOf(String(x)) : String(x))).join(', ') || 'none'} → ${(b ?? []).map((x) => (byName ? nameOf(String(x)) : String(x))).join(', ') || 'none'}`);
+  };
+  const flag = (to: string[], what: string, a: boolean, b: boolean) => { if (!!a !== !!b) to.push(`${what}: ${onOff(!!a)} → ${onOff(!!b)}`); };
+  scalar(design, 'Size', was.sizeInMm, now.sizeInMm);
+  scalar(design, 'Sides printed', was.processSide, now.processSide);
+  for (const side of ['front', 'back'] as const) {
+    const a = was[side];
+    const b = now[side];
+    const Side = side === 'front' ? 'Front' : 'Back';
+    if (colourWords(a.colors) !== colourWords(b.colors)) design.push(`${Side} colours: ${colourWords(a.colors)} → ${colourWords(b.colors)}`);
+    list(design, `${Side} Pantone inks`, a.pantoneInkIds, b.pantoneInkIds);
+    list(design, `${Side} coatings`, a.coatingIds, b.coatingIds);
+    list(design, `${Side} laminations`, a.laminationIds, b.laminationIds);
+    flag(design, `${Side} foil`, a.foils, b.foils);
+    list(design, `${Side} foils`, a.foilsDetails, b.foilsDetails, false);
+    flag(design, `${Side} spot UV`, a.spotUv, b.spotUv);
+    scalar(design, `${Side} pages`, a.pages, b.pages);
+  }
+  scalar(design, 'Box style', was.boxStyleId, now.boxStyleId, (v) => nameOf(v as string | null));
+  flag(design, 'Die cut', was.dieCut, now.dieCut);
+  flag(design, 'Emboss', was.emboss, now.emboss);
+  list(design, 'Emboss types', was.embossTypeIds, now.embossTypeIds);
+  flag(design, 'Die cut emboss', was.dieCutEmboss, now.dieCutEmboss);
+  flag(design, 'Window pasting', was.windowPesting, now.windowPesting);
+  scalar(other, 'Grain', was.boardDirection, now.boardDirection);
+  scalar(other, 'Paper type', was.paperTypeId, now.paperTypeId, (v) => nameOf(v as string | null));
+  scalar(other, 'GSM', was.gsm, now.gsm);
+  flag(other, 'Cutting', was.cutting, now.cutting);
+  flag(other, 'Folding', was.folding, now.folding);
+  list(other, 'Binding', was.bindingIds, now.bindingIds);
+  scalar(other, 'Pasting', was.pestingId, now.pestingId, (v) => nameOf(v as string | null));
+  flag(other, 'Back to back pasting', was.backToBackPesting, now.backToBackPesting);
+  list(other, 'Other operations', was.otherOperations, now.otherOperations, false);
+  return { design, other };
+};
+
+/** A change request's causes, in words (Rev3 §10: the client replaces the proof, we correct it, the spec changed) */
+export const CHANGE_CAUSES = { client: 'Client change', ours: 'Our correction', spec: 'Spec change' } as const;
+export type ChangeCause = keyof typeof CHANGE_CAUSES;
+export const changeCauseOf = (v: unknown): ChangeCause => {
+  if (typeof v === 'string' && v in CHANGE_CAUSES) return v as ChangeCause;
+  throw new DomainError(`The cause is one of: ${Object.values(CHANGE_CAUSES).join(', ')}`, 422);
+};
+/** A change request's words: why (raised, rejected) and what happens to the old output (verified), 5 to 500 characters */
+export const changeTextOf = (v: unknown, what: string): string => {
+  const text = typeof v === 'string' ? v.trim() : '';
+  if (text.length < 5) throw new DomainError(`Say ${what} (at least 5 characters)`, 422);
+  if (text.length > 500) throw new DomainError(`${what[0].toUpperCase()}${what.slice(1)} is at most 500 characters`, 422);
+  return text;
+};
+/** A change request's number on its ArtWork: A-181 / CR1 */
+export const changeLabel = (artwork: string, n: number) => `${artwork} / CR${n}`;

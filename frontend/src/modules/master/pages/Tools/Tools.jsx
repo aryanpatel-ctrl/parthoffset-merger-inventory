@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
+import { useLocation } from "react-router-dom";
 import { Helmet } from "react-helmet";
 import {
-  FormControl, FormErrorMessage, Input, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay, SimpleGrid, Text,
+  Box, FormControl, FormErrorMessage, Input, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay, SimpleGrid,
+  Table, Tbody, Td, Text, Th, Thead, Tooltip, Tr,
 } from "@chakra-ui/react";
 import ListingLayout from "../../../../Admin/layouts/ListingLayout";
 import { CustomButton, CustomFormLabel, CustomSelect } from "../../../../shared/components/forms";
@@ -9,7 +11,7 @@ import apiClient from "../../../../api/client";
 import { useCustomToast } from "../../../../hooks/useCustomToast";
 import { usePermission } from "../../../../hooks/usePermission";
 import MasterPick from "../../components/MasterPick";
-import { StatusBadge, StatusTabs } from "../../../manufacturing/components/JobSheetParts";
+import { StatusBadge, StatusTabs } from "../../../../shared/list/StatusParts";
 import { EMOJI } from "../../../../utils/partyValidation";
 import CustomAlertDialog from "../../../../Admin/components/CustomAlertDialog";
 
@@ -25,8 +27,21 @@ const tabsOf = (kinds) => ({
   inactive: { label: "Inactive", color: "#4A5568", statuses: ["inactive"] },
 });
 const STATE = { active: { label: "Active", color: "#1BC5BD" }, inactive: { label: "Inactive", color: "#4A5568" } };
-const FIELDS = ["name", "clientId", "productId", "artworkNumber", "supplierId", "ups", "dieType", "reference", "remark"];
-const blank = (kind) => ({ kind, code: "", name: "", clientId: "", productId: "", artworkNumber: "", supplierId: "", ups: "", dieType: "", reference: "", remark: "" });
+// The tool cycle (the PDF: Inspect > Ready > Issued > Returned > Inspect): its condition, in a colour
+const CONDITION = {
+  inspect: { label: "To Inspect", color: "#D69E2E" }, ready: { label: "Ready", color: "#38A169" }, issued: { label: "Issued", color: "#3182CE" },
+  damaged: { label: "Damaged", color: "#E53E3E" }, retired: { label: "Retired", color: "#4A5568" },
+};
+// The one next step of each condition (a retired tool is brought back with Activate)
+const NEXT = {
+  ready: { action: "issue", label: "Issue", title: "Issue" },
+  issued: { action: "return", label: "Return", title: "Return" },
+  inspect: { action: "inspect", label: "Inspect", title: "Inspect" },
+  damaged: { action: "repaired", label: "Repaired", title: "Repaired" },
+};
+const FIELDS = ["name", "clientId", "productId", "artworkNumber", "supplierId", "ups", "dieType", "reference", "remark", "revision", "location"];
+const blank = (kind) => ({ kind, code: "", name: "", clientId: "", productId: "", artworkNumber: "", supplierId: "", ups: "", dieType: "", reference: "", remark: "", revision: "", location: "" });
+const when = (v) => (v ? new Date(v).toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "-");
 // The server's tool rules, caught before sending (a blank optional box is fine)
 const CODE = /^[A-Z0-9][A-Z0-9/_-]{0,29}$/;
 const checkTool = (form) => {
@@ -46,6 +61,8 @@ const checkTool = (form) => {
   limit("dieType", "Die Type", 50);
   limit("reference", "Reference", 100);
   limit("remark", "Remark", 500);
+  limit("revision", "Revision", 30);
+  limit("location", "Location", 100);
   if (!form.productId && !text("artworkNumber") && !found.artworkNumber) found.productId = "Choose its product and / or give the design number.";
   if (text("ups") && !(Number.isInteger(Number(text("ups"))) && Number(text("ups")) >= 1 && Number(text("ups")) <= 99999)) found.ups = "UPS is a whole number from 1 to 99999.";
   return found;
@@ -63,13 +80,18 @@ export default function Tools() {
   const { hasPermission } = usePermission();
   const mayAdd = hasPermission("machine_create");
   const mayChange = hasPermission("machine_update");
-  const [query, setQuery] = useState("");
+  // Opened from Tooling Requests' Inspect tool: the list searched to that tool
+  const location = useLocation();
+  const [query, setQuery] = useState(location.state?.q || "");
   const [filters, setFilters] = useState([{ columnName: "", searchType: "", searchValue: "" }]);
   const [tab, setTab] = useState("all");
   const [reload, setReload] = useState(0);
   const [choices, setChoices] = useState({ kinds: [], products: [], clients: [], vendors: [] });
   const TABS = useMemo(() => tabsOf(choices.kinds), [choices.kinds]);
   const [form, setForm] = useState(null);
+  // A move of the tool cycle being entered (Issue / Return / Inspect / Repaired), and the open tool's history
+  const [move, setMove] = useState(null);
+  const [history, setHistory] = useState([]);
   const [saving, setSaving] = useState(false);
   // Messages under the boxes (nothing is said until Save is pressed; a box's goes when it is edited)
   const [errors, setErrors] = useState({});
@@ -144,7 +166,9 @@ export default function Tools() {
     try {
       const { data: t } = await apiClient.get(`${PATH}/${r._id}`);
       const values = Object.fromEntries(FIELDS.map((k) => [k, t[k] === null || t[k] === undefined ? "" : String(t[k])]));
-      setForm({ id: t._id, kind: t.kind, kindLabel: t.kindLabel, code: t.code, madeBy: t.madeBy, ...values, was: values });
+      setForm({ id: t._id, kind: t.kind, kindLabel: t.kindLabel, code: t.code, madeBy: t.madeBy, condition: t.condition, usageCount: t.usageCount, issuedTo: t.issuedTo, ...values, was: values });
+      setHistory([]);
+      apiClient.get(`${PATH}/${r._id}/moves`).then((res) => setHistory(Array.isArray(res?.data) ? res.data : [])).catch(() => setHistory([]));
     } catch (err) {
       showError("Error", err.message || "Could not open the tool");
     }
@@ -163,6 +187,32 @@ export default function Tools() {
   // Made inactive with a reason from Master › Reasons (record cancelled); made active again with none
   const setStatus = (r, status, reason) => send(() => apiClient.post(`${PATH}/${r._id}/status`, { status, ...(reason ? { reason } : {}) }), (t) => `${t.kindLabel} ${t.code} ${t.status ? "is active" : "is inactive"}`);
   const kindLabel = (k) => choices.kinds.find((x) => x.value === k)?.label || k;
+  // The next step of the cycle: the move's boxes; Damaged and Repaired say why
+  const openMove = (r) => setMove({ tool: r, action: NEXT[r.condition].action, result: "inspect_ok", issuedTo: "", docNumber: "", supplierId: "", uses: "1", note: "", error: "" });
+  const moveAction = (m) => (m.action === "inspect" ? m.result : m.action);
+  const moveNeedsNote = (m) => ["inspect_damaged", "repaired"].includes(moveAction(m));
+  const sendMove = async () => {
+    const m = move;
+    const action = moveAction(m);
+    if (moveNeedsNote(m) && !m.note.trim()) return setMove({ ...m, error: "Say why." });
+    if (action === "issue" && !m.issuedTo.trim() && !m.docNumber.trim() && !m.supplierId) return setMove({ ...m, error: "Say what it is issued to: the operation, its job or the vendor." });
+    if (action === "return" && !(Number.isInteger(Number(m.uses)) && Number(m.uses) >= 1)) return setMove({ ...m, error: "Uses are a whole number from 1." });
+    setSaving(true);
+    try {
+      const body = { action, note: m.note.trim() || null };
+      if (action === "issue") Object.assign(body, { issuedTo: m.issuedTo.trim() || null, docNumber: m.docNumber.trim() || null, supplierId: m.supplierId || null });
+      if (action === "return") body.uses = Number(m.uses);
+      const res = await apiClient.post(`${PATH}/${m.tool._id}/move`, body);
+      showSuccess("Saved", `${res.data.kindLabel} ${res.data.code} is ${CONDITION[res.data.condition]?.label.toLowerCase() || res.data.condition}`);
+      setMove(null);
+      setReload((n) => n + 1);
+    } catch (err) {
+      setMove({ ...m, error: String(err?.message || "Could not save the move") });
+    } finally {
+      setSaving(false);
+    }
+    return undefined;
+  };
 
   return (
     <>
@@ -188,6 +238,12 @@ export default function Tools() {
           { name: "UPS", value: "ups", sortValue: null, render: (r) => r.ups ?? "-" },
           { name: "Vendor", value: "supplierName", sortValue: null, render: (r) => r.supplierName || "-" },
           { name: "Made By", value: "madeBy", sortValue: null, render: (r) => r.madeBy || "By hand" },
+          { name: "Condition", value: "condition", sortValue: null, render: (r) => (
+            <Tooltip label={r.condition === "issued" && r.issuedTo ? `Issued to ${r.issuedTo}` : ""} isDisabled={!(r.condition === "issued" && r.issuedTo)} hasArrow>
+              <span><StatusBadge tabs={CONDITION} status={r.condition} /></span>
+            </Tooltip>
+          ) },
+          { name: "Uses", value: "usageCount", sortValue: null, render: (r) => r.usageCount ?? 0 },
           { name: "Tool Status", value: (r) => r.status, sortValue: null, render: (r) => <StatusBadge tabs={STATE} status={r.status === 1 ? "active" : "inactive"} /> },
         ]}
         extraButtons={<StatusTabs tabs={TABS} tab={tab} onTab={setTab} testId="tools-tabs" />}
@@ -196,10 +252,13 @@ export default function Tools() {
         updatePermission={mayChange}
         onEditClick={(r) => openChange(r)}
         deletePermission={false}
-        actionsWidth={mayChange ? "160px" : null}
+        actionsWidth={mayChange ? "230px" : null}
         renderExtraActions={mayChange ? (r) => (r.status === 1 ? (
+          <>
+          {NEXT[r.condition] && <CustomButton variant="outline" style={small} isDisabled={saving} onClick={() => openMove(r)} data-testid={`tool-next-${r.code}`}>{NEXT[r.condition].label}</CustomButton>}
+          <Tooltip label={r.condition === "issued" ? `${r.code} is issued: return it first` : ""} isDisabled={r.condition !== "issued"} shouldWrapChildren hasArrow>
           <CustomAlertDialog
-            button={<CustomButton variant="outline" style={small} isDisabled={saving}>Deactivate</CustomButton>}
+            button={<CustomButton variant="outline" style={small} isDisabled={saving || r.condition === "issued"}>Deactivate</CustomButton>}
             title={`Deactivate ${r.code}`}
             description={`${r.kindLabel || kindLabel(r.kind)} ${r.code} will no longer be chosen for new jobs (worn out or lost).`}
             confirmFunction={(reason) => setStatus(r, 0, reason)}
@@ -209,6 +268,8 @@ export default function Tools() {
             deactivating
             confirmColorScheme="blue"
           />
+          </Tooltip>
+          </>
         ) : (
           <CustomButton variant="outline" style={small} isDisabled={saving} onClick={() => setStatus(r, 1)}>Activate</CustomButton>
         )) : null}
@@ -289,14 +350,102 @@ export default function Tools() {
                   <Input size="sm" aria-label="Reference" placeholder="e.g. rack or drawer" maxLength={100} value={form.reference} onChange={(e) => set("reference", e.target.value)} />
                   {errors.reference && <FormErrorMessage>{errors.reference}</FormErrorMessage>}
                 </FormControl>
+                <FormControl isInvalid={!!errors.revision}>
+                  <CustomFormLabel>Revision</CustomFormLabel>
+                  <Input size="sm" aria-label="Revision" placeholder="e.g. Rev 2" maxLength={30} value={form.revision} onChange={(e) => set("revision", e.target.value)} />
+                  {errors.revision && <FormErrorMessage>{errors.revision}</FormErrorMessage>}
+                </FormControl>
+                <FormControl isInvalid={!!errors.location}>
+                  <CustomFormLabel>Location</CustomFormLabel>
+                  <Input size="sm" aria-label="Location" placeholder="e.g. Die rack 3" maxLength={100} value={form.location} onChange={(e) => set("location", e.target.value)} />
+                  {errors.location && <FormErrorMessage>{errors.location}</FormErrorMessage>}
+                </FormControl>
                 <FormControl isInvalid={!!errors.remark} gridColumn={{ md: "span 2" }}>
                   <CustomFormLabel>Remark</CustomFormLabel>
                   <Input size="sm" aria-label="Remark" maxLength={500} value={form.remark} onChange={(e) => set("remark", e.target.value)} />
                   {errors.remark && <FormErrorMessage>{errors.remark}</FormErrorMessage>}
                 </FormControl>
               </SimpleGrid>
+              {form.id && (
+                <Box mt={4} data-testid="tool-history">
+                  <Text fontSize="sm" fontWeight="600" mb={1}>
+                    History · {CONDITION[form.condition]?.label || form.condition} · {form.usageCount ?? 0} uses
+                  </Text>
+                  <Box overflowX="auto" maxH="14rem" overflowY="auto">
+                    <Table size="sm">
+                      <Thead><Tr><Th>When</Th><Th>Move</Th><Th>Now</Th><Th>To</Th><Th>Uses</Th><Th>Note</Th><Th>By</Th></Tr></Thead>
+                      <Tbody>
+                        {history.length ? history.map((h) => (
+                          <Tr key={h._id || h.id}>
+                            <Td fontSize="xs" whiteSpace="nowrap">{when(h.at)}</Td>
+                            <Td fontSize="xs">{h.label}</Td>
+                            <Td fontSize="xs">{h.conditionLabel}</Td>
+                            <Td fontSize="xs">{h.issuedTo || h.docNumber || h.supplierName || "-"}</Td>
+                            <Td fontSize="xs">{h.uses ?? "-"}</Td>
+                            <Td fontSize="xs">{h.note || "-"}</Td>
+                            <Td fontSize="xs">{h.byName || "-"}</Td>
+                          </Tr>
+                        )) : <Tr><Td colSpan={7} fontSize="xs">No moves yet</Td></Tr>}
+                      </Tbody>
+                    </Table>
+                  </Box>
+                </Box>
+              )}
             </ModalBody>
             <ModalFooter><CustomButton onClick={save} isLoading={saving} style={main}>Save</CustomButton></ModalFooter>
+          </ModalContent>
+        )}
+      </Modal>
+
+      <Modal isOpen={!!move} onClose={() => setMove(null)} size="md">
+        <ModalOverlay />
+        {move && (
+          <ModalContent>
+            <ModalHeader fontSize="md">{NEXT[move.tool.condition]?.title} {move.tool.code}</ModalHeader>
+            <ModalCloseButton isDisabled={saving} />
+            <ModalBody>
+              <SimpleGrid columns={1} spacing={3}>
+                {move.action === "issue" && (
+                  <>
+                    <FormControl>
+                      <CustomFormLabel>Issued to (operation)</CustomFormLabel>
+                      <Input size="sm" aria-label="Issued to" placeholder="e.g. Die cutting, Bobst 1" maxLength={200} value={move.issuedTo} onChange={(e) => setMove({ ...move, issuedTo: e.target.value, error: "" })} />
+                    </FormControl>
+                    <FormControl>
+                      <CustomFormLabel>Job No.</CustomFormLabel>
+                      <Input size="sm" aria-label="Job No." placeholder="e.g. 261213-B" maxLength={30} value={move.docNumber} onChange={(e) => setMove({ ...move, docNumber: e.target.value, error: "" })} />
+                    </FormControl>
+                    <FormControl>
+                      <CustomFormLabel>Vendor (sent outside)</CustomFormLabel>
+                      <CustomSelect isSearchable placeholder="In the factory" value={move.supplierId} onChange={(e) => setMove({ ...move, supplierId: e.target.value, error: "" })}>
+                        {choices.vendors.map((v) => <option key={v._id} value={v._id}>{v.vendorName}</option>)}
+                      </CustomSelect>
+                    </FormControl>
+                  </>
+                )}
+                {move.action === "return" && (
+                  <FormControl isRequired>
+                    <CustomFormLabel>Uses</CustomFormLabel>
+                    <Input size="sm" aria-label="Uses" inputMode="numeric" value={move.uses} onChange={(e) => setMove({ ...move, uses: e.target.value.replace(/[^0-9]/g, "").slice(0, 7), error: "" })} />
+                  </FormControl>
+                )}
+                {move.action === "inspect" && (
+                  <FormControl isRequired>
+                    <CustomFormLabel>Result</CustomFormLabel>
+                    <CustomSelect aria-label="Result" value={move.result} onChange={(e) => setMove({ ...move, result: e.target.value, error: "" })}>
+                      <option value="inspect_ok">OK: Ready</option>
+                      <option value="inspect_damaged">Damaged: blocked</option>
+                    </CustomSelect>
+                  </FormControl>
+                )}
+                <FormControl isRequired={moveNeedsNote(move)} isInvalid={!!move.error}>
+                  <CustomFormLabel>{moveNeedsNote(move) ? "Why" : "Note"}</CustomFormLabel>
+                  <Input size="sm" aria-label="Note" maxLength={500} value={move.note} onChange={(e) => setMove({ ...move, note: e.target.value, error: "" })} />
+                  {move.error && <FormErrorMessage>{move.error}</FormErrorMessage>}
+                </FormControl>
+              </SimpleGrid>
+            </ModalBody>
+            <ModalFooter><CustomButton onClick={sendMove} isLoading={saving} style={main} data-testid="tool-move-save">Save</CustomButton></ModalFooter>
           </ModalContent>
         )}
       </Modal>

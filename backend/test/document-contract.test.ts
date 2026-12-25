@@ -35,23 +35,16 @@ afterAll(async () => { await app?.close(); });
  */
 const STOCK_ONLY = 'nothing is made from it but its own stock posting, which its cancel reverses';
 const CANCEL_WITHOUT_GUARD: Record<string, string> = {
-  ADJ: STOCK_ONLY, STE: STOCK_ONLY, TRF: STOCK_ONLY, MI: STOCK_ONLY, DN: STOCK_ONLY, SCR: STOCK_ONLY, RJN: STOCK_ONLY, LCL: STOCK_ONLY,
-  DTE: 'a downtime entry has nothing made from it',
+  ADJ: STOCK_ONLY, STE: STOCK_ONLY, TRF: STOCK_ONLY, MI: STOCK_ONLY, DN: STOCK_ONLY,
   AUD: 'a stock audit has nothing made from it',
   GRN: 'its own check (GrnService.cancelPosted): refused while its goods are issued, used or held or its return was dealt with; its draft return is cancelled with it',
-  JMD: 'cancelled with its Job Card; what was bought or issued for it is named on the job, not waited for (the passive material_demand link)',
-  PRD: 'its own check (ProductionReceiptService.cancel): only the job\'s latest receipt, refused once inspected on an FG Quality Check or its packs held',
-  JWC: 'its own check (JobWorkService.cancel): only while nothing came back on it, so no rework challan or rejection note exists',
-  SCO: 'its own check (SubcontractingService.cancel): refused while a sent challan or a receipt is not cancelled; its draft challans go with it',
   // Sales and dispatch: outside the inventory and manufacturing work of 2026-12-22, as they are
   CPO: 'sales (its Orders are made automatically: owner 2026-12-22, unchanged)',
   DSP: 'dispatch', PS: 'dispatch', PAC: 'dispatch', DT: 'dispatch', SHP: 'dispatch',
 };
 
 /** Statuses kept only so old documents still read and move on (nothing new reaches them) */
-const OLD_STATUSES: Record<string, string> = {
-  'JMD: in_planning': 'sent to the Material Planning page, removed 2026-11-11',
-};
+const OLD_STATUSES: Record<string, string> = {};
 
 /** Types of inventory and manufacturing with no page of their own, and why */
 const NO_PAGE: Record<string, string> = {
@@ -60,8 +53,7 @@ const NO_PAGE: Record<string, string> = {
 };
 
 /** The types of inventory and manufacturing (their links open a page of the two modules) */
-const OURS = ['MR', 'JMD', 'PRQ', 'RFQ', 'QR', 'QT', 'PO', 'GATE', 'GRN', 'MI', 'ADJ', 'STE', 'TRF', 'PR', 'DN', 'QH', 'MATDOC',
-  'JC', 'OPC', 'PRD', 'FQC', 'PQC', 'JWC', 'DTE', 'RJN', 'LCL', 'SCO', 'SCR', 'IPQC', 'WTR', 'SCS'];
+const OURS = ['MR', 'PRQ', 'RFQ', 'QR', 'QT', 'PO', 'GATE', 'GRN', 'MI', 'ADJ', 'STE', 'TRF', 'PR', 'DN', 'QH', 'MATDOC'];
 
 const reach = (t: DocumentType, from: string[]): Set<string> => {
   const seen = new Set(from);
@@ -76,7 +68,7 @@ const reach = (t: DocumentType, from: string[]): Set<string> => {
 
 describe('every document type', () => {
   test('is registered (the registry is read, not empty)', () => {
-    expect(types.length).toBeGreaterThan(30);
+    expect(types.length).toBeGreaterThan(20);
   });
 
   test('reachable: every status can be reached from the first one', () => {

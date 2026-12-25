@@ -83,29 +83,6 @@ test("MR page: a draft can be cancelled from its page (Edit, then Cancel this MR
   expect((await api.get(`/inventory/material-requisition/${mrId}`)).mrStatus).toBe("cancelled");
 });
 
-test("A Job Card's demand is the system's: no Edit on its page and Cancel refused; an extra request's draft is cancelled from its page", async ({ page, api, seed }) => {
-  const jc = await seed.seedJobCard({ sheets: 800 });
-  const demand = (await api.get(`/inventory/material-requisition/by-job-card/${jc.id}`)).find((m) => /^JMD-/.test(m.requisitionNo));
-  expect(demand.mrStatus).toBe("approved");
-  await page.goto(`/admin/inventory/material-requisition/${demand._id}`);
-  await expect(page.getByRole("heading", { name: demand.requisitionNo })).toBeVisible({ timeout: 30000 });
-  await expect(page.getByRole("button", { name: "Edit", exact: true })).toHaveCount(0);
-  await expect(api.post(`/inventory/material-requisition/${demand._id}/cancel`, { reason: "Not wanted" })).rejects.toThrow(/is a job's demand/);
-
-  // Extra material for the same job: a draft, cancelled from its own page with a reason
-  const extra = await api.post("/inventory/material-requisition", { origin: "job_card", jobCard: jc.id, mrType: "supplementary", supplementaryReason: { category: "wastage", text: "extra for the e2e run" }, requestingDepartment: "production", requiredDate: day(10), items: [{ itemType: "other", itemName: "Extra cancel glue", quantity: 2, unit: "Kg" }] });
-  await page.goto(`/admin/inventory/material-requisition/${idOf(extra)}`);
-  await expect(pillOf(page)).toHaveText("Draft");
-  await page.getByRole("button", { name: "Edit", exact: true }).click();
-  await page.getByRole("button", { name: "Cancel this MR" }).click();
-  const dialog = page.getByRole("alertdialog");
-  await dialog.getByRole("textbox").fill("Not needed after all");
-  await dialog.getByRole("button", { name: "Cancel document" }).click();
-  await expect(pillOf(page)).toHaveText("Cancelled");
-  // The demand is untouched
-  expect((await api.get(`/inventory/material-requisition/${demand._id}`)).mrStatus).toBe("approved");
-});
-
 test("MR list: the pencil on a draft opens the MR in edit mode", async ({ page, api }) => {
   const mr = await api.post("/inventory/material-requisition", {
     origin: "advance_purchase", purpose: { category: "safety_stock", text: "buffer" }, requestingDepartment: "production",

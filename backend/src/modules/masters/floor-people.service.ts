@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { assertOperatorFree } from './floor-use';
 import { likeText } from '../../common/like';
 import { and, asc, eq, ilike, inArray, ne, or, sql } from 'drizzle-orm';
 import { qualified } from '../../db/sql-helpers';
@@ -292,6 +293,7 @@ export class FloorPeopleService {
     const before = await this.get(ctx, id);
     assertCan(actor, 'floorPerson_update', { companyId: before.companyId, plantId: before.plantId }, 'change shop-floor people here');
     if (before.status === to) return before;
+    if (to === 0) await assertOperatorFree(ctx, id, before.name);
     await ctx.tx.update(floorPeople).set({ status: to, updatedAt: new Date() }).where(eq(floorPeople.id, id));
     await this.audit.record(ctx, { docType: 'FLOOR_PERSON', docId: id, action: 'update', changes: [{ field: 'status', from: before.status, to }], reason: optionalText(reason, 'Reason') });
     return this.get(ctx, id);

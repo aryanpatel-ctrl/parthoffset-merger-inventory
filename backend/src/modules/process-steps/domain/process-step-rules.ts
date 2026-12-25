@@ -1,5 +1,6 @@
 import { displayWord } from '../../../common/display-words';
 import { DomainError } from '../../../core/domain-error';
+import { reuseBlockedWhy } from '../../masters/domain/tool-cycle';
 import type { PrintSide } from '../../../db/schema/sales';
 import type { CoatingPlateLine, DrawingType, ExtraCoatingPlates, ExtraPlate, FoilSide, PlateColour, StepDetails, StepMode } from '../../../db/schema/process-steps';
 import { checkRevisions } from '../../artwork/domain/artwork-rules';
@@ -26,6 +27,11 @@ export type StepKind = keyof typeof STEP_KINDS;
 export const CLOSED_STATUSES = ['done', 'approved', 'reused', 'cancelled'] as const;
 /** Statuses a step may be cancelled from (every open one) */
 export const OPEN_STATUSES = ['pending', 'draft', 'sent', 'viewed', 'responded', 'correction_required', 'rejected'] as const;
+/**
+ * The kinds cancelled only before they are sent (the old team's "Completed or sent Foils records cannot be cancelled"):
+ * a block on its way is taken back with the vendor, not by cancelling the step. A Job Sheet cancelled still cancels them
+ */
+export const CANCEL_BEFORE_SENT: readonly StepKind[] = ['foils', 'emboss'];
 /** Statuses before a step is first sent: the team still sets it up (its mode) */
 export const NOT_SENT = ['pending', 'draft'] as const;
 /**
@@ -122,11 +128,14 @@ export const embossTypesOf = (value: unknown, allowed: readonly string[]): strin
   return allowed.filter((t) => picked.includes(t.toLowerCase()));
 };
 
-export const DRAWING_TYPES = ['auto', 'manual'] as const;
-/** A die drawing's type: auto or manual, as the current app's die drawing (auto when made from the Job Sheet) */
+export const DRAWING_TYPES = ['auto', 'manual', 'repeat'] as const;
+/**
+ * A die drawing's type: auto or manual (new), as the current app's die drawing (auto when made from the Job Sheet), or
+ * repeat: the die of an earlier job is used again (its reference), nothing is drawn or sent
+ */
 export const drawingTypeOf = (value: unknown): DrawingType => {
   const v = typeof value === 'string' ? value.trim().toLowerCase() : '';
-  if (!(DRAWING_TYPES as readonly string[]).includes(v)) throw new DomainError('The die drawing\'s type is auto or manual', 422);
+  if (!(DRAWING_TYPES as readonly string[]).includes(v)) throw new DomainError('The die drawing\'s type is auto, manual or repeat', 422);
   return v as DrawingType;
 };
 
@@ -134,7 +143,7 @@ export const drawingTypeOf = (value: unknown): DrawingType => {
  * A new step's own details: the plate counts from the sheet's colours, a coating plate per side that needs one, the foils
  * of the SOB; a die drawing auto unless said; foils sides and emboss new (a reused tool makes them repeat)
  */
-export const defaultDetails = (kind: StepKind, rows: RowProcess[], options: { drawingType?: DrawingType; coatingPlates?: Record<string, number> } = {}): StepDetails => {
+export const defaultDetails = (kind: StepKind, rows: RowProcess[], options: { drawingType?: DrawingType; coatingPlates?: Record<string, number>; coatingId?: string } = {}): StepDetails => {
   switch (kind) {
     case 'printing_plate': {
       const s = sidesOf(rows);
@@ -143,7 +152,8 @@ export const defaultDetails = (kind: StepKind, rows: RowProcess[], options: { dr
     case 'coating_plate': {
       // One line per coating that needs a plate (the old team's Drip Off / UV Matte plates): the plates asked (1-9), else 1
       const seen = new Map<string, string>();
-      for (const r of rows) for (const c of r.plateCoatings ?? []) seen.set(c.id, c.name);
+      // A step per coating (0329): only its own coating
+      for (const r of rows) for (const c of r.plateCoatings ?? []) if (!options.coatingId || c.id === options.coatingId) seen.set(c.id, c.name);
       const coatings = [...seen].map(([id, name]) => ({ id, name, plates: options.coatingPlates?.[id] ?? 1 }));
       const bySide = (rows.some((r) => r.plateCoating.front) ? 1 : 0) + (rows.some((r) => r.plateCoating.back) ? 1 : 0);
       return { kind, plates: coatings.length ? coatings.reduce((t, c) => t + c.plates, 0) : bySide, colourCode: null, extras: [], coatings };
@@ -177,6 +187,7 @@ export const modesOf = (d: StepDetails): string => (d.kind === 'foils' ? `${d.fr
  * made), an emboss step repeat
  */
 export const isRepeat = (d: StepDetails): boolean => {
+  if (d.kind === 'die_drawing') return d.drawingType === 'repeat';
   if (d.kind === 'foils') {
     const on = [d.front, d.back].filter((s) => s.on);
     return on.length > 0 && on.every((s) => s.mode === 'repeat');
@@ -231,8 +242,30 @@ const extraPlatesOf = (value: unknown): ExtraPlate[] => list(value, 'Extra plate
   if (!COLOURS.includes(e.colour as PlateColour)) throw new DomainError(`${at}: the colour is one of ${COLOURS.join(', ')}`, 422);
   const reason = text(e.reason, `${at}: the reason`, 500);
   if (!reason) throw new DomainError(`${at}: say why it is needed (the reason)`, 422);
-  return { date: dateOf(e.date, at), designerId: designerOf(e.designerId, at), side: e.side, colour: e.colour as PlateColour, detail: text(e.detail, `${at}: the detail`, 200), reason };
+  const inkIds = e.colour === 'pantone' ? list(e.inkIds, `${at}: the Pantone inks`, 20).map((x) => {
+    if (typeof x !== 'string' || !UUID.test(x)) throw new DomainError(`${at}: not a valid Pantone ink id`, 422);
+    return x.toLowerCase();
+  }) : [];
+  const qty = e.qty === undefined || e.qty === null ? undefined : count(e.qty, `${at}: the plates`, 1);
+  return {
+    date: dateOf(e.date, at), designerId: designerOf(e.designerId, at), side: e.side, colour: e.colour as PlateColour,
+    ...(qty !== undefined ? { qty } : {}), ...(inkIds.length ? { inkIds: [...new Set(inkIds)] } : {}),
+    detail: text(e.detail, `${at}: the detail`, 200), reason,
+  };
 });
+
+/**
+ * The extra plates a line makes (the old team's Extra Plate Qty): its typed quantity; a Pantone line one per ink chosen;
+ * else 1. A line moved from the current app keeps its quantity as its detail ("2")
+ */
+export const extraPlatesIn = (e: Pick<ExtraPlate, 'colour' | 'qty' | 'inkIds' | 'detail'>): number => {
+  if (e.qty) return e.qty;
+  if (e.colour === 'pantone' && e.inkIds?.length) return e.inkIds.length;
+  const typed = Number(String(e.detail ?? '').trim());
+  return Number.isInteger(typed) && typed >= 1 && typed <= 99 ? typed : 1;
+};
+/** A printing plate step's extra plates, every line's */
+export const extraPlatesOfStep = (extras: ExtraPlate[]): number => extras.reduce((t, e) => t + extraPlatesIn(e), 0);
 
 /** Plates per coating of a Coating Plate step, 1-9 each (the old team's popup): each one of the step's own coatings */
 export const PLATES_PER_COATING_MAX = 9;
@@ -304,15 +337,22 @@ export const checkDetails = (before: StepDetails, input: Record<string, unknown>
         extras: has('extras') ? extraCoatingOf(input.extras) : before.extras,
       };
     }
-    case 'die_drawing':
-      return {
+    case 'die_drawing': {
+      const d = {
         kind: before.kind,
         reference: has('reference') ? text(input.reference, 'The reference', 100) : before.reference,
         revisions: has('revisions') ? checkRevisions(input.revisions) : before.revisions,
         drawingType: has('drawingType') ? drawingTypeOf(input.drawingType) : before.drawingType,
       };
+      // A repeat names the earlier job whose die is used (the old team's Reference)
+      if (d.drawingType === 'repeat' && before.drawingType !== 'repeat' && !d.reference) throw new DomainError('A repeat die drawing names the earlier job its die is from (the reference)', 422);
+      return d;
+    }
     case 'foils': {
-      const d = { kind: before.kind, front: foilSideOf(input.front, before.front, 'front'), back: foilSideOf(input.back, before.back, 'back') };
+      const d = {
+        kind: before.kind, front: foilSideOf(input.front, before.front, 'front'), back: foilSideOf(input.back, before.back, 'back'),
+        ...(has('reference') ? { reference: text(input.reference, 'The reference', 100) } : before.reference !== undefined ? { reference: before.reference } : {}),
+      };
       if (!d.front.on && !d.back.on) throw new DomainError('A foils step has foils on the front, the back or both', 422);
       return d;
     }
@@ -322,6 +362,7 @@ export const checkDetails = (before: StepDetails, input: Record<string, unknown>
         mode: has('mode') ? modeOf(input.mode, 'The emboss mode') : before.mode,
         // The kinds are kept only once chosen (a step made from a Job Sheet has none: its details are as they were)
         ...(has('types') ? { types: embossTypesOf(input.types, [...embossTypes, ...(before.types ?? []).filter((t) => !embossTypes.some((a) => a.toLowerCase() === t.toLowerCase()))]) } : before.types ? { types: before.types } : {}),
+        ...(has('reference') ? { reference: text(input.reference, 'The reference', 100) } : before.reference !== undefined ? { reference: before.reference } : {}),
       };
   }
 };
@@ -339,11 +380,12 @@ export type RecipientKind = 'vendor' | 'manual';
 
 /**
  * Who a step goes to: the vendor (a supplier with the tooling role, its email) and / or typed emails, as ticked
- * (the current app's sendToVendor / sendToManual). Someone must get it, and every one ticked must have an email
- * (the current app marked it sent when no email went out)
+ * (the current app's sendToVendor / sendToManual). Every one ticked must have an email. None ticked: sent with no
+ * email and no reply link, the vendor told by phone or WhatsApp (owner 2026-12-25: the plate page has no "Goes to";
+ * it ticks the vendor only when the vendor has an email)
  */
 export const recipientsOf = (f: { sendToVendor: boolean; vendor: { name: string; email: string | null } | null; sendToManual: boolean; manualEmails: string[] }) => {
-  if (!f.sendToVendor && !f.sendToManual) throw new DomainError('Choose who it goes to: the vendor and / or manual emails', 422);
+  if (!f.sendToVendor && !f.sendToManual && !f.vendor) throw new DomainError('Choose the vendor (a supplier with the tooling role)', 422);
   const out: { email: string; kind: RecipientKind }[] = [];
   if (f.sendToVendor) {
     if (!f.vendor) throw new DomainError('Choose the vendor (a supplier with the tooling role)', 422);
@@ -437,7 +479,7 @@ export const assertKindAllows = (kind: StepKind, action: 'review' | 'tool', labe
   if (action === 'tool' && !def.tool) throw new DomainError(`A ${def.label.toLowerCase()} has no reusable tool (${label})`, 422);
 };
 
-export interface ToolCandidate { id: string; code: string; productId: string | null; artworkNumber: string | null; ups: number | null }
+export interface ToolCandidate { id: string; code: string; productId: string | null; artworkNumber: string | null; ups: number | null; condition?: string }
 export interface ReuseRow { productId: string; productName: string; designNumber: string | null; repeat: boolean }
 
 /** A tool made for this row: its product, or its design number */
@@ -454,8 +496,11 @@ export const reusableTool = (kind: ToolKind, candidates: ToolCandidate[], rows: 
   const made = candidates.filter((t) => rows.every((r) => fits(t, r)));
   const products = [...new Set(rows.map((r) => r.productName))].join(', ');
   if (!made.length) return { tool: null, why: `Repeat order, but no active ${label} is made for ${products} yet: a new one is needed` };
-  const tool = made.find((t) => t.ups === null || t.ups === ups);
-  if (!tool) return { tool: null, why: `Repeat order, but ${made[0].code} has ${made[0].ups} UPS and this prints ${ups}: a new ${label} is needed` };
+  const atUps = made.filter((t) => t.ups === null || t.ups === ups);
+  if (!atUps.length) return { tool: null, why: `Repeat order, but ${made[0].code} has ${made[0].ups} UPS and this prints ${ups}: a new ${label} is needed` };
+  // The tool cycle (0330): a damaged tool is blocked until repaired and inspected again
+  const tool = atUps.find((t) => !reuseBlockedWhy(t.code, t.condition ?? 'ready'));
+  if (!tool) return { tool: null, why: `Repeat order, but ${reuseBlockedWhy(atUps[0].code, atUps[0].condition ?? 'ready')}` };
   return { tool, why: null };
 };
 

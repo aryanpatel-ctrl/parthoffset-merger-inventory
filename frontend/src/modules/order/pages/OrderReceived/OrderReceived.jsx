@@ -3,13 +3,17 @@
 // All Paper Types, the Pending / Completed tabs, Create; columns Order No, Date, Client, Product, PO, Category, Qty,
 // Job Type, OR Status, Status; each row's actions View (the form, read-only, in a popup), Edit and Cancel.
 import { useState, useEffect } from "react";
-import { HStack, Button, Modal, ModalOverlay, ModalContent, ModalHeader, ModalCloseButton, ModalBody, Text, Box, Flex, Icon } from "@chakra-ui/react";
-import { BiGitBranch } from "react-icons/bi";
+import { HStack, Button, Modal, ModalOverlay, ModalContent, ModalHeader, ModalCloseButton, ModalBody, Text, Box, Flex, Icon, IconButton, Tooltip } from "@chakra-ui/react";
+import { BiGitBranch, BiPause, BiPlay, BiLock, BiLockOpen, BiFile } from "react-icons/bi";
+import apiClient from "../../../../api/client";
+import { ReasonDialog } from "../../../../shared/doc";
+import { useCustomToast } from "../../../../hooks/useCustomToast";
 import { useNavigate, useLocation } from "react-router-dom";
 import { useUser } from "../../../../Admin/context/UserContext";
 import { useMayEditCompleted } from "../../../../shared/roleRules";
 import CategoryPaperTypeFilters from "../../components/CategoryPaperTypeFilters";
 import StatusTabs from "../../../../shared/list/StatusTabs";
+import { RowLink } from "../../../../shared/list";
 import ListingLayout from "../../../../Admin/layouts/ListingLayout";
 import { Helmet } from "react-helmet";
 import OrderReceivedForm from "./OrderReceivedForm";
@@ -66,7 +70,51 @@ export default function OrderReceived() {
   };
 
   const [selectedRows, setSelectedRows] = useState([]);
-  const [reload] = useState(0);
+  const [reload, setReload] = useState(0);
+  // Hold / Resume, Close short / Reopen for dispatch (were on the order's page, removed 2026-12-25): the ⋮ menu's
+  const { showSuccess, showError } = useCustomToast();
+  const mayClose = Boolean(isSuperAdmin || permission?.includes("orderreceivedreport_close"));
+  const mayPlan = Boolean(isSuperAdmin || permission?.includes("jobSheetPreparation_create"));
+  const [acting, setActing] = useState(null);
+  const [actBusy, setActBusy] = useState(false);
+  const ACTS = {
+    hold: { title: (o) => `Put ${o} on hold?`, prompt: "No Job Sheet, MR or dispatch is made for it until it is resumed; what is in production goes on. Say why.", placeholder: "Why (e.g. payment overdue)", min: 5, confirm: "Put on hold", color: "orange", path: "hold", body: (t) => ({ reason: t }), done: (o) => [`On hold`, `${o} is on hold: no Job Sheet, MR or dispatch until it is resumed`] },
+    resume: { title: (o) => `Resume ${o}?`, prompt: "It may go on a Job Sheet, an MR and a dispatch again. A note is optional.", placeholder: "A note (optional)", min: 0, confirm: "Resume", color: "blue", path: "resume", body: (t) => ({ note: t }), done: (o) => ["Resumed", `${o} is resumed: it may be made and dispatched again`] },
+    close: { title: (o) => `Close ${o} short?`, prompt: "Nothing more is made or dispatched for it. What it has left in finished goods stays its own: move it to another order or write it off on Finished Goods Stock.", placeholder: "Why (e.g. the client needs no more)", min: 5, confirm: "Close short", color: "red", path: "close-short", body: (t) => ({ reason: t }), done: (o) => ["Closed short", `${o} is closed: nothing more is made or dispatched for it`] },
+    reopen: { title: (o) => `Reopen ${o} for dispatch?`, prompt: "It may go on a new Job Sheet or a new dispatch again.", placeholder: "Why (e.g. the client wants 2,000 more)", min: 5, confirm: "Reopen", color: "blue", path: "reopen-for-dispatch", body: (t) => ({ reason: t }), done: (o) => ["Reopened", `${o} is open for dispatch again`] },
+  };
+  const doAct = async (text) => {
+    const a = ACTS[acting.kind];
+    setActBusy(true);
+    try {
+      await apiClient.post(`/order-received/${acting.row._id}/${a.path}`, a.body(text));
+      const [title, message] = a.done(acting.row.orderNo);
+      showSuccess(title, message);
+      setActing(null);
+      setReload((n) => n + 1);
+    } catch (e) {
+      showError("Not done", e?.data?.message || e?.message || "Refused");
+    } finally {
+      setActBusy(false);
+    }
+  };
+  /** The row's extra ⋮ actions: what its status allows (each says what it does on hover) */
+  const rowActs = (row) => {
+    const s = String(row.orderReceivedStatus || "").toLowerCase();
+    if (row.status === 3 || s === "cancelled") return null;
+    const btn = (kind, label, icon, color, onClick) => (
+      <Tooltip key={kind} label={label} placement="top" hasArrow>
+        <IconButton aria-label={label} data-testid={`order-${kind}`} icon={icon} size="xs" variant="ghost" color={color} onClick={onClick} />
+      </Tooltip>
+    );
+    const out = [];
+    if (mayPlan && ["complete", "completed"].includes(s) && !row.onHold) out.push(btn("job-sheet", "Create Job Sheet", <BiFile size={16} />, "#0073e9", () => navigate(`/admin/job-sheet-preparation/create?fromOrder=${row._id}`)));
+    if (mayClose && ["pending", "complete", "completed"].includes(s) && !row.onHold) out.push(btn("hold", "Hold…", <BiPause size={16} />, "#DD6B20", () => setActing({ kind: "hold", row })));
+    if (mayClose && row.onHold && !row.heldWithCpo) out.push(btn("resume", "Resume…", <BiPlay size={16} />, "#0073e9", () => setActing({ kind: "resume", row })));
+    if (mayClose && ["complete", "completed"].includes(s)) out.push(btn("close-short", "Close short…", <BiLock size={16} />, "#E53E3E", () => setActing({ kind: "close", row })));
+    if (mayClose && (s === "closed" || s === "done")) out.push(btn("reopen", "Reopen for dispatch…", <BiLockOpen size={16} />, "#0073e9", () => setActing({ kind: "reopen", row })));
+    return out.length ? <>{out}</> : null;
+  };
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useState([{ columnName: "", searchType: "", searchValue: "" }]);
 
@@ -90,7 +138,8 @@ export default function OrderReceived() {
 
       <ListingLayout
         columns={[
-          { name: "Order No", value: "orderNo" },
+          // The order's page is its form (owner 2026-12-25): Order Status chosen there, its flow and history under it
+          { name: "Order No", value: "orderNo", render: (row) => (row._id ? <RowLink to={`/admin/order-received/update/${row._id}`}>{row.orderNo}</RowLink> : row.orderNo) },
           { name: "Date", value: "date", render: (row) => formatDate(row.date) },
           { name: "Client", value: ["client", "clientName"] },
           {
@@ -171,11 +220,20 @@ export default function OrderReceived() {
           // Once an order moves past "pending", cancelling needs the right to change a completed order
           return String(row.orderReceivedStatus || "").toLowerCase() !== "pending";
         }}
+        extraActionsInMenu={true}
+        renderExtraActions={rowActs}
         ViewComponent={OrderReceivedForm}
         viewPermission={true}
         moduleName="orderReceived"
       />
 
+      {acting && (
+        <ReasonDialog
+          isOpen={!!acting} title={ACTS[acting.kind].title(acting.row.orderNo)} prompt={ACTS[acting.kind].prompt}
+          placeholder={ACTS[acting.kind].placeholder} minLength={ACTS[acting.kind].min} confirmLabel={ACTS[acting.kind].confirm}
+          colorScheme={ACTS[acting.kind].color} closeLabel="Not now" busy={actBusy} onConfirm={doAct} onClose={() => setActing(null)}
+        />
+      )}
       {/* Modal 1: Job Type Choice Modal */}
       <Modal isOpen={isJobTypeModalOpen} onClose={() => { setIsJobTypeModalOpen(false); }} isCentered size="md">
         <ModalOverlay bg="blackAlpha.600" backdropFilter="blur(4px)" />

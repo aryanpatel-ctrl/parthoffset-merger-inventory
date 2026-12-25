@@ -48,8 +48,11 @@ export const DISPLAY_WORDS = {
   artwork: { pending: 'Pending', approval_pending: 'Approval Pending', approved: 'Approved', correction_required: 'Correction Required', rejected: 'Rejected', cancelled: 'Cancelled' },
   // Job Sheets (jobSheetStatus; its download writes Complete / Pending)
   jobSheet: { pending: 'Pending', complete: 'Complete', cancelled: 'Cancelled' },
-  // Job Cards (jobCardStatus; manufacturing-erp-flow.md F2–F5)
-  jobCard: { open: 'Open', not_started: 'Not started', in_process: 'In process', stopped: 'Stopped', completed: 'Completed', closed: 'Closed', cancelled: 'Cancelled' },
+  // MRs (mrStatus); partly_rejected: the list's stage for a rejected line waiting for the requester (its pill)
+  mr: {
+    draft: 'Draft', pending_approval: 'Pending Approval', under_review: 'Under Review', approved: 'Approved', rejected: 'Rejected', fulfilled: 'Fulfilled', closed: 'Closed',
+    cancelled: 'Cancelled', partly_rejected: 'Partly Rejected',
+  },
   // A process step as its screens show it (plateStatus: Not Sent, Sent to Vendor, Viewed, Vendor Response Received …)
   // The die drawing's type (owner decision 2026-10-31: auto / manual)
   dieDrawingType: { auto: 'Auto', manual: 'Manual' },
@@ -57,13 +60,8 @@ export const DISPLAY_WORDS = {
     pending: 'Not Sent', draft: 'Not Sent', sent: 'Sent to Vendor', viewed: 'Viewed', responded: 'Vendor Response Received', correction_required: 'Need Corrections',
     rejected: 'Rejected', approved: 'Approved', done: 'Done', reused: 'Reused', cancelled: 'Cancelled',
   },
-  // MRs (mrStatus); partly_rejected: the list's stage for a rejected line waiting for the requester (its pill)
-  mr: {
-    draft: 'Draft', pending_approval: 'Pending Approval', under_review: 'Under Review', approved: 'Approved', rejected: 'Rejected', fulfilled: 'Fulfilled', closed: 'Closed',
-    cancelled: 'Cancelled', partly_rejected: 'Partly Rejected',
-  },
-  // Where an MR's need comes from (origin job_card / advance_purchase, mrType supplementary, isReorder: "Re-order")
-  mrType: { job: 'Job Card', advance: 'Advance Purchase', supplementary: 'Supplementary', reorder: 'Re-order' },
+  // Where an MR's need comes from (origin job / advance_purchase, mrType supplementary, isReorder: "Re-order")
+  mrType: { job: 'Job', advance: 'Advance Purchase', supplementary: 'Supplementary', reorder: 'Re-order' },
   // The MR Review queue's tabs (its review words)
   mrReview: { pending: 'Pending Review', in_process: 'In Process', approved: 'Approved', rejected: 'Rejected', ended: 'Ended' },
   // RFQs (rfqStatus); a sent RFQ's words come from its quotes (rfqWord); closed: its review sent for PO (po_generated)

@@ -157,8 +157,6 @@ export const materialRequisitionService = {
   getDropdownForPO: async () => apiClient.get(ENDPOINTS.MATERIAL_REQUISITION.DROPDOWN_FOR_PO),
   getApproved: async () => apiClient.get(ENDPOINTS.MATERIAL_REQUISITION.APPROVED),
   getByJobCard: async (jobCardId) => apiClient.get(ENDPOINTS.MATERIAL_REQUISITION.BY_JOB_CARD(jobCardId)),
-  // A Job Card's material lines as the server builds them (paper named + linked to its master, inks)
-  jobCardLines: async (jobCardId, options) => apiClient.get(`/inventory/material-requisition/job-card-lines/${jobCardId}`, options),
   submit: async (id) => apiClient.post(ENDPOINTS.MATERIAL_REQUISITION.SUBMIT(id)),
   // data: { comment } (required by the backend)
   approve: async (id, data = {}) => apiClient.post(ENDPOINTS.MATERIAL_REQUISITION.APPROVE(id), data),
@@ -194,11 +192,6 @@ export const materialRequisitionService = {
   shortfallSourcing: async (id, options) => apiClient.get(`${ENDPOINTS.MATERIAL_REQUISITION.DETAIL(id)}/shortfall-sourcing`, options),
   // The earlier RFQ in full (why, who was asked, every quote, what was decided, what happened after) for Create RFQ
   earlierRfq: async (id, options) => apiClient.get(`${ENDPOINTS.MATERIAL_REQUISITION.DETAIL(id)}/earlier-rfq`, options),
-  // The sales order grew (SOB page): what the Job Card / MR lack, and "Create supplementary MR" (2026-10-23)
-  orderIncrease: async (sobId, options) => apiClient.get(`/inventory/material-requisition/order-increase/${sobId}`, options),
-  // expected: what the panel showed ({ mode, to, extraSheets }); the server refuses when it has changed meanwhile
-  applyOrderIncrease: async (sobId, expected) => apiClient.post(`/inventory/material-requisition/order-increase/${sobId}`, expected ? { expected } : {}),
-  undoOrderIncrease: async (sobId) => apiClient.post(`/inventory/material-requisition/order-increase/${sobId}/undo`),
   // { onHand, reserved, free, reservedFor } of one item; free = not reserved for open Job Card MRs
   // Close an approved MR whose remaining quantity is no longer needed / re-open it
   close: async (id, data) => apiClient.post(ENDPOINTS.MATERIAL_REQUISITION.CLOSE(id), data),

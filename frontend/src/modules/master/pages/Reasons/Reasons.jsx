@@ -9,7 +9,7 @@ import { CustomButton, CustomFormLabel, CustomSelect } from "../../../../shared/
 import apiClient from "../../../../api/client";
 import { useCustomToast } from "../../../../hooks/useCustomToast";
 import { usePermission } from "../../../../hooks/usePermission";
-import { StatusBadge, StatusTabs } from "../../../manufacturing/components/JobSheetParts";
+import { StatusBadge, StatusTabs } from "../../../../shared/list/StatusParts";
 
 const PATH = "/inventory/reasons";
 const small = { height: "1.25rem", fontSize: "0.7rem" };

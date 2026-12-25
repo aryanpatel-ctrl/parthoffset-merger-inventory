@@ -6,7 +6,7 @@ import { usePermission } from "../../../../hooks/usePermission";
 import { ReasonDialog } from "../../../../shared/doc";
 import { useDocAction } from "../../../../shared/doc/useFlowDoc";
 import { ErpCard, ErpGrid, ErpPageHead, ErpSection } from "../../../../shared/erp";
-import FieldsDialog from "../../../manufacturing/components/FieldsDialog";
+import FieldsDialog from "../../../../shared/erp/FieldsDialog";
 import useInventoryEnums from "../../../inventory/hooks/useInventoryEnums";
 
 const PATH = "/inventory/unit-conversions";

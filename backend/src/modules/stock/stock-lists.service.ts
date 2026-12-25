@@ -127,10 +127,9 @@ export class StockListsService {
     const mr = materialRequisitions;
     const q = searchOf(query.q);
     const itemIds = idsOf(query.itemId, 'item');
-    // The MR list is one list (owner 2026-11-11): every MR made directly and every Job Card's MR (its demand, made by the
-    // Job Card's Create MR); purchase requisitions (kinds: prq) are a view of their own. Inventory › Review (kinds: review)
-    // takes them all, item by item. Pickers that issue or order ask for every kind (allKinds)
-    const kinds = query.allKinds ? undefined : inArray(documents.docType, query.kinds === 'review' ? ['MR', 'PRQ', 'JMD'] : query.kinds === 'prq' ? ['PRQ'] : ['MR', 'JMD']);
+    // The MR list is one list (owner 2026-11-11): every MR; purchase requisitions (kinds: prq) are a view of their own.
+    // Inventory › Review (kinds: review) takes them all, item by item. Pickers that issue or order ask for every kind (allKinds)
+    const kinds = query.allKinds ? undefined : inArray(documents.docType, query.kinds === 'review' ? ['MR', 'PRQ'] : query.kinds === 'prq' ? ['PRQ'] : ['MR']);
     const jobNo = sql<string | null>`(select jd.number from documents jd where jd.id = ${qualified(mr.jobDocId)})`;
     // A rejected line the requester has not accepted yet: the MR is under Rejected ("Partly rejected") until then
     const rejectedOpen = sql`exists (select 1 from mr_lines l where l.mr_id = ${qualified(mr.id)} and l.decision = 'rejected' and l.rejection_accepted_at is null)`;

@@ -64,7 +64,13 @@ export class SuppliersService {
     private readonly priceLists: PriceListsService,
   ) {}
 
-  private values(input: SupplierInput) {
+  /**
+   * A supplier's values, checked. On an edit (changed given) a phone, email or PIN code is checked only when the edit
+   * changes it: an imported one the old app took (two numbers in one field…) doesn't block another change (2026-12-25:
+   * paper added to the paper suppliers' item types was refused for their old phone numbers)
+   */
+  private values(input: SupplierInput, changed?: (field: keyof SupplierInput) => boolean) {
+    const check = (field: keyof SupplierInput) => !changed || changed(field);
     const name = input.name?.trim();
     if (!name) throw new DomainError('A supplier needs a name', 422);
     const registration = (input.gstRegistrationType || 'registered') as (typeof REGISTRATION)[number];
@@ -82,10 +88,10 @@ export class SuppliersService {
       pan = panOf(gstin);
     }
     // The same email and phone rules as clients (common/fields)
-    for (const [field, value] of [['email', input.email], ['contact email', input.contactEmail]] as const) checkEmail(opt(value), field);
-    for (const [field, value] of [['phone', input.phone], ['contact phone', input.contactPhone], ['WhatsApp number', input.whatsappNumber]] as const) checkPhone(opt(value), field);
+    for (const [field, key] of [['email', 'email'], ['contact email', 'contactEmail']] as const) if (check(key)) checkEmail(opt(input[key]), field);
+    for (const [field, key] of [['phone', 'phone'], ['contact phone', 'contactPhone'], ['WhatsApp number', 'whatsappNumber']] as const) if (check(key)) checkPhone(opt(input[key]), field);
     const pincode = opt(input.pincode);
-    if (pincode && (input.country ?? 'India') === 'India' && !/^[1-9][0-9]{5}$/.test(pincode)) throw new DomainError(`Not a valid PIN code: ${pincode}`, 422);
+    if (check('pincode') && pincode && (input.country ?? 'India') === 'India' && !/^[1-9][0-9]{5}$/.test(pincode)) throw new DomainError(`Not a valid PIN code: ${pincode}`, 422);
     const itemTypes = [...new Set((input.itemTypes ?? []).map((t) => purchasedItemTypeOf(t)))];
     return {
       name, mailingName: opt(input.mailingName), gstRegistrationType: registration, gstin, pan, stateCode: gstin ? stateCodeOf(gstin) : null,
@@ -143,7 +149,7 @@ export class SuppliersService {
     const before = await this.get(ctx, id);
     if (input.code && input.code.trim().toUpperCase() !== before.code) throw new DomainError('A supplier\'s code can\'t change', 422);
     const v = {
-      ...this.values({ ...before, ...input }),
+      ...this.values({ ...before, ...input } as SupplierInput, (field) => input[field] !== undefined && input[field] !== (before as unknown as SupplierInput)[field]),
       defaultPriceListId: input.defaultPriceListId === undefined ? before.defaultPriceListId : await this.priceLists.assertDefault(ctx, input.defaultPriceListId, 'buying', before.defaultPriceListId),
     };
     v.paymentTerms = await this.termsOf(ctx, v.paymentTerms, before.paymentTerms);

@@ -1,7 +1,7 @@
 /**
  * The dashboard on the database: the order flow's pending and total per stage, orders per day, categories, order
  * modes and top clients, the ArtWork split, process steps per kind, the inventory counts (MRs waiting for review,
- * RFQs, POs open / overdue / on hold, GRNs in QC, low stock, adjustments) and dispatch (ready, drafts); each within
+ * RFQs, POs open / overdue / on hold, GRNs in QC, low stock, adjustments) and dispatch (ready: its pieces in finished goods; drafts); each within
  * the plants the caller may read that document in, left out without the right; behind dashboard_read; it never
  * writes (a read-only transaction). The current app's three older calls (summary-counts, chart-stats,
  * process-approval-stats) in its shapes over the same figures.
@@ -28,12 +28,11 @@ import { OrderModesService } from '../src/modules/masters/order-modes.service';
 import { PaperTypesService } from '../src/modules/masters/paper-types.service';
 import { ProductsService } from '../src/modules/masters/products.service';
 import { SuppliersService } from '../src/modules/masters/suppliers.service';
-import { JobCardService } from '../src/modules/production/job-card.service';
-import { jobComplete } from './fixtures/jobs';
 import { JobSheetService } from '../src/modules/production/job-sheet.service';
 import { OrderFlowService } from '../src/modules/sales/order-flow.service';
 import { OrderInput, OrdersService } from '../src/modules/sales/orders.service';
 import { SobService } from '../src/modules/sales/sob.service';
+import { StockLedgerService } from '../src/modules/stock/stock-ledger.service';
 import { startApp } from './helpers';
 import { allowInvariantBreaks } from './invariants';
 
@@ -132,7 +131,7 @@ beforeEach(async () => {
   }
   t = { tenantId, ...made, users };
 
-  // An order made all the way to a complete Job Card (ready to dispatch); one pending at Ahmedabad, one at Vapi
+  // An order made to its completed Job Sheet, its pieces in finished goods (ready to dispatch); one pending at Ahmedabad, one at Vapi
   const done = await order({ quantity: 10000 });
   const { sheetId, aw } = await inT(async (ctx) => {
     const { sob } = await app.get(OrderFlowService).completeOrder(ctx, done.id);
@@ -140,10 +139,13 @@ beforeEach(async () => {
     await app.get(OrderFlowService).completeSob(ctx, sob.id);
     const aw = (await app.get(DocumentService).flow(ctx, sob.id)).find((f) => f.depth === 1 && f.docType === 'AW')?.id as string;
     await ctx.tx.execute(`update documents set status = 'approved' where id = '${aw}'` as never);
+    await ctx.tx.execute(`update artworks set locked_at = now() where id = '${aw}'` as never);
     const sheet = await app.get(JobSheetService).create(ctx, { plantId: t.ahd, paperItemId: t.paper, paperCut: 2, wastage: 100, frontImageUrl: 'https://files.example/front.png', rows: [{ artworkId: aw, ups: 4, productionQty: 10000 }] });
     await app.get(JobSheetService).complete(ctx, sheet.id, NO_PDF);
-    const card = await app.get(JobCardService).generate(ctx, { jobSheetId: sheet.id });
-    await jobComplete(app, ctx, card.id);
+    const fg = (await app.get(OrgService).manufacturingPlaces(ctx, t.ahd)).fg;
+    const [p] = (await owner.query('select p.id, p.name, p.status from products p where p.id = $1', [t.product])).rows;
+    const item = await app.get(ItemsService).finishedFor(ctx, p);
+    await app.get(StockLedgerService).post(ctx, { idempotencyKey: `TEST-FG:${done.id}`, lines: [{ movementType: 'production_receipt', itemId: item.id, storageLocationId: fg.id, stockType: 'unrestricted' as const, specialStock: 'order' as const, specialRef: done.id, batch: sheet.number as string, quantity: 10000, rate: 1 }] }, { fromDocument: true });
     return { sheetId: sheet.id, aw };
   });
   await order({ productId: t.product2, quantity: 500 });
@@ -180,8 +182,8 @@ describe('the dashboard summary', () => {
     expect([res.status, res.message]).toEqual([true, 'Dashboard summary fetched successfully']);
     expect(res.data).toMatchObject({
       timeZone: 'Asia/Kolkata', today: today(),
-      pending: { orderReceived: 2, salesOrderBooking: 0, artwork: 0, jobsheet: 0, jobcard: 0 },
-      total: { orderReceived: 3, salesOrderBooking: 1, artwork: 1, jobsheet: 1, jobcard: 1 },
+      pending: { orderReceived: 2, salesOrderBooking: 0, artwork: 0, jobsheet: 0 },
+      total: { orderReceived: 3, salesOrderBooking: 1, artwork: 1, jobsheet: 1 },
       ordersDaily: [{ date: today(), received: 3, completed: 1 }],
       categories: { labels: ['Box'], data: [3] },
       orderModes: { labels: ['EMail', 'Courier'], data: [2, 1] },
@@ -202,7 +204,7 @@ describe('the dashboard summary', () => {
   test('each figure within the plants the caller may read it in; left out without the right; behind dashboard_read', async () => {
     const m = (await summary('manager')).data;
     expect([m.pending, m.total.orderReceived, m.ordersDaily, m.orderModes, m.topClients.map((c: { name: string }) => c.name)]).toEqual([
-      { orderReceived: 1, salesOrderBooking: 0, artwork: 0, jobsheet: 0, jobcard: 0 }, 2, [{ date: today(), received: 2, completed: 1 }], { labels: ['EMail'], data: [2] }, ['Acme Pharma Ltd'],
+      { orderReceived: 1, salesOrderBooking: 0, artwork: 0, jobsheet: 0 }, 2, [{ date: today(), received: 2, completed: 1 }], { labels: ['EMail'], data: [2] }, ['Acme Pharma Ltd'],
     ]);
     // Only the printing plate's right: the other kinds left out. The plate sent to its vendor counts complete, as the old
     // team's dashboard (owner 2026-12-21), and is still with the vendor
@@ -214,7 +216,7 @@ describe('the dashboard summary', () => {
     expect(m.dispatch).toEqual({ readyToDispatch: 1, drafts: 1 });
 
     const s = (await summary('store', '?tz=Mars/Base')).data;
-    expect([s.timeZone, s.pending.orderReceived, s.total.jobcard, s.ordersDaily, s.artworkStats, s.processApproval, s.inventory.mrWaitingForReview, s.inventory.purchaseOrders, s.inventory.lowStock, s.dispatch])
+    expect([s.timeZone, s.pending.orderReceived, s.total.jobsheet, s.ordersDaily, s.artworkStats, s.processApproval, s.inventory.mrWaitingForReview, s.inventory.purchaseOrders, s.inventory.lowStock, s.dispatch])
       .toEqual(['Asia/Kolkata', null, null, null, null, null, 1, null, null, null]);
     // The tenant's day (masters.time_zone), whatever zone the browser sends
     expect((await summary('admin', '?tz=Europe/London')).data.timeZone).toBe('Asia/Kolkata');
@@ -260,8 +262,8 @@ describe('the current app\'s three dashboard calls (its dashboard page reads the
     expect(await get('admin', 'summary-counts')).toEqual({
       status: true, message: 'Summary counts fetched successfully',
       data: {
-        pendingItems: { orderReceived: 2, salesOrderBooking: 0, artwork: 0, jobsheet: 0, jobcard: 0 },
-        totalItems: { orderReceived: 3, salesOrderBooking: 1, artwork: 1, jobsheet: 1, jobcard: 1, completedOrders: 1 },
+        pendingItems: { orderReceived: 2, salesOrderBooking: 0, artwork: 0, jobsheet: 0 },
+        totalItems: { orderReceived: 3, salesOrderBooking: 1, artwork: 1, jobsheet: 1, completedOrders: 1 },
       },
     });
     const charts = await get('admin', 'chart-stats');
@@ -287,8 +289,8 @@ describe('the current app\'s three dashboard calls (its dashboard page reads the
 
   test('each within the caller\'s plants, left out without the right; behind dashboard_read', async () => {
     expect((await get('manager', 'summary-counts')).data).toEqual({
-      pendingItems: { orderReceived: 1, salesOrderBooking: 0, artwork: 0, jobsheet: 0, jobcard: 0 },
-      totalItems: { orderReceived: 2, salesOrderBooking: 1, artwork: 1, jobsheet: 1, jobcard: 1, completedOrders: 1 },
+      pendingItems: { orderReceived: 1, salesOrderBooking: 0, artwork: 0, jobsheet: 0 },
+      totalItems: { orderReceived: 2, salesOrderBooking: 1, artwork: 1, jobsheet: 1, completedOrders: 1 },
     });
     expect((await get('manager', 'chart-stats')).data.topClients.map((c: { label: string; width: number }) => [c.label, c.width])).toEqual([['Acme Pharma Ltd', 100]]);
     expect((await get('manager', 'process-approval-stats')).data).toEqual({
@@ -296,8 +298,8 @@ describe('the current app\'s three dashboard calls (its dashboard page reads the
       draft: [null, null, null, 0, null],
     });
     expect((await get('store', 'summary-counts')).data).toEqual({
-      pendingItems: { orderReceived: null, salesOrderBooking: null, artwork: null, jobsheet: null, jobcard: null },
-      totalItems: { orderReceived: null, salesOrderBooking: null, artwork: null, jobsheet: null, jobcard: null, completedOrders: null },
+      pendingItems: { orderReceived: null, salesOrderBooking: null, artwork: null, jobsheet: null },
+      totalItems: { orderReceived: null, salesOrderBooking: null, artwork: null, jobsheet: null, completedOrders: null },
     });
     expect((await get('store', 'chart-stats')).data).toEqual({ categoryData: null, orderModeStats: null, artworkStats: null, topClients: null, ordersDaily: null, monthly: null });
     expect((await get('store', 'process-approval-stats')).data).toBeNull();

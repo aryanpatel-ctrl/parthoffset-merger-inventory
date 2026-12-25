@@ -9,7 +9,7 @@ import { usePermission } from "../../../hooks/usePermission";
 import { useDocAction } from "../../../shared/doc/useFlowDoc";
 import { formatDate, formatNumber } from "../../../shared/doc/format.js";
 import ErpDialog from "../../../shared/erp/ErpDialog";
-import { StatusBadge, StatusTabs } from "../../manufacturing/components/JobSheetParts";
+import { StatusBadge, StatusTabs } from "../../../shared/list/StatusParts";
 
 const TABS = {
   all: { label: "All", color: "#275B9B", statuses: ["active", "inactive"] },

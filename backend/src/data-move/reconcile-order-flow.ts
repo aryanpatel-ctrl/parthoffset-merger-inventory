@@ -2,7 +2,7 @@ import { Doc, refId, text } from './core';
 import type { Check, CheckCtx } from './reconcile';
 import { FULLY_DISPATCHED } from './steps/receiving-stock';
 import { presence } from './reconcile-checks';
-import { finishedAtMove, FLOW, flowNumber, flowStatus, inconsistentChains } from './steps/order-flow';
+import { FLOW, flowNumber, flowStatus, inconsistentChains } from './steps/order-flow';
 
 /**
  * The order flow, the current app against the platform: every document there once (registry and its own table) with
@@ -32,8 +32,7 @@ const documentsOf = async (c: CheckCtx, coll: string, table: string) => {
     same(c, `${at}: number`, flowNumber(c.move, coll, d), r.number);
     const s = flowStatus(coll, d);
     // An order dispatched in full is closed at the move (lead, 2026-11-01), as the platform's dispatch closes it
-    // So is an open Job Card the factory has finished (owner 2026-11-05)
-    const want = (coll === 'orderreceiveds' && s.status === 'complete' && closed.has(c.id(coll, d._id)) && 'closed') || (coll === 'jobcardgenerates' && finishedAtMove(c.move, d) && 'completed') || (s.status ?? s.problem);
+    const want = (coll === 'orderreceiveds' && s.status === 'complete' && closed.has(c.id(coll, d._id)) && 'closed') || (s.status ?? s.problem);
     same(c, `${at}: status`, want, r.status);
     const own = rows.get(c.id(coll, d._id));
     if (own && s.status === 'cancelled' && !text(own.cancel_reason)) c.diff(`${at}: cancel reason`, s.cancelReason, own.cancel_reason);
@@ -136,33 +135,10 @@ export const orderFlowChecks: Check[] = [
     },
   },
   {
-    name: 'order flow: Job Cards',
-    run: async (c) => {
-      const { docs, rows } = await documentsOf(c, 'jobcardgenerates', 'job_cards');
-      const produced = await linksTo(c, 'produced_as');
-      // Each card's rows (job_card_rows)
-      const rowCount = new Map((await c.q<{ card_id: string; n: number }>('select card_id, count(*)::int as n from job_card_rows group by card_id')).map((x) => [x.card_id, x.n]));
-      for (const card of docs) {
-        const id = c.id('jobcardgenerates', card._id);
-        const r = rows.get(id);
-        if (!r) continue;
-        const at = `Job Card ${flowNumber(c.move, 'jobcardgenerates', card)}`;
-        const sheet = c.id('jobsheetpreparations', refId(card.jobCardNo));
-        same(c, `${at}: Job Sheet`, sheet, r.sheet_id);
-        same(c, `${at}: sheet quantity`, n(card.jobSheetQuantity), r.sheet_quantity);
-        same(c, `${at}: wastage`, n(card.wastage) ?? 0, r.wastage);
-        same(c, `${at}: paper cut`, n(card.paperCut) ?? 1, r.paper_cut);
-        same(c, `${at}: paper sheets`, n(card.paperSheetQty) ?? n(card.totalSheet), r.paper_sheets);
-        same(c, `${at}: rows`, (card.artWorkDetails ?? []).length, rowCount.get(id) ?? 0);
-        if (!produced(sheet, id)) c.diff(`${at}: flow`, 'Job Sheet → Job Card (produced_as)', 'missing');
-      }
-    },
-  },
-  {
     name: 'order flow: numbers once',
     run: async (c) => {
       const twice = await c.q<{ doc_type: string; number: string; n: string }>(
-        `select doc_type, number, count(*) as n from documents where doc_type in ('OR', 'SOB', 'AW', 'JS', 'JC') and number is not null group by doc_type, number having count(*) > 1`);
+        `select doc_type, number, count(*) as n from documents where doc_type in ('OR', 'SOB', 'AW', 'JS') and number is not null group by doc_type, number having count(*) > 1`);
       c.compared();
       for (const t of twice) c.diff(`${t.doc_type} ${t.number}`, 'once', `${t.n} times`);
     },

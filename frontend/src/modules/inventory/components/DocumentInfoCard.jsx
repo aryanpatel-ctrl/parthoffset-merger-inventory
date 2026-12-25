@@ -182,26 +182,12 @@ const DocumentInfoCard = ({
     }
   };
 
-  // Helper to safely get job card number from nested structure
-  const getJobCardNumber = (jobCard) => {
-    if (!jobCard) return null;
-    // Structure: jobCard (JobCardGenerate) -> jobCardNo (JobSheetPreparation) -> jobCardNo (string)
-    if (typeof jobCard.jobCardNo === "object" && jobCard.jobCardNo?.jobCardNo) {
-      return jobCard.jobCardNo.jobCardNo;
-    }
-    if (typeof jobCard.jobCardNo === "string") {
-      return jobCard.jobCardNo;
-    }
-    return null;
-  };
-
   // Default fields based on document type
   const getDefaultFields = () => {
     switch (docType) {
       case "mr":
         return [
-          { label: "Job Card", value: getJobCardNumber(document.jobCard), isLink: !!document.jobCard },
-          { label: "Customer", value: document.customerName || document.jobCard?.customerName },
+          { label: "Customer", value: document.customerName },
           { label: "Raised By", value: document.requestedBy?.name || document.createdBy?.name },
           { label: "Required By", value: formatDate(document.requiredDate)?.split(",")[0] },
           { label: "Urgency", type: "urgency" },
@@ -231,9 +217,15 @@ const DocumentInfoCard = ({
           { label: "Received By", value: document.receivedBy?.name || document.createdBy?.name },
         ];
       case "issue":
+        // A work order operation's slip (owner 2026-12-25): what it is for, nothing more
+        if (document.workOrder) return [
+          { label: "Work Order", value: document.workOrder.number, isLink: true },
+          { label: "Operation", value: `${document.workOrder.seq} ${document.workOrder.operation}` },
+          { label: "Runs on", value: [document.workOrder.runsOn, document.workOrder.day && formatDate(document.workOrder.day)?.split(",")[0], document.workOrder.shift].filter(Boolean).join(" · ") || "—" },
+          { label: "Issued By", value: document.issuedBy?.name || document.createdBy?.name },
+        ];
         return [
           { label: "Linked MRN", value: document.materialRequisition?.requisitionNo, isLink: !!document.materialRequisition },
-          { label: "Job Card", value: getJobCardNumber(document.jobCard), isLink: !!document.jobCard },
           { label: "Department", value: document.department?.name || document.departmentName },
           { label: "Issue Date", value: formatDate(document.issueDate)?.split(",")[0] },
           { label: "Issued By", value: document.issuedBy?.name || document.createdBy?.name },

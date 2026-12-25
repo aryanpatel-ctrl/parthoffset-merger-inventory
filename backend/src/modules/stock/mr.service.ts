@@ -337,6 +337,38 @@ export class MrService {
     return back.length;
   }
 
+  /**
+   * A stock MR made from the Buying List for what approved jobs are short of (floor items, PDF page 19: the work order
+   * tag): each of its lines pegged to those job lines, in their hold order, for what each is short now. Its goods,
+   * received, are then theirs (held for them even when the reviewer chose to buy rather than take stock), and its PO
+   * says which work order they are for. What it buys over their shortage stays plain stock
+   */
+  async pegForJobs(ctx: Ctx, mrId: string, lineIds: string[]) {
+    const mr = await this.get(ctx, mrId);
+    if (mr.mrType !== 'advance' || !lineIds.length) return;
+    const pegs: { supplyLineId: string; demandLineId: string; seq: number; quantity: number }[] = [];
+    for (const line of mr.lines.filter((l) => lineIds.includes(l.id))) {
+      const { demands, reserved } = await this.reservations.allocation(ctx, line.itemId, mr.plantId);
+      const live = demands.filter((d) => !d.ownOnly);
+      if (!live.length) continue;
+      // What other lines already bring them and has not come yet (what came is their own goods, held above)
+      const before = (await ctx.tx.execute<{ id: string; q: string }>(sql`
+        select demand_line_id as id, sum(quantity) as q from mr_line_pegs where demand_line_id in ${live.map((d) => d.lineId)} group by 1`)).rows;
+      const coming = new Map(before.map((r) => [r.id, Number(r.q)]));
+      let left = line.quantity;
+      let seq = 0;
+      for (const d of live) {
+        const short = roundTo(d.quantity - (reserved.get(d.lineId) ?? 0) - Math.max(0, (coming.get(d.lineId) ?? 0) - d.own), 3);
+        const give = roundTo(Math.min(left, short), 3);
+        if (give <= 0) continue;
+        pegs.push({ supplyLineId: line.id, demandLineId: d.lineId, seq: ++seq, quantity: give });
+        left = roundTo(left - give, 3);
+        if (left <= 0) break;
+      }
+    }
+    await this.pegSupply(ctx, pegs);
+  }
+
   async pegSupply(ctx: Ctx, pegs: { supplyLineId: string; demandLineId: string; seq: number; quantity: number }[]) {
     if (!pegs.length) return;
     const still = new Set((await ctx.tx.select({ id: mrLines.id }).from(mrLines).where(inArray(mrLines.id, pegs.map((x) => x.demandLineId)))).map((r) => r.id));
@@ -930,7 +962,7 @@ export class MrService {
   /** A job's demand follows its calculation: nobody edits, reviews, sends back, closes or cancels it as an MR */
   private async assertNotDemand(ctx: Ctx, mrId: string) {
     const [row] = await ctx.tx.select({ systemDemand: materialRequisitions.systemDemand }).from(materialRequisitions).where(eq(materialRequisitions.id, mrId)).limit(1);
-    if (row?.systemDemand) throw new DomainError(`${(await this.docs.get(ctx, mrId)).label} is a job's demand: it follows the job's calculation and moves with its Job Card`, 409);
+    if (row?.systemDemand) throw new DomainError(`${(await this.docs.get(ctx, mrId)).label} is a job's demand: it follows the job's calculation and moves with the job`, 409);
   }
 
   /**
@@ -1132,7 +1164,7 @@ export class MrService {
     const line = mr.lines.find((l) => l.id === lineId);
     if (!line) throw new DomainError('That line is not on this MR', 404);
     if (roundTo(stockQty - line.stillToIssue, 3) > 0) throw new DomainError(`Line ${line.lineNo} of ${mr.number} needs only ${line.stillToIssue} ${line.uom} more: this return of ${stockQty} can't be cancelled`, 409);
-    if (mr.jobDocId) await this.jobHooks.issuing(ctx, (await this.docs.get(ctx, mr.jobDocId)).docType, { mrNumber: mr.number as string, jobDocId: mr.jobDocId });
+    if (mr.jobDocId) await this.jobHooks.issuing(ctx, (await this.docs.get(ctx, mr.jobDocId)).docType, { mrNumber: mr.number as string, jobDocId: mr.jobDocId, mrLineIds: [lineId] });
   }
 
   /** Issue stock to an approved MR line: from its own reservation and free stock, never more than it still needs */
@@ -1152,7 +1184,7 @@ export class MrService {
     units.assertQuantity(input.quantity, units.of(input.uom || line.uom), `Line ${line.lineNo}`);
     const asked = units.round(await this.items.toStockUnits(ctx, line.itemId, input.quantity, input.uom || line.uom), line.uom);
     if (roundTo(asked - line.issueRoom, 3) > 0) throw new DomainError(`Line ${line.lineNo} needs only ${line.stillToIssue} ${line.uom} more${line.issueRoom > line.stillToIssue ? ` (${line.issueRoom} with the over-issue allowance)` : ''} (${asked} asked)`, 422);
-    const way = mr.jobDocId ? await this.jobHooks.issuing(ctx, (await this.docs.get(ctx, mr.jobDocId)).docType, { mrNumber: mr.number as string, jobDocId: mr.jobDocId }) : { intoWip: false };
+    const way = mr.jobDocId ? await this.jobHooks.issuing(ctx, (await this.docs.get(ctx, mr.jobDocId)).docType, { mrNumber: mr.number as string, jobDocId: mr.jobDocId, mrLineIds: [input.lineId] }) : { intoWip: false };
     // Into the job's work in process (manufacturing F3; ERPNext: Material Transfer for Manufacture, SAP 311 to the order):
     // its own lots at the plant's WIP, still stock until a step uses it; else plainly out of the store (SAP 261)
     // Floor stock used at a job's step (manufacturing F4, D4): plainly out of the Production Floor, never into the WIP
@@ -1178,6 +1210,24 @@ export class MrService {
   }
 
   /**
+   * A floor item supplied to a job worker on a job work order's challan (owner 2026-12-25; ERPNext: Send to
+   * Subcontractor, SAP 541 supplied): issued on its line as it leaves the floor, never more than the line has room for;
+   * what comes back unused is taken back on the line (takeReturn). The posting (naming the line) is the caller's
+   */
+  async countSupplied(ctx: Ctx, mrId: string, lineId: string, stockQty: number, act: string) {
+    await this.lock(ctx, mrId);
+    const mr = await this.get(ctx, mrId);
+    const line = mr.lines.find((l) => l.id === lineId);
+    if (!line) throw new DomainError('That line is not on this MR', 404);
+    if (mr.status !== 'approved' || line.decision !== 'approved') throw new DomainError(`${mr.number} is ${mr.status.replace(/_/g, ' ')}: line ${line.lineNo} can't be issued to the job worker`, 409);
+    if (!(stockQty > 0)) return;
+    if (roundTo(stockQty - line.issueRoom, 3) > 0) throw new DomainError(`"${line.itemName}": only ${line.issueRoom} ${line.uom} more of it ${line.issueRoom === 1 ? 'is' : 'are'} planned for the job (${stockQty} to the job worker): ask for extra (Extra material) first`, 422);
+    await this.holds.touch(ctx, [{ itemId: line.itemId, plantId: mr.plantId }], { kind: 'issued', act, lineIds: [line.id] });
+    await ctx.tx.update(mrLines).set({ issuedQty: sql`${mrLines.issuedQty} + ${stockQty}` }).where(eq(mrLines.id, line.id));
+    await this.fulfilIfDone(ctx, mr.id);
+  }
+
+  /**
    * Stock back from the floor on a line (SAP 262: the reservation's withdrawn quantity goes down): what it still needs
    * grows again, its reservation with it; a fulfilled MR is approved again (it waits for that stock again). The
    * posting is the caller's (the issue slip's return)
@@ -1193,6 +1243,44 @@ export class MrService {
     await ctx.tx.update(mrLines).set({ issuedQty: sql`${mrLines.issuedQty} - ${stockQty}`, issuedOwnQty: sql`greatest(0, ${mrLines.issuedOwnQty} - ${stockQty})` }).where(eq(mrLines.id, line.id));
     if (mr.status === 'fulfilled') await this.docs.transition(ctx, { id: mr.id, action: 'unfulfil', reason: 'stock came back from the floor' });
     return this.get(ctx, mr.id);
+  }
+
+  /**
+   * A job's approved line asks more than planned (manufacturing step 12, an extra approved on the shop floor: the 40-page
+   * PDF pages 23 and 26): its asked and approved quantities grow by it, so it holds that much more stock, or is short of it
+   * and waits to be bought; a fulfilled MR is approved again. The job's module checked and approved it
+   */
+  async addToLine(ctx: Ctx, mrId: string, lineId: string, stockQty: number, act: string) {
+    await this.lock(ctx, mrId);
+    const mr = await this.get(ctx, mrId);
+    const line = mr.lines.find((l) => l.id === lineId);
+    if (!line) throw new DomainError('That line is not on this MR', 404);
+    if (!['approved', 'fulfilled'].includes(mr.status) || line.decision !== 'approved') throw new DomainError(`Line ${line.lineNo} of ${mr.number} is not approved: more of it can't be added`, 409);
+    if (!(stockQty > 0)) throw new DomainError('The extra is more than 0', 422);
+    await this.reservations.lockHolds(ctx, [{ itemId: line.itemId, plantId: mr.plantId }]);
+    const ratio = line.quantity > 0 ? line.entryQuantity / line.quantity : 1;
+    await ctx.tx.update(mrLines).set({
+      quantity: sql`${mrLines.quantity} + ${stockQty}`, entryQuantity: sql`${mrLines.entryQuantity} + ${roundTo(stockQty * ratio, 3)}`,
+      approvedQty: sql`coalesce(${mrLines.approvedQty}, ${mrLines.quantity}) + ${stockQty}`,
+    }).where(eq(mrLines.id, lineId));
+    if (mr.status === 'fulfilled') await this.docs.transition(ctx, { id: mrId, action: 'unfulfil', reason: act });
+    await this.holds.touch(ctx, [{ itemId: line.itemId, plantId: mr.plantId }], { kind: 'demand', act, lineIds: [lineId] });
+    await this.audit.record(ctx, { docType: MR, docId: mrId, action: 'update', changes: [{ field: `line ${line.lineNo} quantity`, from: String(line.quantity), to: String(roundTo(line.quantity + stockQty, 3)) }], reason: act });
+    return this.get(ctx, mrId);
+  }
+
+  /**
+   * Unused stock back from a job that it will not need again (manufacturing step 12, PDF page 23: return unused, release
+   * its reservation): after the return its approved quantity is that much less, so the line does not hold it again
+   */
+  async releaseFromLine(ctx: Ctx, mrId: string, lineId: string, stockQty: number, act: string) {
+    const mr = await this.get(ctx, mrId);
+    const line = mr.lines.find((l) => l.id === lineId);
+    if (!line) throw new DomainError('That line is not on this MR', 404);
+    await this.reservations.lockHolds(ctx, [{ itemId: line.itemId, plantId: mr.plantId }]);
+    await ctx.tx.update(mrLines).set({ approvedQty: sql`greatest(${mrLines.issuedQty}, coalesce(${mrLines.approvedQty}, ${mrLines.quantity}) - ${stockQty})` }).where(eq(mrLines.id, lineId));
+    await this.holds.touch(ctx, [{ itemId: line.itemId, plantId: mr.plantId }], { kind: 'demand', act, lineIds: [lineId] });
+    return this.fulfilIfDone(ctx, mrId);
   }
 
   /**
@@ -1295,7 +1383,9 @@ export class MrService {
     await this.assertNotDemand(ctx, mrId);
     await this.lock(ctx, mrId);
     await this.jobAllows(ctx, await this.get(ctx, mrId), 'closed');
-    await this.docs.transition(ctx, { id: mrId, action: 'close', reason });
+    // A Purchase Return of rejected goods is the supplier's matter: it goes on after the MR closes (run 2026-12-25,
+    // S05: a job could not complete while the return of its rejected sheets was a draft). An open PO still holds it
+    await this.docs.transition(ctx, { id: mrId, action: 'close', reason, ignoreOpen: ['PR'] });
     return this.get(ctx, mrId);
   }
 
