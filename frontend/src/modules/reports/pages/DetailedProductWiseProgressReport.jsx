@@ -138,7 +138,7 @@ const getStageProgressDetails = (row) => {
     : null;
   const s4End = (s4Start && rawS4End && new Date(rawS4End).getTime() < new Date(s4Start).getTime()) ? s4Start : rawS4End;
 
-  // 5. Jobcard
+  // 5. Work Order
   const isRowJobCardGenerated = Boolean(
     row?.isJobCardGenerated !== false &&
     row?.jobCardStatus !== "pending_generation" &&
@@ -247,13 +247,13 @@ const getStageProgressDetails = (row) => {
     },
     {
       step: 5,
-      name: "Jobcard Generation",
+      name: "Work Order",
       isCompleted: isJcCompleted,
       isActive: !isJcCompleted && currentStep >= 5,
       isPending: currentStep < 5,
       durationText: currentStep >= 5 ? (isJcCompleted ? ganttS5Duration : "Pending") : "-",
       meta: (row?.jobCardNo && row.jobCardNo !== "-")
-        ? `JC: ${row.jobCardNo}`
+        ? `WO: ${row.jobCardNo}`
         : (!isRowJobCardGenerated ? "Not Generated" : null),
       customBadgeText: !isJcCompleted && currentStep >= 5
         ? (!isRowJobCardGenerated
@@ -561,7 +561,7 @@ export default function DetailedProductWiseProgressReport() {
         color: "#047857",
         border: "#A7F3D0",
         icon: <FiPrinter size={13} />,
-        label: "Job Card",
+        label: "Work Order",
       };
     }
     if (s.includes("sheet")) {
@@ -664,7 +664,7 @@ export default function DetailedProductWiseProgressReport() {
 
       const isSobStage = selectedStage === "SOB";
       const isJobSheetStage = selectedStage === "Job Sheet";
-      const isJobCardStage = selectedStage === "Job Card";
+      const isJobCardStage = selectedStage === "Work Order";
       const isOrderReceivedStage = selectedStage === "Order Received";
       const isArtworkStage = selectedStage === "Artwork";
 
@@ -675,7 +675,7 @@ export default function DetailedProductWiseProgressReport() {
       const headers = ["PRODUCT NAME"];
       if (showSobNo) headers.push("SOB NO");
       if (showJobSheetNo) headers.push("JOB SHEET NO");
-      if (showJobCardNo) headers.push("JOB CARD NO");
+      if (showJobCardNo) headers.push("WORK ORDER NO");
       headers.push(
         "CLIENT",
         "ORDER ID",
@@ -792,7 +792,7 @@ export default function DetailedProductWiseProgressReport() {
               setIsTrackModalOpen(true);
             }}
           >
-            Job Card Track
+            Work Order Track
           </Button> */}
         </Flex>
 
@@ -894,7 +894,7 @@ export default function DetailedProductWiseProgressReport() {
             </Text>
           </Box>
 
-          {/* Card 6: IN JOBCARD */}
+          {/* Card 6: IN WORK ORDER */}
           <Box
             flex="1"
             minW={{ base: "80px", sm: "90px" }}
@@ -907,7 +907,7 @@ export default function DetailedProductWiseProgressReport() {
               {summary.inJobCard}
             </Text>
             <Text fontSize="9px" fontWeight="600" color="#7E8299" letterSpacing="0.03em">
-              IN JOBCARD
+              IN WORK ORDER
             </Text>
           </Box>
 
@@ -981,7 +981,7 @@ export default function DetailedProductWiseProgressReport() {
               <option value="SOB">SOB</option>
               <option value="Artwork">Artwork</option>
               <option value="Job Sheet">Job Sheet</option>
-              <option value="Job Card">Job Card</option>
+              <option value="Work Order">Work Order</option>
               <option value="Dispatch">Dispatch</option>
             </Select>
 
@@ -1418,7 +1418,7 @@ export default function DetailedProductWiseProgressReport() {
                                   ? (row.jobSheetNo && row.jobSheetNo !== "-" ? row.jobSheetNo : null)
                                   : (row.jobCardNo && row.jobCardNo !== "-" ? row.jobCardNo : (row.jobSheetNo && row.jobSheetNo !== "-" ? row.jobSheetNo : null));
                                 if (!jobNo) return null;
-                                const label = currentStep === 4 ? "JS" : (row.jobCardNo && row.jobCardNo !== "-" ? "JC" : "JS");
+                                const label = currentStep === 4 ? "JS" : (row.jobCardNo && row.jobCardNo !== "-" ? "WO" : "JS");
                                 const displayNo = String(jobNo).toUpperCase().startsWith(label) ? jobNo : `${label}: ${jobNo}`;
                                 return (
                                   <Text

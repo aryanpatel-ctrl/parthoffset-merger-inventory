@@ -431,7 +431,7 @@ export default function PendingQtyreport() {
                 return typeof paper === 'object' && paper !== null ? paper.name || paper.paperTypeName || "-" : paper;
             }
         },
-        { name: "Job Card No.", value: "jobCardNo", width: "100px", render: (row) => <Text fontWeight="500">{row.jobCardNo || "-"}</Text> },
+        { name: "Job Sheet No.", value: "jobCardNo", width: "100px", render: (row) => <Text fontWeight="500">{row.jobCardNo || "-"}</Text> },
         { name: "Order Qty", value: "totalQuantity", width: "90px" },
         {
             name: "Prod. Qty",

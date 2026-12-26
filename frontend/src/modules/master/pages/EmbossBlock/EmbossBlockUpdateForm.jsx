@@ -116,7 +116,7 @@ export default function EmbossBlockUpdateForm({ id: propId, isReadOnly = false, 
       toolName: [required("Tool Name is required.")],
       vendorName: [required("Vendor Name is required.")],
       totalUps: [required("Total Ups is required."), positiveInteger("Total Ups must be a positive whole number.")],
-      jobCardNo: [required("Job Card No is required.")],
+      jobCardNo: [required("Job Sheet No is required.")],
       ref: [required("Ref. is required.")],
       remark: [required("Remark is required.")],
       status: [required("Status is required.")],
@@ -533,9 +533,9 @@ export default function EmbossBlockUpdateForm({ id: propId, isReadOnly = false, 
               )}
             </FormControl>
             <FormControl isRequired isInvalid={mergedErrors.jobCardNo}>
-              <CustomFormLabel>Job Card No</CustomFormLabel>
+              <CustomFormLabel>Job Sheet No</CustomFormLabel>
               <CustomInput
-                placeholder="Enter Job Card No"
+                placeholder="Enter Job Sheet No"
                 value={embossBlock.jobCardNo}
                 isReadOnly={isReadOnly}
                 onChange={(e) =>

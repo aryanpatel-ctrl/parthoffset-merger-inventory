@@ -89,7 +89,7 @@ export default function DieDrawing() {
                     </HStack>
                 }
                 columns={[
-                    { name: "JOB CARD NO", value: ["jobCardNo", "jobCardNo"] },
+                    { name: "JOB SHEET NO", value: ["jobCardNo", "jobCardNo"] },
                     {
                 name: "SOB ID",
                 sortValue: ["jobCardNo", "artWorkDetails"],

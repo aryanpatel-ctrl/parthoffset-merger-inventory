@@ -1059,7 +1059,7 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
                         <CustomSelect
                           placeholder={
                             isSupplierDisabled
-                              ? "Select Job Card first"
+                              ? "Select the job first"
                               : suppliersLoading
                                 ? "Loading suppliers..."
                                 : "Select Supplier"

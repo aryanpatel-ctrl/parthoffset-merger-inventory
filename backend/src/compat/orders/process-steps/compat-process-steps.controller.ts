@@ -295,7 +295,7 @@ const stepController = (kind: StepKind): Type => {
       const b = body || {};
       const doc = await runAs(this.db, who, async (ctx) => {
         const ref = idIn(b.jobCardNo ?? b.jobSheetId);
-        if (!ref) throw new CompatError(400, 'Job Card No is required');
+        if (!ref) throw new CompatError(400, 'Job Sheet No is required');
         const sheetId = await docOfType(ctx, ref, JS, 'Job Sheet not found');
         const sheet = await this.docs.get(ctx, sheetId);
         assertCan(who, stepRight(kind, 'create'), { companyId: sheet.companyId, plantId: sheet.plantId }, `make ${STEP_KINDS[kind].label.toLowerCase()} steps here`);

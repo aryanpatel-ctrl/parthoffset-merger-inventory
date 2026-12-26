@@ -4,8 +4,8 @@ import { Ctx } from '../../db/db.service';
 export const OR = 'OR';
 export const CPO = 'CPO';
 export const SOB = 'SOB';
-/** The Job Card's document type (registered by production): an order is not edited once one is open on it */
-export const JOB_CARD = 'JC';
+/** The Work Order's document type (registered by manufacturing): an order is not edited once one is made for it */
+export const WORK_ORDER = 'WO';
 /** The Job Sheet's (registered by production): a complete order's paper type and GSM stay while one is open on it */
 export const JOB_SHEET = 'JS';
 

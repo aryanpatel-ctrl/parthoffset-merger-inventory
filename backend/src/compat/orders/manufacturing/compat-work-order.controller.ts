@@ -1,18 +1,23 @@
-import { Body, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
+import { Body, Get, HttpCode, Param, Post, Put, Query, Res } from '@nestjs/common';
+import type { Response } from 'express';
 import { Principal } from '../../../core/authz/authz';
 import { DbService } from '../../../db/db.service';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { COMPLETE_RIGHT, FG_RECEIPT, JOB_PLAN, QC_RIGHT, RELEASE_RIGHT, WORK_ORDER } from '../../../modules/manufacturing/manufacturing-types';
 import { CompletionService } from '../../../modules/manufacturing/completion.service';
+import { JobDetailsService } from '../../../modules/manufacturing/job-details.service';
 import { WorkOrderService } from '../../../modules/manufacturing/work-order.service';
 import { ScheduleService } from '../../../modules/manufacturing/schedule.service';
+import { CompanyProfileService } from '../../../integration/company-profile.service';
+import { jobPdf } from '../../../integration/pdf/job-pdf';
 import { machines, shifts } from '../../../db/schema';
 import { platformId } from '../../compat-ids';
 import { CompatController, oldOk } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
 import { docOfType, oldPaging, ownedDoc, readAs, runAs, textOf } from '../orders-shared';
 import { listAsk } from '../production/list-ask';
+import { jobHead, processRows, sendPdf, sideRows } from './job-papers';
 
 const READ = 'jobcardgenerate_read';
 const MAKE = 'jobcardgenerate_create';
@@ -29,7 +34,7 @@ type Body = Record<string, unknown> | undefined;
  */
 @CompatController('work-order')
 export class CompatWorkOrderController {
-  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly orders: WorkOrderService, private readonly schedule: ScheduleService, private readonly completion: CompletionService) {}
+  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly orders: WorkOrderService, private readonly schedule: ScheduleService, private readonly completion: CompletionService, private readonly details: JobDetailsService, private readonly profiles: CompanyProfileService) {}
 
   /** ?search= (its number, its plan's, Job Sheet's, product's), its tab as ?filter= on status, ?page= / ?limit=, ?order=plan (urgent, then due) */
   @Get()
@@ -80,6 +85,50 @@ export class CompatWorkOrderController {
   @RequirePermission(READ)
   async get(@Auth() who: Principal, @Param('id') id: string) {
     return oldOk('Work Order', mongoIds(await readAs(this.db, who, async (ctx) => this.orders.get(ctx, await docOfType(ctx, id, WORK_ORDER, NOT_FOUND)))));
+  }
+
+  /** Its job's details (the Job Plan's: colours, plates, coatings, paper, products), read from the Job Sheet */
+  @Get(':id/details')
+  @RequirePermission(READ)
+  async job(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Job details', mongoIds(await readAs(this.db, who, async (ctx) => {
+      const wo = await this.orders.get(ctx, await docOfType(ctx, id, WORK_ORDER, NOT_FOUND));
+      return { ...await this.details.of(ctx, wo.jobSheetId), plan: await this.details.sheetPlan(ctx, wo.jobPlanId) };
+    })));
+  }
+
+  /** The whole job at a glance (the Job details popup), from its plan */
+  @Get(':id/whole')
+  @RequirePermission(READ)
+  async whole(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Job details', mongoIds(await readAs(this.db, who, async (ctx) => {
+      const wo = await this.orders.get(ctx, await docOfType(ctx, id, WORK_ORDER, NOT_FOUND));
+      return this.details.whole(ctx, wo.jobPlanId);
+    })));
+  }
+
+  /** Print: the work order as a PDF for the floor, with where each operation runs */
+  @Get(':id/pdf')
+  @RequirePermission(READ)
+  async pdf(@Auth() who: Principal, @Param('id') id: string, @Res() res: Response) {
+    const file = await readAs(this.db, who, async (ctx) => {
+      const wo = await this.orders.get(ctx, await docOfType(ctx, id, WORK_ORDER, NOT_FOUND));
+      const d = await this.details.of(ctx, wo.jobSheetId);
+      const sheet = await this.details.sheetPlan(ctx, wo.jobPlanId);
+      const profile = await this.profiles.of(ctx, wo.companyId);
+      const q = (v: number | null) => (v === null ? '-' : v.toLocaleString('en-IN'));
+      const day = (v: string) => v.split('-').reverse().join('-');
+      const stepOf = (seq: number) => { const o = wo.operations.find((x) => x.seq === seq); return o ? `${o.seq} ${o.label}` : ''; };
+      const content = await jobPdf({
+        company: profile.letterhead, logo: await this.profiles.logo(ctx, profile.logoFileId), timeZone: profile.timeZone, title: 'WORK ORDER', number: wo.number, date: wo.createdAt, cancelled: wo.status === 'cancelled',
+        head: [['Job Plan', wo.jobPlanNumber], ...jobHead(d), ['Order', wo.orderNumber], ['To make (pcs)', wo.targetQty], ['UPS', d.ups], ['Paper cut', sheet.paperCut], ['Paper sheets', sheet.paperSheets], ['Extra sheets', sheet.extraSheets], ['Total job sheets', sheet.printingSheets], ['Trim waste', sheet.trimWaste], ['Due', day(wo.dueDate)], ['Material needed by', day(wo.needBy)], ['Priority', wo.priority.charAt(0).toUpperCase() + wo.priority.slice(1)]],
+        sides: sideRows(d), processes: processRows(d), products: d.products,
+        route: wo.operations.map((o) => ({ seq: o.seq, label: o.label, takes: `${q(o.inQty)} ${o.inUnit ?? ''}`, gives: `${q(o.outQty)} ${o.outUnit ?? ''}`, where: o.machine ? [o.machine, o.shift].filter(Boolean).join(', ') : 'Not placed yet' })),
+        materials: (wo.mr?.lines ?? []).map((l) => ({ itemName: l.itemName, step: stepOf(l.stepSeq), quantity: `${q(l.quantity)} ${l.uom}` })), notes: wo.notes,
+      });
+      return { name: wo.number, content };
+    });
+    sendPdf(res, file.name, file.content);
   }
 
   /** One work order on the board: its operations, where each is placed, the ways each may be placed, the shifts */

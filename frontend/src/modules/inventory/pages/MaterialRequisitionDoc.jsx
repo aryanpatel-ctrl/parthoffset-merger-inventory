@@ -38,6 +38,7 @@ import { mrNotice, mrFlags, customerOf, sobNumbersOf, mrReorderNote, withLeadNot
 import { DOCSTATUS, docstatusOf, amendedFromOf, docUrlOf, viewUrlOf } from "../utils/docLifecycle";
 import AttachmentsPanel from "../components/AttachmentsPanel";
 import FlowConnections from "../../../shared/doc/FlowConnections";
+import { JobWholeButton } from "../../manufacturing/components/JobWhole";
 
 const BASE = "/admin/inventory/material-requisition";
 // Inventory › Review step 3 (stable, so the items grid does not re-filter on every render)
@@ -742,7 +743,7 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
     const byJobCard = resubmittedLines.filter((l) => l.review?.jobCard).length;
     const byRequester = resubmittedLines.length - byBuyer - byJobCard;
     if (byJobCard) {
-      parts.push(`The Job Card added or asks more of ${byJobCard} item${byJobCard > 1 ? "s" : ""} after this MR was approved: decide ${byJobCard > 1 ? "them" : "it"} under "Waiting for your decision" (Edit). The approved items carry on.`);
+      parts.push(`The job added or asks more of ${byJobCard} item${byJobCard > 1 ? "s" : ""} after this MR was approved: decide ${byJobCard > 1 ? "them" : "it"} under "Waiting for your decision" (Edit). The approved items carry on.`);
       color = "orange";
     }
     if (byRequester) {
@@ -800,9 +801,9 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
       ? <>Supplementary{parentMr ? <> to <Link as={RouterLink} to={`/admin/inventory/material-requisition/edit/${parentMr._id}`} textDecoration="underline">{parentMr.requisitionNo}</Link></> : ""} · {SUPP_REASON[mr.supplementaryReason?.category] || "Extra"}{mr.supplementaryReason?.text ? `: ${mr.supplementaryReason.text}` : ""}</>
       // Raised for a Sales Order before its Job Card (linked to the Job Card later), or bought in advance
       : mr?.origin === "sales_order" && !jobCardLinked
-        ? `Sales Order ${mr.sobNo || ""} · waiting for its Job Card`
+        ? `Sales Order ${mr.sobNo || ""} · waiting for its Job Plan`
         : mr?.origin === "sales_order"
-          ? `Raised for ${mr.sobNo || "the Sales Order"} before the Job Card`
+          ? `Raised for ${mr.sobNo || "the Sales Order"} before the Job Plan`
           : jobCardLinked ? "" : `Advance purchase${mr?.purpose?.category ? ` · ${PURPOSE_LABELS[mr.purpose.category] || mr.purpose.category}${mr.purpose.text ? `: ${mr.purpose.text}` : ""}` : ""}`;
 
   // Owner 2026-11-21: the Department master's departments only
@@ -1040,7 +1041,7 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
         tabs={tabs}
         meta={meta}
         dirty={dirty}
-        sideBelow={<><FlowConnections id={id} /><AttachmentsPanel docType="mr" docId={id} canEdit={can.update || can.create} isCancelled={status === "cancelled"} /></>}
+        sideBelow={<>{mr?.jobCard && <JobWholeButton path={`/work-order/${mr.jobCard._id ?? mr.jobCard}`} />}<FlowConnections id={id} /><AttachmentsPanel docType="mr" docId={id} canEdit={can.update || can.create} isCancelled={status === "cancelled"} /></>}
         // Review: ERPNext's Comments box, then the MR's own Activity (its words: "changed Edit tape from Approved to On hold")
         activity={reviewMode ? (
           <>

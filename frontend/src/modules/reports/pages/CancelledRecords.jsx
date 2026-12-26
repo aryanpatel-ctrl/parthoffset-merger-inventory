@@ -656,7 +656,7 @@ const MODULES_CONFIG = {
     url: "/job-sheet-preparation",
     searchFields: ["jobCardNo", "artWorkDetails.sobNo", "artWorkDetails.productName", "artWorkDetails.artWorkNo", "artWorkDetails.artWorkNumber", "category.name", "paperType.name"],
     columns: [
-      { name: "Job Card No", value: "jobCardNo", render: (row) => renderCancelledRecordInfo(row.jobCardNo || "-", row) },
+      { name: "Job Sheet No", value: "jobCardNo", render: (row) => renderCancelledRecordInfo(row.jobCardNo || "-", row) },
       {
         name: "SOB ID",
         value: (row) => {
@@ -722,7 +722,7 @@ const MODULES_CONFIG = {
         },
       },
       {
-        name: "Job Card Flag",
+        name: "Work Order",
         value: "jobCardFlag",
         render: (row) => {
           let color = "";
@@ -752,7 +752,7 @@ const MODULES_CONFIG = {
     join: "jobCardNo,updatedBy",
     searchFields: ["jobCardNo.jobCardNo", "jobCardNo.artWorkDetails.sobNo", "jobCardNo.artWork.salesOrderBookingId.sobNo", "reference"],
     columns: [
-      { name: "JOB CARD NO", value: ["jobCardNo", "jobCardNo"], render: (row) => renderCancelledRecordInfo(row.jobCardNo?.jobCardNo || row.jobCardNo || "-", row) },
+      { name: "JOB SHEET NO", value: ["jobCardNo", "jobCardNo"], render: (row) => renderCancelledRecordInfo(row.jobCardNo?.jobCardNo || row.jobCardNo || "-", row) },
       {
         name: "SOB ID",
         render: (row) => getSobIdDisplayForDieDrawing(row.jobCardNo),
@@ -837,7 +837,7 @@ const MODULES_CONFIG = {
     searchFields: ["jobCardNo.jobCardNo", "artWorkId.artWorkNumber", "artWorkId.artWorkNo", "artWorkId.sobNo", "artWorkId.poNo", "productId.productName", "artWorkId.salesOrderBookingId.sobNo", "jobCardNos.jobCardNo", "selectedFoilIds.sobNo", "selectedFoilIds.productName"],
     columns: [
       {
-        name: "Job Card No",
+        name: "Job Sheet No",
         render: (row) => {
           const draftItems = getDraftItems(row);
           if (draftItems && draftItems.length > 1) {
@@ -985,7 +985,7 @@ const MODULES_CONFIG = {
     searchFields: ["jobCardNo.jobCardNo", "artWorkId.artWorkNumber", "artWorkId.artWorkNo", "artWorkId.sobNo", "artWorkId.poNo", "productId.productName", "artWorkId.salesOrderBookingId.sobNo", "jobCardNos.jobCardNo", "selectedEmbossIds.sobNo", "selectedEmbossIds.productName"],
     columns: [
       {
-        name: "Job Card No",
+        name: "Job Sheet No",
         render: (row) => {
           const draftItems = getDraftItems(row);
           if (draftItems && draftItems.length > 1) {
@@ -1160,7 +1160,7 @@ const MODULES_CONFIG = {
     join: "jobCardNo,updatedBy",
     searchFields: ["jobCardNo.jobCardNo", "jobCardNo.artWorkDetails.sobNo", "jobCardNo.artWorkDetails.productName"],
     columns: [
-      { name: "Job Card No", value: ["jobCardNo", "jobCardNo"], render: (row) => renderCancelledRecordInfo(row.jobCardNo?.jobCardNo || row.jobCardNo || "-", row) },
+      { name: "Job Sheet No", value: ["jobCardNo", "jobCardNo"], render: (row) => renderCancelledRecordInfo(row.jobCardNo?.jobCardNo || row.jobCardNo || "-", row) },
       {
         name: "SOB ID",
         render: (row) => getCoatingPlateSobIdDisplay(row.jobCardNo, masterCoatings),
@@ -1219,7 +1219,7 @@ const MODULES_CONFIG = {
     join: "jobCardNo,updatedBy",
     searchFields: ["jobCardNo.jobCardNo", "jobCardNo.artWorkDetails.sobNo", "jobCardNo.artWorkDetails.productName"],
     columns: [
-      { name: "Job Card No", value: ["jobCardNo", "jobCardNo"], render: (row) => renderCancelledRecordInfo(row.jobCardNo?.jobCardNo || row.jobCardNo || "-", row) },
+      { name: "Job Sheet No", value: ["jobCardNo", "jobCardNo"], render: (row) => renderCancelledRecordInfo(row.jobCardNo?.jobCardNo || row.jobCardNo || "-", row) },
       {
         name: "SOB ID",
         render: (row) => getSobIdDisplay(row.jobCardNo),

@@ -1431,7 +1431,7 @@ export default function MaterialRequisitionForm() {
           <Alert status="info" borderRadius="md" alignItems="flex-start" mb={4}>
             <AlertIcon mt={1} />
             <Box flex="1">
-              <Text fontSize="sm" fontWeight="600">This Job Card already has {mainMrOfJobCard.requisitionNo} ({String(mainMrOfJobCard.mrStatus || "").replace(/_/g, " ")}).</Text>
+              <Text fontSize="sm" fontWeight="600">This job already has {mainMrOfJobCard.requisitionNo} ({String(mainMrOfJobCard.mrStatus || "").replace(/_/g, " ")}).</Text>
               <Text fontSize="sm" mb={3}>This MR will be a supplementary MR for extra material, linked to {mainMrOfJobCard.requisitionNo} and approved like any MR. Say why it is needed.</Text>
               <SimpleGrid columns={{ base: 1, md: 3 }} spacing={3}>
                 <FormControl isRequired isInvalid={!!errors.suppCategory}>
@@ -1537,7 +1537,7 @@ export default function MaterialRequisitionForm() {
               <CustomFormLabel>
                 Item Type
                 {isJobCardLinked && (
-                  <Badge ml={2} colorScheme="orange" fontSize="xs">{isSupplementary ? "From Job Card · enter the extra quantity" : "Locked · from Job Card"}</Badge>
+                  <Badge ml={2} colorScheme="orange" fontSize="xs">{isSupplementary ? "From the job · enter the extra quantity" : "Locked · from the job"}</Badge>
                 )}
               </CustomFormLabel>
               <CustomMultiSelect

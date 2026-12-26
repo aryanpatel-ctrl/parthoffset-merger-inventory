@@ -85,7 +85,7 @@ const paperOf = (paper: PaperFacts | null | undefined) => ({
 });
 
 /**
- * The current app's Job Sheet. Its "Job Card No" (jobCardNo, typed on the form) is the sheet's own number, kept as typed
+ * The current app's Job Sheet. Its "Job Sheet No" (jobCardNo, typed on the form) is the sheet's own number, kept as typed
  * (261030-A: what the job's PDF prints; owner 2026-11-04), and its Job Card takes it. jobSheetStatus pending / complete (a cancelled sheet:
  * status 3, as the current list's Cancel).
  * `stepKinds`: the process step kinds already made from the sheet (isPrintingPlateSent …).

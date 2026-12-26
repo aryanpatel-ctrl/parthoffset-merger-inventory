@@ -41,7 +41,7 @@ const editBlockedReason = (row) => {
   const s = String(row.orderReceivedStatus || "").toLowerCase();
   if (row.status === 3 || s === "cancelled") return "A cancelled order can't be edited";
   if (s === "closed" || s === "done") return "Dispatched: the order can't be edited";
-  if (row.jobCardGenerated) return `Order Received cannot be edited after Job Card is generated${row.jobCards?.length ? ` (${row.jobCards.join(", ")})` : ""}`;
+  if (row.jobCardGenerated) return `The order can't be edited once its Work Order is made${row.jobCards?.length ? ` (${row.jobCards.join(", ")})` : ""}`;
   return false;
 };
 
@@ -184,7 +184,7 @@ export default function OrderReceived() {
         updateurl={"/order-received/update"}
         createurl={"/order-received/create"}
         deleteurl="/order-received"
-        deleteMessage={"Cancel this order? Its SOB and ArtWork are cancelled with it. It is refused while a Job Sheet or Job Card made from it is open."}
+        deleteMessage={"Cancel this order? Its SOB and ArtWork are cancelled with it. It is refused while a Job Sheet or Work Order made from it is open."}
         selectedRows={selectedRows}
         setSelectedRows={setSelectedRows}
         reload={reload}

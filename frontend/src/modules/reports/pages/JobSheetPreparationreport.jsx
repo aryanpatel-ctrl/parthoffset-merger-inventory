@@ -354,7 +354,7 @@ export default function JobSheetPreparationreport() {
         }
         columns={wrapColumnsForReport([
           {
-            name: "Job Card No",
+            name: "Job Sheet No",
             width: "120px",
             minW: "120px",
             render: (row) => row.jobCardNo || "-"
@@ -525,7 +525,7 @@ export default function JobSheetPreparationreport() {
           },
 
           {
-            name: "Job Card Flag",
+            name: "Work Order",
             width: "130px",
             minW: "125px",
             value: (row) => {

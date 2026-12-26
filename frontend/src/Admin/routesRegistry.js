@@ -209,6 +209,7 @@ export const ROUTES = [
   { path: "/orderReceivedreport", component: P.OrderReceivedreport, permission: "orderreceivedreport_read" },
   { path: "/salesorderbookingreport", component: P.SalesOrderBookingreport, permission: "salesOrderBookingReport_read" },
   { path: "/artworkreport", component: P.ArtWorkreport, permission: "artWorkReport_read" },
+  { path: "/reports/job-plans", component: P.JobPlanReport, permission: "jobcardgenerate_read" },
   { path: "/jobSheetpreparationreport", component: P.JobSheetPreparationreport, permission: "jobSheetPreparationReport_read" },
   { path: "/foilsreport", component: P.Foilsreport, permission: "foilsReport_read" },
   { path: "/embossreport", component: P.Embossreport, permission: "embossReport_read" },

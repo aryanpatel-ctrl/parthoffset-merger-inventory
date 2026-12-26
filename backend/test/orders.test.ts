@@ -4,7 +4,7 @@
  * recorded on the product (new orders only); completed → its SOB; a cancelled order goes nowhere; nothing cancelled
  * or reopened while a document made from it is open; the SOB's process checked against the production options; an
  * SOB completed → its ArtWork (the ArtWork module's hook); Update Quantity with batches (hook, event); no edits once a
- * Job Card is open.
+ * Work Order is open.
  */
 import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
@@ -15,9 +15,7 @@ import { WorkflowService } from '../src/core/workflow/workflow.service';
 import { AuthService } from '../src/modules/auth/auth.service';
 import { CustomerPoService } from '../src/modules/reports/customer-po.service';
 import { CustomerPosService } from '../src/modules/sales/customer-pos.service';
-import { DocumentTypeRegistry } from '../src/core/documents/document-types';
 import { DocumentService } from '../src/core/documents/documents.service';
-import { defineLifecycle } from '../src/core/documents/lifecycle';
 import { DomainError } from '../src/core/domain-error';
 import { OrgService } from '../src/core/org/org.service';
 import { gstinCheckChar } from '../src/core/tax/gstin';
@@ -71,9 +69,6 @@ beforeAll(async () => {
   ({ app, http } = await startApp());
   owner = new Pool({ connectionString: inject('ownerUrl') });
   db = app.get(DbService);
-  const types = app.get(DocumentTypeRegistry);
-  // A stand-in for the document a later module makes: a Job Card on an order
-  if (!types.has('JC')) types.register({ type: 'JC', label: 'Job Card', numberPattern: 'JC-{#}', readRights: ['jobcardgenerate_read'], lifecycle: defineLifecycle({ initial: 'open', closed: ['cancelled'], actions: { cancel: { from: ['open'], to: 'cancelled' } } }) });
   const hooks = app.get(OrderFlowHooks);
   hooks.onSobCompleted(async (_ctx, e) => { sobsCompleted.push(e); });
   hooks.onQuantityChanged(async (_ctx, e) => { quantityChanges.push(e); });
@@ -789,7 +784,7 @@ describe('the Customer PO record (final flow, step 1)', () => {
 });
 
 describe('a job\'s material on its SOB', () => {
-  test('a laminated process with nothing set up for its film stops nothing: the SOB completes (owner 2026-11-17: the film is typed on its Job Card)', async () => {
+  test('a laminated process with nothing set up for its film stops nothing: the SOB completes (owner 2026-11-17: the film is typed on its job)', async () => {
     const order = await one();
     await complete(order.id);
     const id = (await inT((ctx) => sobs().openOfOrder(ctx, order.id)))!.id;

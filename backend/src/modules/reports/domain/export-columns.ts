@@ -47,41 +47,41 @@ export const EXPORT_SHEETS = {
   },
   foils: {
     list: 'GET /admin/process-steps?kind=foils', currentRoute: '/admin/report-foils/foils', fileName: 'FoilsReport.xlsx', sheetName: 'Foils Report',
-    // The old team's Foils Report columns (TEAM 2026-12-21): Job Card No, SOB ID, Reference ID, PO No, Date, Product, Status
-    columns: [c('Job Card No', 'sheetNumber'), c('SOB ID', 'sobNumbers'), c('Reference ID', 'referenceIds'), c('PO No', 'poNumbers'), c('Date', 'createdOn', 'date'),
+    // The old team's Foils Report columns (TEAM 2026-12-21): Job Sheet No, SOB ID, Reference ID, PO No, Date, Product, Status
+    columns: [c('Job Sheet No', 'sheetNumber'), c('SOB ID', 'sobNumbers'), c('Reference ID', 'referenceIds'), c('PO No', 'poNumbers'), c('Date', 'createdOn', 'date'),
       c('Product', 'productNames'), w('Foils Status', 'status', 'processStepReport')],
   },
   emboss: {
     list: 'GET /admin/process-steps?kind=emboss', currentRoute: '/admin/report-emboss/emboss', fileName: 'EmbossReport.xlsx', sheetName: 'Emboss Report',
-    // The old team's Emboss Report columns (TEAM 2026-12-21): Job Card No, SOB ID, Reference ID, PO No, Date, Product, Status
-    columns: [c('Job Card No', 'sheetNumber'), c('SOB ID', 'sobNumbers'), c('Reference ID', 'referenceIds'), c('PO No', 'poNumbers'), c('Date', 'createdOn', 'date'),
+    // The old team's Emboss Report columns (TEAM 2026-12-21): Job Sheet No, SOB ID, Reference ID, PO No, Date, Product, Status
+    columns: [c('Job Sheet No', 'sheetNumber'), c('SOB ID', 'sobNumbers'), c('Reference ID', 'referenceIds'), c('PO No', 'poNumbers'), c('Date', 'createdOn', 'date'),
       c('Product', 'productNames'), w('Emboss Status', 'status', 'processStepReport')],
   },
   dieDrawing: {
     list: 'GET /admin/process-steps?kind=die_drawing (sentFrom / sentTo: the sending date)', currentRoute: '/admin/report-die-drawing/die-drawing', fileName: 'DieDrawingReport.xlsx', sheetName: 'Die Drawing Report',
     // Type: the die drawing's type, auto or manual (the current app's die drawing mode; owner decision 2026-10-31)
-    columns: [c('Reference ID', 'referenceIds'), c('Job Card No', 'sheetNumber'), c('Paper Size', 'jobSize'), c('Sent Date', 'firstSentOn', 'date'), c('Approval Date', 'approvedOn', 'date'),
+    columns: [c('Reference ID', 'referenceIds'), c('Job Sheet No', 'sheetNumber'), c('Paper Size', 'jobSize'), c('Sent Date', 'firstSentOn', 'date'), c('Approval Date', 'approvedOn', 'date'),
       w('Type', 'drawingType', 'dieDrawingType'), w('Status', 'status', 'processStepReport')],
   },
   printingPlate: {
     list: 'GET /admin/process-steps?kind=printing_plate', currentRoute: '/admin/report-printing-plate/printing-plate', fileName: 'PrintingPlateReport.xlsx', sheetName: 'Printing Plate Report',
-    columns: [c('Job Card No', 'sheetNumber'), c('Printing Plate Created Date', 'createdOn', 'date'), c('Plate Size', 'plateSize'), c('Extra Plate Qty', 'extraPlates', 'number'),
+    columns: [c('Job Sheet No', 'sheetNumber'), c('Printing Plate Created Date', 'createdOn', 'date'), c('Plate Size', 'plateSize'), c('Extra Plate Qty', 'extraPlates', 'number'),
       c('Total Plate Count', 'totalPlates', 'number'), c('Front Colors', 'frontColours'), c('Back Colors', 'backColours'), c('Extra Plate Reason', 'extraReasons'), w('Status', 'status', 'processStepReport')],
   },
   coatingPlate: {
     list: 'GET /admin/process-steps?kind=coating_plate', currentRoute: '/admin/report-coating-plate/coating-plate', fileName: 'CoatingPlateReport.xlsx', sheetName: 'Coating Plate Report',
-    columns: [c('Job Card No', 'sheetNumber'), c('Coating Plate Created Date', 'createdOn', 'date'), c('Plate Size', 'plateSize'), c('Extra Plate Qty', 'extraPlates', 'number'),
+    columns: [c('Job Sheet No', 'sheetNumber'), c('Coating Plate Created Date', 'createdOn', 'date'), c('Plate Size', 'plateSize'), c('Extra Plate Qty', 'extraPlates', 'number'),
       c('Total Plate Count', 'totalPlates', 'number'), c('Color', 'colour'), c('Extra Plate Reason', 'extraReasons'), w('Status', 'status', 'processStepReport')],
   },
   /** The process steps of several kinds at once (no ?kind): the current app had one download per kind, above */
   processSteps: {
     list: 'GET /admin/process-steps', currentRoute: null, fileName: 'ProcessStepsReport.xlsx', sheetName: 'Process Steps',
-    columns: [c('Number', 'number'), c('Process', 'kindLabel'), c('Job Card No', 'sheetNumber'), c('Art Work No', 'artworkNumber'), c('Vendor', 'supplierName'),
+    columns: [c('Number', 'number'), c('Process', 'kindLabel'), c('Job Sheet No', 'sheetNumber'), c('Art Work No', 'artworkNumber'), c('Vendor', 'supplierName'),
       c('Date', 'createdOn', 'date'), w('Status', 'status', 'processStep')],
   },
   jobSheet: {
     list: 'GET /admin/job-sheets', currentRoute: '/admin/report-jobsheet/job-sheet', fileName: 'JobSheetReport.xlsx', sheetName: 'Job Sheet Report',
-    columns: [c('Job Card No', 'number'), c('Date', 'createdOn', 'date'), c('Product Name', 'productNames'), c('Art Work No', 'artworkNumbers'), c('Sob Id', 'sobNumbers'), c('Artwork Status', 'artworkStatus'),
+    columns: [c('Job Sheet No', 'number'), c('Date', 'createdOn', 'date'), c('Product Name', 'productNames'), c('Art Work No', 'artworkNumbers'), c('Sob Id', 'sobNumbers'), c('Artwork Status', 'artworkStatus'),
       w('Job Sheet Status', 'status', 'jobSheet')],
   },
   materialRequisition: {

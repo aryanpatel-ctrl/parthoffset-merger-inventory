@@ -9,6 +9,7 @@ import { ProcessStepsModule } from '../process-steps/process-steps.module';
 import { ProductionModule } from '../production/production.module';
 import { MrJobHooks } from '../stock/mr-job-hooks';
 import { StockModule } from '../stock/stock.module';
+import { JobDetailsService } from './job-details.service';
 import { JobPlanService } from './job-plan.service';
 import { ScheduleService } from './schedule.service';
 import { DowntimeService } from './downtime.service';
@@ -28,8 +29,8 @@ import { DOWNTIME, FG_RECEIPT, FINAL_QC, GLUE_RATES, JOB_PLAN, JOB_WORK, JOB_PLA
  */
 @Module({
   imports: [MastersModule, ProductionModule, ProcessStepsModule, StockModule],
-  providers: [JobPlanService, WorkOrderService, ScheduleService, ShopFloorService, InProcessQcService, JobWorkService, DowntimeService, FloorMaterialService, CompletionService],
-  exports: [JobPlanService, WorkOrderService, ScheduleService, ShopFloorService, InProcessQcService, JobWorkService, DowntimeService, FloorMaterialService, CompletionService],
+  providers: [JobPlanService, JobDetailsService, WorkOrderService, ScheduleService, ShopFloorService, InProcessQcService, JobWorkService, DowntimeService, FloorMaterialService, CompletionService],
+  exports: [JobPlanService, JobDetailsService, WorkOrderService, ScheduleService, ShopFloorService, InProcessQcService, JobWorkService, DowntimeService, FloorMaterialService, CompletionService],
 })
 export class ManufacturingModule implements OnModuleInit {
   constructor(

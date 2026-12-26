@@ -192,6 +192,7 @@ export const InventoryDashboard = lazyPage(() => import("../components/topbar/In
 // ---------------- Reports ----------------
 export const OrderReceivedreport = lazyPage(() => import("../../modules/reports/pages/OrderReceivedreport"));
 export const SalesOrderBookingreport = lazyPage(() => import("../../modules/reports/pages/SalesOrderBookingreport"));
+export const JobPlanReport = lazyPage(() => import("../../modules/reports/pages/JobPlanReport"));
 export const JobSheetPreparationreport = lazyPage(() => import("../../modules/reports/pages/JobSheetPreparationreport"));
 export const ArtWorkreport = lazyPage(() => import("../../modules/reports/pages/ArtWorkreport"));
 export const Foilsreport = lazyPage(() => import("../../modules/reports/pages/Foilsreport"));

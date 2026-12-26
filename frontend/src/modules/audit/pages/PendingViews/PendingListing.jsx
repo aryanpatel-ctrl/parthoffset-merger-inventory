@@ -193,7 +193,7 @@ export default function PendingListing() {
       ViewComponent: JobSheetPreparationUpdateForm,
       searchFields: ["artWorkDetails.artWorkNumber", "artWorkDetails.artWorkNo", "artWorkDetails.sobNo", "artWorkDetails.poNo", "jobCardNo"],
       columns: [
-        { name: "Job Card No", value: "jobCardNo" },
+        { name: "Job Sheet No", value: "jobCardNo" },
         {
           name: "Sob Id",
           value: (row) => {
@@ -224,7 +224,7 @@ export default function PendingListing() {
       searchFields: ["jobCardNo.jobCardNo", "artWorkId.artWorkNumber", "artWorkId.artWorkNo", "artWorkId.sobNo", "artWorkId.poNo", "productId.productName", "foilsStatus"],
       columns: [
         { name: "Art Work No", render: (row) => row.artWorkId?.artWorkNumber || "-" },
-        { name: "Job Card No", value: ["jobCardNo", "jobCardNo"] },
+        { name: "Job Sheet No", value: ["jobCardNo", "jobCardNo"] },
         { name: "Date", value: "date", render: (row) => formatDate(row.date) },
         { name: "Product", value: ["productId", "productName"] },
         {
@@ -250,7 +250,7 @@ export default function PendingListing() {
       searchFields: ["jobCardNo.jobCardNo", "artWorkId.artWorkNumber", "artWorkId.artWorkNo", "artWorkId.sobNo", "artWorkId.poNo", "productId.productName", "embossStatus"],
       columns: [
         { name: "Art Work No", render: (row) => row.artWorkId?.artWorkNumber || "-" },
-        { name: "Job Card No", value: ["jobCardNo", "jobCardNo"] },
+        { name: "Job Sheet No", value: ["jobCardNo", "jobCardNo"] },
         { name: "Date", value: "date", render: (row) => formatDate(row.date) },
         { name: "Product", value: ["productId", "productName"] },
         {
@@ -275,7 +275,7 @@ export default function PendingListing() {
       ViewComponent: DieDrawingForm,
       searchFields: ["jobCardNo.jobCardNo", "dieDrawingStatus"],
       columns: [
-        { name: "Job Card No", value: ["jobCardNo", "jobCardNo"] },
+        { name: "Job Sheet No", value: ["jobCardNo", "jobCardNo"] },
         { name: "Date", value: "date", render: (row) => formatDate(row.date) },
         { name: "Reference", value: "reference" },
         {
@@ -300,7 +300,7 @@ export default function PendingListing() {
       ViewComponent: PrintingPlateForm,
       searchFields: ["jobCardNo.jobCardNo", "salesOrderBookingId.sobNo", "printingPlateStatus"],
       columns: [
-        { name: "Job Card No", value: ["jobCardNo", "jobCardNo"] },
+        { name: "Job Sheet No", value: ["jobCardNo", "jobCardNo"] },
         { name: "SOB No", value: ["salesOrderBookingId", "sobNo"] },
         { name: "Date", value: "date", render: (row) => formatDate(row.date) },
         { name: "Plate Type", value: "plateType" },
@@ -341,7 +341,7 @@ export default function PendingListing() {
       ViewComponent: CoatingPlateForm,
       searchFields: ["jobCardNo.jobCardNo", "coatingPlateStatus"],
       columns: [
-        { name: "Job Card No", value: ["jobCardNo", "jobCardNo"] },
+        { name: "Job Sheet No", value: ["jobCardNo", "jobCardNo"] },
         { name: "Date", value: "date", render: (row) => formatDate(row.date) },
         { name: "Machine", value: "coatingPlateMachine" },
         {

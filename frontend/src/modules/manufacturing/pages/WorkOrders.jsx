@@ -1,4 +1,7 @@
 import { useState } from "react";
+import JobTypeBadge from "../components/JobTypeBadge";
+import JobWhole from "../components/JobWhole";
+import RowOpen from "../components/RowOpen";
 import { Helmet } from "react-helmet";
 import { Box, Text } from "@chakra-ui/react";
 import ListingLayout from "../../../Admin/layouts/ListingLayout";
@@ -14,6 +17,7 @@ export default function WorkOrders({ initialTab = "all" }) {
   const [tab, setTab] = useState(initialTab);
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useState([{ columnName: "", searchType: "", searchValue: "" }]);
+  const [whole, setWhole] = useState(null);
   return (
     <Box data-testid="work-orders">
       <Helmet><title>Work Orders | Parthoffset</title></Helmet>
@@ -29,13 +33,15 @@ export default function WorkOrders({ initialTab = "all" }) {
         jobSheetStyle
         columns={[
           { name: "Work Order", value: "number", render: (w) => <Text as="span" fontWeight="semibold">{w.number}{w.makeUpOfNumber ? <Text as="span" fontWeight="normal" color="gray.600">{` (make-up of ${w.makeUpOfNumber})`}</Text> : null}</Text> },
+          { name: "Status", value: "status", render: (w) => <StatusBadge tabs={WO_TABS} status={w.status} /> },
           { name: "Job Plan", value: "jobPlanNumber", render: (w) => w.jobPlanNumber || "-" },
+          { name: "Job", value: "jobType", render: (w) => <JobTypeBadge type={w.jobType} /> },
+          { name: "Customer", value: "clientName", render: (w) => w.clientName || "-" },
           { name: "Product", value: "productName", render: (w) => w.productName || "-" },
           { name: "To Make", value: "targetQty", render: (w) => Number(w.targetQty || 0).toLocaleString("en-IN") },
           { name: "Material by", value: "needBy", render: (w) => (w.needBy ? formatDate(w.needBy) : "-") },
           { name: "Due", value: "dueDate", render: (w) => (w.dueDate ? formatDate(w.dueDate) : "-") },
           { name: "Priority", value: "priority", render: (w) => PRIORITY_WORDS[w.priority] || w.priority },
-          { name: "Status", value: "status", render: (w) => <StatusBadge tabs={WO_TABS} status={w.status} /> },
         ]}
         extraButtons={<StatusTabs tabs={WO_TABS} tab={tab} onTab={setTab} testId="work-order-tabs" />}
         createPermission={false}
@@ -43,8 +49,11 @@ export default function WorkOrders({ initialTab = "all" }) {
         deletePermission={false}
         viewPermission
         viewurl="/work-order/view"
+        renderExtraActions={(w) => <RowOpen onOpen={() => setWhole(`/work-order/${w._id ?? w.id}`)} label="Job details" testId={`job-whole-${w.number}`} />}
+        extraActionsInMenu
         moduleName="workOrders"
       />
+      <JobWhole path={whole} onClose={() => setWhole(null)} />
     </Box>
   );
 }

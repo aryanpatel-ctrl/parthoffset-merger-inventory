@@ -414,7 +414,7 @@ export default function JobSheetPreparation() {
 
       <ListingLayout
         columns={[
-          { name: "Job Card No", value: "jobCardNo" },
+          { name: "Job Sheet No", value: "jobCardNo" },
           {
             name: "SOB ID",
             minW: "220px",

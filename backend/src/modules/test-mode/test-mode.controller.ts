@@ -116,7 +116,7 @@ export class TestModeController {
     // A job document of its own type (the real Job Card needs its Job Sheet, ArtWork and order): what a job MR
     // points at in the inventory scenarios
     if (!this.types.has(TEST_JOB)) {
-      this.types.register({ type: TEST_JOB, label: 'Job Card', numberPattern: 'TJC-{#}', readRights: ['jobcardgenerate_read'], lifecycle: TEST_JOB_LIFECYCLE });
+      this.types.register({ type: TEST_JOB, label: 'Test Job', numberPattern: 'TJC-{#}', readRights: ['jobcardgenerate_read'], lifecycle: TEST_JOB_LIFECYCLE });
     }
     return this.db.inContext({ tenantId }, async (ctx) => {
       const id = randomUUID();

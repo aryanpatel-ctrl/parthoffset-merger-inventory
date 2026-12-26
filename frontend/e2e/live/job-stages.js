@@ -124,7 +124,7 @@ export const approveArtwork = async (page, api, job) => {
 // ------------------------------------------------------------------ 4. Job Sheet Preparation
 export const prepareJobSheet = async (page, api, job) => {
   await page.goto("/admin/job-sheet-preparation/create");
-  await page.getByRole("textbox", { name: "Job Card No." }).fill(job.sheetRef);
+  await page.getByRole("textbox", { name: "Job Sheet No." }).fill(job.sheetRef);
   await pickMenu(page, page, "Select Category", /^Box$/);
   // Paper type (a multi-select), then the job's artwork from the artwork list
   await page.getByText("Select Paper Type").locator("..").click();
@@ -162,7 +162,7 @@ export const prepareJobSheet = async (page, api, job) => {
   job.sheetId = idOf(sheet);
   // Complete it
   await page.goto(`/admin/job-sheet-preparation/update/${job.sheetId}`);
-  await expect(page.getByRole("textbox", { name: "Job Card No." })).toHaveValue(job.sheetRef);
+  await expect(page.getByRole("textbox", { name: "Job Sheet No." })).toHaveValue(job.sheetRef);
   await pickMenu(page, page, "Pending", /^Complete/);
   await page.getByRole("button", { name: /^Update Job Sheet/ }).click();
   await page.waitForURL((u) => !/\/update\//.test(u.pathname), { timeout: 30_000 });

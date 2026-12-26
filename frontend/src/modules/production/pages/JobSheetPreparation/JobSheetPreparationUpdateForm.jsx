@@ -91,7 +91,7 @@ const isMongoId = (val) => typeof val === "string" && /^[0-9a-fA-F]{24}$/.test(v
  * total UPS under-plans a sheet whose artworks need different counts (10,000 at 4 UPS with 6,000 at 1 UPS needs 6,000).
  */
 const MAX_PDF_MB = 100;
-const DUPLICATE_JOB_CARD_MESSAGE = "A Job Card with this number already exists.";
+const DUPLICATE_JOB_CARD_MESSAGE = "A Job Sheet with this number already exists.";
 // The server's rule for a typed document number (DocumentService.typedNumber): a letter or digit first, then letters,
 // digits and / _ . - only
 const JOB_CARD_NO_PATTERN = /^[A-Za-z0-9][A-Za-z0-9/_.-]*$/;
@@ -1754,11 +1754,11 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
     if (id) {
       // nothing to check
     } else if (!jobCardNo) {
-      newErrors.jobCardNo = "Job Card No is required.";
+      newErrors.jobCardNo = "Job Sheet No is required.";
     } else if (jobCardNo.length > 20) {
       newErrors.jobCardNo = "Maximum 20 characters allowed.";
     } else if (!JOB_CARD_NO_PATTERN.test(jobCardNo)) {
-      newErrors.jobCardNo = "Job Card No starts with a letter or number and has only letters, numbers and / _ . - (no spaces).";
+      newErrors.jobCardNo = "Job Sheet No starts with a letter or number and has only letters, numbers and / _ . - (no spaces).";
     }
 
     if (!jobSheetPreparation.category) {
@@ -2648,10 +2648,10 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
         <SectionLayout>
           <SimpleGrid columns={{ base: 1, sm: 2, md: 3, lg: 5 }} spacing={5} w={"100%"}>
             <FormControl isRequired isInvalid={errors.jobCardNo}>
-              <CustomFormLabel>Job Card No.</CustomFormLabel>
+              <CustomFormLabel>Job Sheet No.</CustomFormLabel>
               {/* The number is the saved sheet's own: typed once, when the sheet is made */}
               <CustomInput
-                placeholder="Enter Job Card No."
+                placeholder="Enter Job Sheet No."
                 value={jobSheetPreparation?.jobCardNo || ""}
                 maxLength={20}
                 isReadOnly={isReadOnly || !!id}

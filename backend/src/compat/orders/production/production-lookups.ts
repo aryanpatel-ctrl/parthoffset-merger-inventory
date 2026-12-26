@@ -1,6 +1,6 @@
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, ne, sql } from 'drizzle-orm';
 import { Ctx } from '../../../db/db.service';
-import { categories, documents, items, ordersReceived, paperTypes, processOptions, salesOrderBookings } from '../../../db/schema';
+import { categories, documents, items, ordersReceived, paperTypes, processOptions, salesOrderBookings, workOrders } from '../../../db/schema';
 import { CompatError } from '../../compat-http';
 
 /**
@@ -103,4 +103,12 @@ export const orderIdsOfSobNumbers = async (ctx: Ctx, numbers: unknown[]): Promis
   const rows = await ctx.tx.select({ orderId: salesOrderBookings.orderId }).from(salesOrderBookings).innerJoin(documents, eq(documents.id, salesOrderBookings.id))
     .where(and(eq(documents.docType, 'SOB'), inArray(documents.number, wanted)));
   return [...new Set(rows.map((r) => r.orderId))];
+};
+
+/** Of these Job Sheets, the ones a Work Order is made for (not cancelled) */
+export const sheetsWithWorkOrder = async (ctx: Ctx, sheetIds: string[]): Promise<Set<string>> => {
+  if (!sheetIds.length) return new Set();
+  const rows = await ctx.tx.select({ id: workOrders.jobSheetId }).from(workOrders).innerJoin(documents, eq(documents.id, workOrders.id))
+    .where(and(inArray(workOrders.jobSheetId, sheetIds), ne(documents.status, 'cancelled')));
+  return new Set(rows.map((r) => r.id));
 };

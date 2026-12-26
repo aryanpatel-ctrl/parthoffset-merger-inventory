@@ -134,7 +134,7 @@ export default function SalesOrderBooking() {
         createurl={"/sales-order-booking/create"}
         deleteurl="/sales-order-booking"
         deleteMessage={
-          "Cancel this SOB? Its ArtWork is cancelled with it. It is refused while a Job Sheet or Job Card made from it is open."
+          "Cancel this SOB? Its ArtWork is cancelled with it. It is refused while a Job Sheet or Work Order made from it is open."
         }
         selectedRows={selectedRows}
         setSelectedRows={setSelectedRows}

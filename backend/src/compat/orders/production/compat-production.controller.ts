@@ -27,7 +27,7 @@ import { CompatController, CompatError, oldOk } from '../../compat-http';
 import { conditionsOn, mongoIds, oldListQuery } from '../../compat-shapes';
 import { docOfType, oldPaging, ownedDoc, plantFor, readAs, runAs, textOf, listAsked } from '../orders-shared';
 import { reasonOf } from '../sales/sales-input';
-import { optionNames, orderIdsOfSobNumbers, orderNames, paperByWords, paperFacts } from './production-lookups';
+import { optionNames, orderIdsOfSobNumbers, orderNames, paperByWords, paperFacts, sheetsWithWorkOrder } from './production-lookups';
 import { oldJobSheet, oldJobSheetRow, PlatformSheet, SheetRowFacts, SobProcess } from './production-shapes';
 
 /** The largest job PDF read (the file is not stored) */
@@ -308,7 +308,9 @@ export class CompatJobSheetController extends ProductionBase {
       // List rows, never a whole sheet per row: the page's sheet rows and their orders' names read once for the page
       const lines = await this.sheetRowFacts(ctx, got.data.map((r) => r.id));
       const orders = await orderNames(ctx, lines.map((l) => l.orderId));
-      const data = got.data.map((r) => oldJobSheetRow(r as Parameters<typeof oldJobSheetRow>[0], lines.filter((l) => l.sheetId === r.id), orders));
+      // Its Work Order made (the reports' Work Order column; owner 2026-12-26: it always said Pending since the old Job Card went)
+      const made = await sheetsWithWorkOrder(ctx, got.data.map((r) => r.id));
+      const data = got.data.map((r) => ({ ...oldJobSheetRow(r as Parameters<typeof oldJobSheetRow>[0], lines.filter((l) => l.sheetId === r.id), orders), jobCardFlag: made.has(r.id) ? 'done' : 'pending' }));
       return { data, pagination: got.pagination };
     });
     return oldOk('JobSheetPreparations fetched successfully', mongoIds(page));

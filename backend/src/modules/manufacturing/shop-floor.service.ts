@@ -24,6 +24,7 @@ import { MrService } from '../stock/mr.service';
 import { StockLedgerService } from '../stock/stock-ledger.service';
 import { conditionLabel, TOOL_MOVES, ToolMove } from '../masters/domain/tool-cycle';
 import { OPERATION_TOOLS } from './domain/schedule-rules';
+import { JobDetailsService } from './job-details.service';
 import { defaultUse, inputFor, inputReady, startWhy } from './domain/shop-floor-rules';
 import { DecideInput, InspectInput, InProcessQcService, OpQc, QueueRow } from './in-process-qc.service';
 import { FIRST_SHEET_AT_START, START_WAITS_FOR_FLOOR, WORK_ORDER } from './manufacturing-types';
@@ -87,6 +88,7 @@ export class ShopFloorService {
     private readonly people: FloorPeopleService,
     private readonly settings: SettingsService,
     private readonly qc: InProcessQcService,
+    private readonly details: JobDetailsService,
   ) {}
 
   /** Each operation's in-process QC (step 9): its gate, first sheet, lots, and what goes on to the ones after it */
@@ -370,6 +372,8 @@ export class ShopFloorService {
         seq: op.seq, operation: op.operation, label: op.label, after: op.after.map((b) => ({ seq: b, label: this.opOf(view, b).label, state: this.opOf(view, b).state })),
         inQty: op.inQty, inUnit: op.inUnit, outQty: op.outQty, outUnit: op.outUnit, state: op.state, plannedMachine: op.machine, plannedShift: op.shift, plannedMode: slot?.mode ?? null,
       },
+      // What of the job this operation needs to read (owner 2026-12-26): its colours, coatings, film, die … of each side
+      job: await this.details.forOperation(ctx, view, op.operation),
       run, inputLeft: left, inputUsed: run?.input ?? 0,
       startWhy: why, canStart: !why.length,
       start: {

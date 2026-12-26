@@ -211,7 +211,7 @@ export default function StockItemPage() {
   const emptiedLots = lots.length - shownLots.length;
 
   const reservedColumns = [
-    { key: "job", label: "Job Card", render: (r) => (r.jobCardNo ? <Text fontSize="sm" fontWeight="medium">{r.jobCardNo}</Text> : <Muted>—</Muted>) },
+    { key: "job", label: "Job", render: (r) => (r.jobCardNo ? <Text fontSize="sm" fontWeight="medium">{r.jobCardNo}</Text> : <Muted>—</Muted>) },
     { key: "mr", label: "Material Requisition", render: (r) => <DocLink to={docUrlOf("mr", r.mrId)}>{r.requisitionNo}</DocLink> },
     { key: "approved", label: "Approved", render: (r) => formatDate(r.approvedAt) },
     { key: "asked", label: "MR asks", align: "right", render: (r) => formatQty(r.lineQty, r.unit) },

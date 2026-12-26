@@ -27,7 +27,8 @@ import { GLUE_RATES, JOB_PLAN, JOB_PLAN_ALLOWANCE, MAKER_MAY_APPROVE, PLANNED_AS
 
 /** A step as the planner sends it on a save (the route editor) */
 export interface StepInput { seq?: unknown; operation?: unknown; after?: unknown; yieldPct?: unknown; setupLoss?: unknown }
-export interface JobPlanInput { steps?: StepInput[]; notes?: unknown }
+export interface JobPlanInput { steps?: StepInput[]; notes?: unknown; trimWaste?: unknown; extraSheets?: unknown; paperCut?: unknown }
+const TRIM_WASTE_MAX = 20;
 
 const intOf = (v: unknown, what: string, min = 0): number => {
   const x = typeof v === 'string' && v.trim() !== '' ? Number(v) : v;
@@ -90,7 +91,7 @@ export class JobPlanService {
     const allowance = (await this.settings.get<AllowanceMode>(ctx, JOB_PLAN_ALLOWANCE, { plantId: sheet.plantId })).value;
     await ctx.tx.insert(jobPlans).values({
       id, tenantId: ctx.tenantId, companyId: sheet.companyId, plantId: sheet.plantId, jobSheetId, sheetRevision: sheet.revision,
-      targetQty: target, ups, paperCut: sheet.paperCut, grossSheets: sheet.sheetQuantity + sheet.wastage, allowance, createdBy: ctx.userId,
+      targetQty: target, ups, paperCut: sheet.paperCut, grossSheets: sheet.sheetQuantity + sheet.wastage, extraSheets: sheet.wastage, allowance, createdBy: ctx.userId,
     });
     await this.saveSteps(ctx, id, await this.defaultRoute(ctx, sheet));
     await this.calculate(ctx, id);
@@ -139,7 +140,7 @@ export class JobPlanService {
   // ------------------------------------------------------------------ the draft changed
 
   /**
-   * A draft's route and notes (PDF page 18 Route editor; how losses are counted is the plant's setting, taken when the
+   * A draft's extra sheets, paper cut and trim waste (owner 2026-12-26, as the old Job Card had them), route and notes (PDF page 18 Route editor; how losses are counted is the plant's setting, taken when the
    * plan is made). The route is checked before anything is saved: a circle, a step after one not on it, a step leading
    * nowhere, a yield
    * outside 0–100 % or a part setup loss is refused in words (test 04). Then everything is worked out again
@@ -163,6 +164,24 @@ export class JobPlanService {
       const notes = typeof input.notes === 'string' && input.notes.trim() ? input.notes.trim() : null;
       if (notes && notes.length > 2000) throw new DomainError('Notes are at most 2,000 characters', 422);
       if (notes !== plan.notes) { patch.notes = notes; changes.push({ field: 'notes', from: plan.notes, to: notes }); }
+    }
+    if (input.trimWaste !== undefined) {
+      const trimWaste = typeof input.trimWaste === 'string' && input.trimWaste.trim() ? input.trimWaste.trim() : null;
+      if (trimWaste && trimWaste.length > TRIM_WASTE_MAX) throw new DomainError(`Trim waste is at most ${TRIM_WASTE_MAX} characters`, 422);
+      if (trimWaste !== plan.trimWaste) { patch.trimWaste = trimWaste; changes.push({ field: 'trimWaste', from: plan.trimWaste, to: trimWaste }); }
+    }
+    if (input.extraSheets !== undefined) {
+      const extraSheets = intOf(input.extraSheets, 'The extra sheets');
+      if (extraSheets !== plan.extraSheets) {
+        if (plan.allowance === 'steps') throw new DomainError('This plan counts losses by each step\'s yield and setup loss: change those, not the extra sheets', 422);
+        patch.extraSheets = extraSheets;
+        patch.grossSheets = plan.grossSheets - plan.extraSheets + extraSheets;
+        changes.push({ field: 'extraSheets', from: plan.extraSheets, to: extraSheets });
+      }
+    }
+    if (input.paperCut !== undefined) {
+      const paperCut = intOf(input.paperCut, 'The paper cut', 1);
+      if (paperCut !== plan.paperCut) { patch.paperCut = paperCut; changes.push({ field: 'paperCut', from: plan.paperCut, to: paperCut }); }
     }
     if (Object.keys(patch).length) await ctx.tx.update(jobPlans).set(patch).where(eq(jobPlans.id, id));
     await this.calculate(ctx, id);
@@ -398,6 +417,12 @@ export class JobPlanService {
       status: doc.status, revision: plan.sheetRevision, sheetRevision: sheet?.revision ?? plan.sheetRevision, steps, quantities, lines,
       madeBy: plan.createdBy, userId: ctx.userId as string, makerMayApprove,
     });
+    // The paper cut changed on the plan (owner 2026-12-26) needs its step: without it the floor gets paper sheets uncut
+    if (doc.status === 'draft' && plan.paperCut > 1 && !steps.some((x) => x.stage === 'cut')) {
+      const kinds = await this.opTypes.catalogue(ctx);
+      const cutter = kinds.codes().find((op) => kinds.def(op).stage === 'cut');
+      if (cutter) blockers.push(`The paper is cut in ${plan.paperCut}: add ${kinds.label(cutter)} to the route`);
+    }
     return {
       ...plan, number: doc.label, status: doc.status, jobSheetNumber: sheetDoc.label, jobSheetStatus: sheetDoc.status,
       productName: order?.productName ?? null, orderNumber: order?.orderNumber ?? null,
@@ -406,25 +431,39 @@ export class JobPlanService {
     };
   }
 
-  /** The plans: ?q= a word of its number, its Job Sheet's or its product's; ?status=; newest first */
-  async list(ctx: Ctx, query: { q?: string | null; statuses?: string[]; jobSheetId?: string | null; page?: number; limit?: number }) {
+  /**
+   * The plans: ?q= a word of its number, its Job Sheet's, SOB's, product's or client's; ?status=; ?from= / ?to= the day it
+   * was made; newest first. Each with what the old Job Card's list showed (owner 2026-12-26): new or repeat, client, SOB,
+   * category, paper type and GSM
+   */
+  async list(ctx: Ctx, query: { q?: string | null; statuses?: string[]; jobSheetId?: string | null; from?: string | null; to?: string | null; page?: number; limit?: number; maxLimit?: number }) {
     const where: SQL[] = [];
     if (query.statuses?.length) where.push(inArray(documents.status, query.statuses));
     if (query.jobSheetId) where.push(eq(jobPlans.jobSheetId, query.jobSheetId));
+    const madeOn = sql`(${jobPlans.createdAt} at time zone (select co.time_zone from companies co where co.id = ${qualified(jobPlans.companyId)}))::date`;
+    if (query.from) where.push(sql`${madeOn} >= ${query.from}::date`);
+    if (query.to) where.push(sql`${madeOn} <= ${query.to}::date`);
     const sheetDocs = sql`(select d2.number from documents d2 where d2.id = ${qualified(jobPlans.jobSheetId)})`;
+    // A field of the first product's order (a sheet has one product; an older one its first)
+    const ofOrder = (field: SQL) => sql<string | null>`(select ${field} from ${jobSheetRows} r join ${ordersReceived} o on o.id = r.order_id
+      left join ${products} p on p.id = o.product_id left join clients c on c.id = o.client_id left join categories cat on cat.id = o.category_id
+      left join paper_types pt on pt.id = o.paper_type_id left join documents sd on sd.id = r.sob_id left join ${salesOrderBookings} sob on sob.id = r.sob_id
+      where r.sheet_id = ${qualified(jobPlans.jobSheetId)} order by r.line_no limit 1)`;
     if (query.q) {
       const like = likeText(query.q);
       where.push(or(ilike(documents.number, like), sql`${sheetDocs} ilike ${like}`,
-        sql`exists (select 1 from ${jobSheetRows} r join ${ordersReceived} o on o.id = r.order_id join ${products} p on p.id = o.product_id where r.sheet_id = ${qualified(jobPlans.jobSheetId)} and p.name ilike ${like})`) as SQL);
+        sql`exists (select 1 from ${jobSheetRows} r join ${ordersReceived} o on o.id = r.order_id join ${products} p on p.id = o.product_id left join clients c on c.id = o.client_id
+          left join documents sd on sd.id = r.sob_id where r.sheet_id = ${qualified(jobPlans.jobSheetId)} and (p.name ilike ${like} or c.name ilike ${like} or sd.number ilike ${like}))`) as SQL);
     }
     const page = Math.max(1, query.page ?? 1);
-    const limit = Math.min(100, Math.max(1, query.limit ?? 25));
+    const limit = Math.min(query.maxLimit ?? 100, Math.max(1, query.limit ?? 25));
     const filter = where.length ? and(...where) : undefined;
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(jobPlans).innerJoin(documents, eq(documents.id, jobPlans.id)).where(filter);
     const rows = await ctx.tx.select({
       id: jobPlans.id, number: documents.number, status: documents.status, jobSheetId: jobPlans.jobSheetId, jobSheetNumber: sheetDocs, targetQty: jobPlans.targetQty,
       calcStatus: jobPlans.calcStatus, createdAt: jobPlans.createdAt, approvedAt: jobPlans.approvedAt,
-      productName: sql<string | null>`(select p.name from ${jobSheetRows} r join ${ordersReceived} o on o.id = r.order_id join ${products} p on p.id = o.product_id where r.sheet_id = ${qualified(jobPlans.jobSheetId)} order by r.line_no limit 1)`,
+      productName: ofOrder(sql`p.name`), clientName: ofOrder(sql`c.name`), jobType: ofOrder(sql`o.artwork_kind`), categoryName: ofOrder(sql`cat.name`),
+      paperTypeName: ofOrder(sql`pt.name`), gsm: ofOrder(sql`o.gsm::text`), sobNumber: ofOrder(sql`sd.number`), referenceId: ofOrder(sql`sob.reference_id`),
     }).from(jobPlans).innerJoin(documents, eq(documents.id, jobPlans.id)).where(filter).orderBy(desc(jobPlans.createdAt)).limit(limit).offset((page - 1) * limit);
     return paged(rows.map((r) => ({ ...r, number: this.docs.labelOf(JOB_PLAN, r.number), jobSheetNumber: this.docs.labelOf(JS, r.jobSheetNumber as string | null) })), total, { page, limit });
   }

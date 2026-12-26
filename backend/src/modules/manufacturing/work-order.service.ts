@@ -778,9 +778,10 @@ export class WorkOrderService {
     const planNo = sql<string | null>`(select d2.number from documents d2 where d2.id = ${qualified(workOrders.jobPlanId)})`;
     const sheetNo = sql<string | null>`(select d2.number from documents d2 where d2.id = ${qualified(workOrders.jobSheetId)})`;
     const productName = sql<string | null>`(select p.name from ${ordersReceived} o join ${products} p on p.id = o.product_id where o.id = ${qualified(workOrders.orderId)})`;
+    const clientName = sql<string | null>`(select c.name from ${ordersReceived} o join ${clients} c on c.id = o.client_id where o.id = ${qualified(workOrders.orderId)})`;
     if (query.q) {
       const like = likeText(query.q);
-      where.push(or(ilike(documents.number, like), sql`${planNo} ilike ${like}`, sql`${sheetNo} ilike ${like}`, sql`${productName} ilike ${like}`) as SQL);
+      where.push(or(ilike(documents.number, like), sql`${clientName} ilike ${like}`, sql`${planNo} ilike ${like}`, sql`${sheetNo} ilike ${like}`, sql`${productName} ilike ${like}`) as SQL);
     }
     const page = Math.max(1, query.page ?? 1);
     const limit = Math.min(100, Math.max(1, query.limit ?? 25));
@@ -791,7 +792,9 @@ export class WorkOrderService {
     const placed = sql<number>`(select count(distinct s.seq)::int from ${scheduleSlots} s where s.wo_id = ${qualified(workOrders.id)} and s.status = 'assigned')`;
     const ends = sql<string | null>`(select max(coalesce(s.return_date, s.slot_date))::text from ${scheduleSlots} s where s.wo_id = ${qualified(workOrders.id)} and s.status = 'assigned')`;
     const rows = await ctx.tx.select({
-      id: workOrders.id, number: documents.number, status: documents.status, jobPlanNumber: planNo, jobSheetNumber: sheetNo, productName,
+      id: workOrders.id, number: documents.number, status: documents.status, jobPlanNumber: planNo, jobSheetNumber: sheetNo, productName, clientName,
+      // A new or a repeat job (owner 2026-12-26, as the old Job Card's badge)
+      jobType: sql<string | null>`(select o.artwork_kind from ${ordersReceived} o where o.id = ${qualified(workOrders.orderId)})`,
       targetQty: workOrders.targetQty, dueDate: workOrders.dueDate, needBy: workOrders.needBy, priority: workOrders.priority, createdAt: workOrders.createdAt,
       operations, placed, ends,
       // A make-up work order: the one it makes up (owner 2026-12-26)

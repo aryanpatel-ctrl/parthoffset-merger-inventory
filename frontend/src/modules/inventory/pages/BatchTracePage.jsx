@@ -53,13 +53,13 @@ function TraceSearch() {
     <VStack align="stretch" spacing={4} px={{ base: 3, md: 6 }} py={5} maxW="1100px">
       <Box>
         <Text as="h1" fontSize="xl" fontWeight="semibold">Batch Trace</Text>
-        <Text fontSize="sm" color="fg.muted">Where a batch came from (GRN, PO, supplier) and where it went (MRs, Job Cards, returns, scrap), or which batches a job used.</Text>
+        <Text fontSize="sm" color="fg.muted">Where a batch came from (GRN, PO, supplier) and where it went (MRs, jobs, returns, scrap), or which batches a job used.</Text>
       </Box>
       <form onSubmit={(e) => { e.preventDefault(); setParams(text.trim() ? { q: text.trim() } : {}); }}>
         <HStack maxW="640px">
           <InputGroup size="sm">
             <InputLeftElement pointerEvents="none"><FiSearch /></InputLeftElement>
-            <Input aria-label="Batch, supplier's batch, GRN or Job Card number" placeholder="Batch, supplier's batch, GRN or Job Card number" value={text} onChange={(e) => setText(e.target.value)} />
+            <Input aria-label="Batch, supplier's batch, GRN or Job Sheet number" placeholder="Batch, supplier's batch, GRN or Job Sheet number" value={text} onChange={(e) => setText(e.target.value)} />
           </InputGroup>
           <Button size="sm" type="submit" colorScheme="blue">Search</Button>
         </HStack>

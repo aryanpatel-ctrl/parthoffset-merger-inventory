@@ -25,7 +25,7 @@ import { ProductsService } from '../masters/products.service';
 import { inScope, DataScope } from '../../core/authz/data-scope';
 import { ARTWORK_KINDS, assertExpiryAfterMfg, BATCH_MODES, Batch, BatchInput, checkBatches, checkOrderDates, isRate, MAX_ETC_DAYS, MAX_ORDER_COMMENT, monthStartBack, quantityOf } from './domain/order-rules';
 import { dateOf } from '../../common/fields';
-import { CPO, JOB_CARD, JOB_SHEET, OR, QuantityChange } from './order-flow-hooks';
+import { CPO, JOB_SHEET, WORK_ORDER, OR, QuantityChange } from './order-flow-hooks';
 import { checkGsmReason, checkRateReason, isRealChange, MAX_GSM } from '../masters/domain/products';
 import { activeReasonsOf } from '../masters/reason-views';
 import { holdReasonOf, holdRefusal, orderStatusWord } from './domain/holds';
@@ -104,7 +104,7 @@ export type OrderListQuery = ListFilterQuery & { clientId?: string; productId?: 
  * to pending only while it has no open SOB, cancelled only while nothing made from it is open. The order owns the
  * commercial figures: client, product, quantity and batches, rate and GSM, delivery. A rate or GSM other than the
  * product's is recorded on the product from here (source order_received, from the order's date) and applies to new
- * orders only (user decision 2026-10-30: no rewriting of open orders). Not edited once a Job Card is open on it.
+ * orders only (user decision 2026-10-30: no rewriting of open orders). Not edited once a Work Order is open on it.
  * Closed once fully dispatched (asked by the dispatch module), back to complete when that no longer holds.
  */
 @Injectable()
@@ -328,20 +328,20 @@ export class OrdersService {
     if (order.status === 'cancelled') throw new DomainError(`${order.number} is cancelled`, 409);
     // Fully dispatched: only Update Quantity (dispatch follows it: a larger quantity opens it for dispatch again)
     if (order.status === 'closed' && !quantityOnly) throw new DomainError(`${order.number} is closed (fully dispatched): it can't be edited`, 409);
-    // The quantity alone may still change (Update Quantity on its SOB): a Job Card follows it through the order increase
+    // The quantity alone may still change (Update Quantity on its SOB): its open documents follow it
     if (quantityOnly) return;
-    // As TEAM's (orderReceived.service _hasConvertedJobCard, 2026-12-21 compare): once a Job Card is made for it, open or
-    // completed, the order is not edited again; only a cancelled Job Card leaves it editable
-    const cards = (await this.jobCardsOf(ctx, [order.id])).get(order.id) ?? [];
-    if (cards.length) throw new DomainError(`Order Received cannot be edited after Job Card is generated (${order.number}: Job Card ${cards.join(', ')})`, 409);
+    // As TEAM's (orderReceived.service _hasConvertedJobCard, 2026-12-21 compare): once a Work Order is made for it, open or
+    // completed, the order is not edited again; only a cancelled Work Order leaves it editable
+    const cards = (await this.workOrdersOf(ctx, [order.id])).get(order.id) ?? [];
+    if (cards.length) throw new DomainError(`The order can't be edited once its Work Order is made (${order.number}: ${cards.join(', ')})`, 409);
   }
 
   /**
-   * The Job Cards made for these orders, each order's labels, open or completed (cancelled ones left out): one made locks
+   * The Work Orders made for these orders, each order's labels, open or completed (cancelled ones left out): one made locks
    * the order's edit. Found as the order's flow finds them (made from it at any depth: its SOB, ArtWork, Job Sheet; the
-   * sheet's rows name the order), for a whole list page in one query; nothing below a Job Card is walked
+   * sheet's rows name the order), for a whole list page in one query; nothing below a Work Order is walked
    */
-  async jobCardsOf(ctx: Ctx, orderIds: string[]): Promise<Map<string, string[]>> {
+  async workOrdersOf(ctx: Ctx, orderIds: string[]): Promise<Map<string, string[]>> {
     const ids = [...new Set(orderIds)];
     const out = new Map<string, string[]>();
     if (!ids.length) return out;
@@ -350,10 +350,10 @@ export class OrdersService {
         select from_id, to_id, 1 from document_links where from_id in (${sql.join(ids.map((i) => sql`${i}::uuid`), sql`, `)})
         union
         select d.root, l.to_id, d.depth + 1 from document_links l join down d on l.from_id = d.id
-          join documents f on f.id = d.id where d.depth < 20 and f.doc_type <> ${JOB_CARD}
+          join documents f on f.id = d.id where d.depth < 20 and f.doc_type <> ${WORK_ORDER}
       )
       select distinct d.root, x.doc_type, x.number, x.created_at from down d join documents x on x.id = d.id
-      where x.doc_type = ${JOB_CARD} and x.status <> 'cancelled'
+      where x.doc_type = ${WORK_ORDER} and x.status <> 'cancelled'
       order by x.created_at`);
     for (const r of res.rows) {
       const label = this.docs.labelOf(r.doc_type, r.number);
@@ -364,8 +364,8 @@ export class OrdersService {
   }
 
   /**
-   * An edit (not once a Job Card is open on it; client, product and plant only while pending). quantityOnly: Update
-   * Quantity, which changes only the quantity and batches and may do so with a Job Card open. Returns the quantity
+   * An edit (not once a Work Order is made for it; client, product and plant only while pending). quantityOnly: Update
+   * Quantity, which changes only the quantity and batches and may do so with a Work Order open. Returns the quantity
    * change, if any, for the documents made from the order to follow
    */
   async update(ctx: Ctx, id: string, input: OrderInput, { quantityOnly = false }: { quantityOnly?: boolean } = {}): Promise<{ order: Awaited<ReturnType<OrdersService['get']>>; quantityChange: QuantityChange | null }> {

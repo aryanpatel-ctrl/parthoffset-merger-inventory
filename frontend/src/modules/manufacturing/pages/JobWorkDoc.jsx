@@ -15,6 +15,7 @@ import { useDocAction } from "../../../shared/doc/useFlowDoc";
 import { usePermission } from "../../../hooks/usePermission";
 import { JWO_TABS, jwoColour } from "../woWords";
 import JobWorkGoesWith from "../components/JobWorkGoesWith";
+import { OperationDetails } from "../components/JobDetails";
 import StatusFlowStepper from "../../inventory/components/StatusFlowStepper";
 
 /** Owner 2026-12-25: Draft (Send for challan) → Challan (at the job worker) → Inward Receipt (good back, waste worked out, QC) → Closed */
@@ -123,6 +124,7 @@ export default function JobWorkDoc() {
             {j.closeNote && <FormControl gridColumn={{ lg: "span 2" }}><CustomFormLabel>Closed</CustomFormLabel><CustomInput value={j.closeNote} isReadOnly /></FormControl>}
           </SimpleGrid>
         </SectionLayout>
+        <OperationDetails job={j.job} />
 
         <JobWorkGoesWith j={j} id={id} may={may} onChange={setJ} onDirty={setGoesDirty} />
 

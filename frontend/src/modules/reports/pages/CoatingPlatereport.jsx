@@ -354,7 +354,7 @@ export default function CoatingPlatereport() {
           </Button>
         }
         columns={wrapColumnsForReport([
-          { name: "Job Card No", render: (row) => row.jobCardNo?.jobCardNo || "-" },
+          { name: "Job Sheet No", render: (row) => row.jobCardNo?.jobCardNo || "-" },
           {
             name: "Coating Plate Created Date",
             value: "createdAt",

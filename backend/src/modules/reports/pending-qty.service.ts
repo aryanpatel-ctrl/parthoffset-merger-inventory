@@ -104,7 +104,7 @@ export class PendingQtyService {
 
   /**
    * Per order: its quantities, the Job Sheets (not cancelled) planning it (rows, or batch lines for an order in
-   * batches), its Set to 0s, and each sheet's Job Cards (the document flow's produced_as, not cancelled)
+   * batches), its Set to 0s, and each sheet's Work Orders (not cancelled)
    */
   private async figures(ctx: Ctx, orders: OrderHead[]) {
     const ids = orders.map((o) => o.id);
@@ -126,9 +126,9 @@ export class PendingQtyService {
       where cl.order_id in ${ids}`);
     const sheetIds = [...new Set([...rows.rows.map((r) => r.sheet_id), ...closed.rows.map((c) => c.sheet_id)])];
     const cards = sheetIds.length ? (await ctx.tx.execute<{ sheet_id: string; number: string }>(sql`
-      select l.from_id as sheet_id, cd.number from document_links l join documents cd on cd.id = l.to_id
-      where l.from_id in ${sheetIds} and l.relation = 'produced_as' and cd.doc_type = 'JC' and cd.status <> 'cancelled'
-      order by cd.created_at`)).rows : [];
+      select w.job_sheet_id as sheet_id, wd.number from work_orders w join documents wd on wd.id = w.id
+      where w.job_sheet_id in ${sheetIds} and wd.status <> 'cancelled' and wd.number is not null
+      order by wd.created_at`)).rows : [];
     const cardsOf = new Map<string, string[]>();
     for (const c of cards) pushTo(cardsOf, c.sheet_id, c.number);
     // Each order's batches, rows and Set to 0s grouped once (not filtered per order)
@@ -199,7 +199,7 @@ export class PendingQtyService {
   private line(l: PendingLine) {
     return {
       kind: l.kind, date: l.at, jobSheetId: l.jobSheetId, jobSheetNumber: l.jobSheetNumber, jobSheetStatus: l.jobSheetStatus, jobCardNumbers: l.jobCardNumbers,
-      jobCardNo: l.jobCardNumbers.join(', ') || '-', batchId: l.batchId, batchName: l.batchName ?? '-', batchNumber: l.batchName ?? '-',
+      jobCardNo: l.jobSheetNumber || '-', batchId: l.batchId, batchName: l.batchName ?? '-', batchNumber: l.batchName ?? '-',
       orderQty: l.orderQty, productionQty: l.productionQty, producedQuantity: l.productionQty, closedQty: l.closedQty, pendingQuantity: l.pendingQty,
       pendingQtyDisplay: pendingDisplayOf(l.pendingQty), canClosePendingQty: l.canClose, pendingQtyManuallyClosed: l.kind === 'closed',
       setToZeroDisplayReason: l.closure?.reason ?? '', setToZeroPreviousPendingQty: l.closure ? l.closedQty : null,
@@ -236,7 +236,7 @@ export class PendingQtyService {
             at: c.closedAt,
             row: {
               ...this.head(o), id: c.id, _id: c.id, closureId: c.id, jobSheetId: c.sheetId, jobSheetNumber: c.sheetNumber, jobCardNumbers: c.jobCardNumbers,
-              jobCardNo: c.jobCardNumbers.join(', ') || '-', batchId: c.batchId, batchName: c.batchName ?? '-', orderQty: c.orderQty, productionQty: c.producedQty,
+              jobCardNo: c.sheetNumber || '-', batchId: c.batchId, batchName: c.batchName ?? '-', orderQty: c.orderQty, productionQty: c.producedQty,
               producedQuantity: c.producedQty, pendingQuantity: 0, pendingQtyDisplay: '0', earlierPendingQty: c.pendingQty, earlierPendingQtyDisplay: pendingDisplayOf(c.pendingQty),
               setToZeroPreviousPendingQty: c.pendingQty, closedReason: c.reason, setToZeroDisplayReason: c.reason, pendingQtyManuallyClosed: true,
               closedBy: c.closedBy, closedByName: c.closedByName, closedAt: c.closedAt,
@@ -254,7 +254,7 @@ export class PendingQtyService {
         at: latestOf([new Date(o.created_at), ...lines.map((l) => l.at)]) as Date,
         row: {
           ...this.head(o),
-          jobCardNo: [...new Set(lines.flatMap((l) => l.jobCardNumbers))].join(', ') || '-',
+          jobCardNo: [...new Set(lines.map((l) => l.jobSheetNumber).filter(Boolean))].join(', ') || '-',
           totalQuantity: o.quantity, orderQty: totals.orderQty, productionQty: totals.productionQty, producedQuantity: totals.productionQty, closedQty: totals.closedQty,
           pendingQuantity: totals.pendingQty, pendingQtyDisplay: pendingDisplayOf(totals.pendingQty), pendingQtyTotal: totals.pendingQtyTotal, exceedQtyTotal: totals.exceedQtyTotal,
           canClosePendingQty: closable.length > 0,

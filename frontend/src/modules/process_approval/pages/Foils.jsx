@@ -246,7 +246,7 @@ export default function Foils() {
         <>
           <Tr bg="gray.100">
             <Td borderLeft="3px solid #38B2AC" borderBottom="none"></Td>
-            <Td color="gray.700" fontSize="10px" textTransform="uppercase" fontStyle="italic" fontWeight="bold" borderBottom="none" py={1} px={2}>JOB CARD NO</Td>
+            <Td color="gray.700" fontSize="10px" textTransform="uppercase" fontStyle="italic" fontWeight="bold" borderBottom="none" py={1} px={2}>JOB SHEET NO</Td>
             <Td color="gray.700" fontSize="10px" textTransform="uppercase" fontStyle="italic" fontWeight="bold" borderBottom="none" py={1} px={2}>SOB ID</Td>
             <Td color="gray.700" fontSize="10px" textTransform="uppercase" fontStyle="italic" fontWeight="bold" borderBottom="none" py={1} px={2}>UPS</Td>
             <Td color="gray.700" fontSize="10px" textTransform="uppercase" fontStyle="italic" fontWeight="bold" borderBottom="none" py={1} px={2}>VENDOR NAME</Td>
@@ -300,7 +300,7 @@ export default function Foils() {
       <>
         <Tr bg="gray.100">
           <Td borderLeft="3px solid #38B2AC" borderBottom="none"></Td>
-          <Td color="gray.700" fontSize="10px" textTransform="uppercase" fontStyle="italic" fontWeight="bold" borderBottom="none" py={1} px={2}>JOB CARD NO</Td>
+          <Td color="gray.700" fontSize="10px" textTransform="uppercase" fontStyle="italic" fontWeight="bold" borderBottom="none" py={1} px={2}>JOB SHEET NO</Td>
           <Td color="gray.700" fontSize="10px" textTransform="uppercase" fontStyle="italic" fontWeight="bold" borderBottom="none" py={1} px={2}>SOB ID</Td>
           <Td color="gray.700" fontSize="10px" textTransform="uppercase" fontStyle="italic" fontWeight="bold" borderBottom="none" py={1} px={2}>UPS</Td>
           <Td color="gray.700" fontSize="10px" textTransform="uppercase" fontStyle="italic" fontWeight="bold" borderBottom="none" py={1} px={2}>VENDOR NAME</Td>
@@ -543,7 +543,7 @@ export default function Foils() {
       <ListingLayout
         columns={[
           {
-            name: "Job Card No",
+            name: "Job Sheet No",
             render: (row) => {
               const draftItems = getDraftItems(row);
               const draftJcNo = draftItems && draftItems.length > 0 ? draftItems[0].jobCardNo : null;

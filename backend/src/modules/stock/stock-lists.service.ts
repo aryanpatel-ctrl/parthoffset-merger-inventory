@@ -164,7 +164,7 @@ export class StockListsService {
       // deleted=exclude: drafts deleted (their deletion flag) left out, as the current screens' lists (compat)
       query.deleted === 'exclude' ? sql`${mr.deletedAt} is null` : undefined,
       oneOf(mr.mrType, codesOf(query.mrType, MR_TYPES, 'The MR type')),
-      oneOf(mr.jobDocId, idsOf(query.jobDocId ?? query.jobCardId, 'Job Card')),
+      oneOf(mr.jobDocId, idsOf(query.jobDocId ?? query.jobCardId, 'Job')),
       oneOf(mr.departmentId, idsOf(query.departmentId, 'department')),
       oneOf(mr.urgency, codesOf(query.urgency, URGENCIES, 'The urgency')),
       (() => {

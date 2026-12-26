@@ -676,7 +676,7 @@ export default function ProductDetailReport() {
       ? formatDuration24h(s4Start, null, true)
       : "-";
 
-  // 5. Jobcard: can never start earlier than Jobsheet completion! Before Jobsheet is completed, it does NOT start!
+  // 5. Work Order: can never start earlier than Jobsheet completion! Before Jobsheet is completed, it does NOT start!
   const minS5Start = s4End || (currentStep >= 5 ? s4Start : null);
   const rawS5Start = currentStep >= 5
     ? (isJobCardGenerated
@@ -701,7 +701,7 @@ export default function ProductDetailReport() {
       ? formatDuration24h(s5Start, null, true)
       : "-";
 
-  // 6. Dispatch: can never start earlier than Jobcard completion
+  // 6. Dispatch: can never start earlier than Work Order completion
   const minS6Start = s5End || s5Start || s4End || s3End || s2End || s1End || s1Start;
   const rawS6Start = currentStep >= 6 ? (stageDates.dispatch || (currentStep === 6 ? (product.createdAt || product.stageDate) : minS6Start)) : null;
   const s6Start = (rawS6Start && minS6Start && new Date(rawS6Start).getTime() < new Date(minS6Start).getTime())
@@ -826,8 +826,8 @@ export default function ProductDetailReport() {
     },
     {
       step: 5,
-      name: "Jobcard",
-      shortName: "Jobcard Generation",
+      name: "Work Order",
+      shortName: "Work Order",
       targetDays: "1–2 days",
       daysTaken: currentStep < 5 ? "-" : s5Duration,
       durationDays: currentStep >= 5 ? s5Days : 0,
@@ -845,7 +845,7 @@ export default function ProductDetailReport() {
       icon: FiPrinter,
       details: [
         {
-          label: "JOBCARD NO.",
+          label: "WORK ORDER NO.",
           value:
             currentStep < 5
               ? "-"
@@ -965,7 +965,7 @@ export default function ProductDetailReport() {
         currentStep < 5
           ? "-"
           : isJobCardGenerated && product.jobCardNo && product.jobCardNo !== "-"
-            ? `JC: ${product.jobCardNo}`
+            ? `WO: ${product.jobCardNo}`
             : "-",
     },
     {
@@ -1016,9 +1016,9 @@ export default function ProductDetailReport() {
 
   // 2. Stage 5: Job Card (only if reached or generated)
   if (isJobCardGenerated) {
-    const jcNo = product.jobCardNo && product.jobCardNo !== "-" ? product.jobCardNo : "Job Card";
+    const jcNo = product.jobCardNo && product.jobCardNo !== "-" ? product.jobCardNo : "Work Order";
     activities.push({
-      title: `Job Card (${jcNo}) generated and assigned to production`,
+      title: `Work Order (${jcNo}) made for production`,
       time: formatActivityTime(stageDates.jobCard || product.stageDate),
       user: loggedInUserName,
       isCurrent: false,
@@ -1026,7 +1026,7 @@ export default function ProductDetailReport() {
   } else if (currentStepNum >= 5) {
     const jsNo = product.jobSheetNo && product.jobSheetNo !== "-" ? product.jobSheetNo : "Job Sheet";
     activities.push({
-      title: `Job Sheet (${jsNo}) completed — Job Card not generated yet`,
+      title: `Job Sheet (${jsNo}) completed — Work Order not made yet`,
       time: formatActivityTime(stageDates.jobSheet || product.stageDate),
       user: loggedInUserName,
       isCurrent: false,

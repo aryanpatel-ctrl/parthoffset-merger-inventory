@@ -330,6 +330,20 @@ const plansPhase = async () => {
       if (!made) return;
       s.planId = made.id; s.planNumber = made.number;
     }
+    // SCENARIO_PLAN=1 (owner 2026-12-26): what the old Job Card had, changed on the plan: 25 more extra sheets, the paper
+    // cut in 2 with its Sheeting step first, the trim waste; carried on to the Work Order and the floor
+    if (process.env.SCENARIO_PLAN === '1' && s.planEdited !== s.planId) {
+      await step(`${key}: ${s.planNumber}: 25 extra sheets, paper cut in 2, trim waste`, () => asMe(async (ctx) => {
+        const p = await svc.plans.get(ctx, s.planId);
+        if (p.status !== 'draft') return { summary: `${p.status}: left as it is` };
+        const cut = await svc.plans.update(ctx, s.planId, { paperCut: 2, extraSheets: p.extraSheets + 25, trimWaste: '5 mm' });
+        if (!p.steps.some((x) => x.operation === 'sheeting') && !cut.blockers.some((b) => /paper is cut in 2/.test(b))) throw new Error('approvable without its cutting step');
+        const route = p.steps.some((x) => x.operation === 'sheeting') ? p.steps : [{ seq: 1, operation: 'sheeting', after: [], yieldPct: 100, setupLoss: 0 }, ...p.steps.map((x) => ({ ...x, seq: x.seq + 1, after: x.after.length ? x.after.map((n) => n + 1) : [1] }))];
+        const now = await svc.plans.update(ctx, s.planId, { steps: route.map(({ seq, operation, after, yieldPct, setupLoss }) => ({ seq, operation, after, yieldPct, setupLoss })) });
+        return { summary: `${now.printingSheets} job sheets from ${now.paperSheets} paper sheets; ${now.steps.map((x) => x.label).join(' > ')}` };
+      }));
+      s.planEdited = s.planId;
+    }
     const ok = await step(`${key}: ${s.planNumber} approved`, () => asMe(async (ctx) => {
       const p = await svc.plans.get(ctx, s.planId);
       if (p.status === 'draft' && p.blockers.length) await svc.plans.recalculate(ctx, s.planId);

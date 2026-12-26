@@ -2248,6 +2248,13 @@
       "when": 1798277387170,
       "tag": "0351_blanks_to_tool_vendor",
       "breakpoints": true
+    },
+    {
+      "idx": 352,
+      "version": "7",
+      "when": 1798277447170,
+      "tag": "0352_job_plan_details",
+      "breakpoints": true
     }
   ]
 }

@@ -33,7 +33,7 @@ const DECISIONS = {
   },
   // A Job Card's MR (its demand), reviewed whole before its stock is held (owner 2026-11-11)
   demand_approve: {
-    title: "Approve the Job Card's MR",
+    title: "Approve the job's MR",
     prompt: "Its stock is held for the job from now. A comment is optional.",
     placeholder: "e.g. Quantities and paper checked",
     button: "Approve",
@@ -41,8 +41,8 @@ const DECISIONS = {
     minLength: 0,
   },
   demand_send_back: {
-    title: "Send back the Job Card's MR",
-    prompt: "Say what to correct on the Job Card. Nothing is held for it; once the Job Card is changed it waits for review again.",
+    title: "Send back the job's MR",
+    prompt: "Say what to correct on the Job Plan. Nothing is held for it; once the Job Plan is changed it waits for review again.",
     placeholder: "e.g. Extra sheets too few for the die-cut",
     button: "Send back",
     colorScheme: "red",

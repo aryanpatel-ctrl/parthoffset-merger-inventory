@@ -15,6 +15,7 @@ import { formatDate } from "../../../shared/doc/format.js";
 import { useDocAction } from "../../../shared/doc/useFlowDoc";
 import { usePermission } from "../../../hooks/usePermission";
 import JobWorkDialog from "../components/JobWorkDialog";
+import { OperationDetails } from "../components/JobDetails";
 import { floorStateColour, jwoColour, STEP_PAGES } from "../woWords";
 
 const th = { px: "4px", py: "4px", fontSize: "0.75rem", border: "1px solid #4C585B", whiteSpace: "normal", textAlign: "left", lineHeight: "1.2" };
@@ -251,6 +252,7 @@ export default function ShopFloorOperation() {
             {run?.shortReasonLabel && <FormControl gridColumn={{ lg: "span 2" }}><CustomFormLabel>Input not used</CustomFormLabel><CustomInput value={`${run.shortReasonLabel}${run.shortNote ? `: ${run.shortNote}` : ""}`} isReadOnly /></FormControl>}
           </SimpleGrid>
         </SectionLayout>
+        <OperationDetails job={c.job} />
 
         {op.after.length > 0 && (
           <>

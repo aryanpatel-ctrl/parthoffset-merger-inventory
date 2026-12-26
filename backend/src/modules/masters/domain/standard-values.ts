@@ -265,7 +265,7 @@ export const LISTED_REASONS: { kind: ReasonKind; code: string; label: string; ne
   { kind: 'record_cancel', code: 'ARTWORK_CHANGED', label: "Artwork Changed", needsNote: false, appliesTo: ["artWork", "jobSheetPreparation", "jobCardGenerate"] },
   { kind: 'record_cancel', code: 'REQUIREMENTS_CHANGED', label: "Requirements Changed", needsNote: false, appliesTo: ["materialRequisition", "vendorRFQ"] },
   { kind: 'record_cancel', code: 'DUPLICATE_ENTRY', label: "Duplicate Entry", needsNote: false, appliesTo: ["materialRequisition"] },
-  { kind: 'record_cancel', code: 'JOB_CARD_CANCELLED', label: "Job Card Cancelled", needsNote: false, appliesTo: ["materialRequisition"] },
+  { kind: 'record_cancel', code: 'JOB_CARD_CANCELLED', label: "Work Order Cancelled", needsNote: false, appliesTo: ["materialRequisition"] },
   { kind: 'record_cancel', code: 'WRONG_ITEM_SELECTED', label: "Wrong Item Selected", needsNote: false, appliesTo: ["materialRequisition"] },
   { kind: 'record_cancel', code: 'QUANTITY_ERROR', label: "Quantity Error", needsNote: false, appliesTo: ["materialRequisition", "materialIssue"] },
   { kind: 'record_cancel', code: 'VENDOR_ISSUE', label: "Vendor Issue", needsNote: false, appliesTo: ["purchaseOrder", "jobWorkChallan"] },

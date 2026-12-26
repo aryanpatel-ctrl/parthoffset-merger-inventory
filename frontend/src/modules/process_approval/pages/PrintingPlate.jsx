@@ -93,7 +93,7 @@ export default function PrintingPlate() {
                     </HStack>
                 }
                 columns={[
-                    { name: "Job Card No", value: ["jobCardNo", "jobCardNo"] },
+                    { name: "Job Sheet No", value: ["jobCardNo", "jobCardNo"] },
                     {
                         name: "SOB ID",
                         sortValue: ["jobCardNo", "artWorkDetails"],

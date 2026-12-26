@@ -229,7 +229,7 @@ export class CompatMrController {
       if (type === 'sales_order') throw new CompatError(400, SALES_ORDER_MR_REFUSED);
       input.mrType = type;
       input.plantId = (await defaultOrg(ctx)).plantId;
-      if (body.jobCard) input.jobDocId = await idIn(ctx.tx, documents, body.jobCard, 'Job Card not found');
+      if (body.jobCard) input.jobDocId = await idIn(ctx.tx, documents, body.jobCard, 'Job not found');
     }
     if (type === 'advance' && body.purpose && typeof body.purpose === 'object') {
       const p = body.purpose as Body;
@@ -344,8 +344,8 @@ export class CompatMrController {
   @Get('by-job-card/:jobCardId')
   @RequirePermission(MR_READERS)
   async byJobCard(@Auth() who: Principal, @Param('jobCardId') jobCardId: string) {
-    return oldOk('MRs by job card retrieved successfully', await read(this.db, who, async (ctx) => {
-      const jobDocId = await platformId(ctx.tx, documents, jobCardId, 'Job Card not found');
+    return oldOk('MRs of the job retrieved successfully', await read(this.db, who, async (ctx) => {
+      const jobDocId = await platformId(ctx.tx, documents, jobCardId, 'Job not found');
       const list = await this.lists.mrs(ctx, { jobDocId, deleted: 'exclude', allKinds: 'yes' }, scopeOfAny(who, MR_READERS), parsePaging({ limit: 200 }));
       const out = [];
       for (const row of list.data) out.push(await this.old(ctx, await this.mrs.get(ctx, row.id), { figures: false }));

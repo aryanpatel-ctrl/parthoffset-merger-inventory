@@ -679,7 +679,7 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
                 <FormErrorMessage>{mergedErrors.capacityHoursPerDay}</FormErrorMessage>
               )}
             </FormControl>
-            {/* ERPNext's Workstation › Job Capacity: "Run parallel job cards in a workstation" (a press 1; pasting tables more) */}
+            {/* ERPNext's Workstation › Job Capacity: "Run parallel jobs in a workstation" (a press 1; pasting tables more) */}
             <FormControl>
               <CustomFormLabel>Job Capacity</CustomFormLabel>
               <CustomInput
@@ -690,7 +690,7 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
                 onChange={(e) => handleChange("productionCapacity", e.target.value.replace(/[^0-9]/g, "").slice(0, 3))}
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               />
-              <Text fontSize="2xs" color="fg.subtle" mt={0.5}>Run parallel job cards in a workstation</Text>
+              <Text fontSize="2xs" color="fg.subtle" mt={0.5}>Run parallel jobs in a workstation</Text>
             </FormControl>
             {/* ERPNext's Workstation › Status set by hand: Maintenance or Problem stops starts and bookings on it */}
             <FormControl>

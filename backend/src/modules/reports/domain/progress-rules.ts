@@ -1,12 +1,12 @@
 /**
  * Product-Wise Progress rules (domain: no database), as the current app's report and its product detail page have
  * them, with the owner's plan of 2026-10-30 (built from the document flow, no copies):
- *  - six stages: Order Received, SOB, ArtWork, Job Sheet, Job Card, Dispatch; an order is at the first one not done
+ *  - six stages: Order Received, SOB, ArtWork, Job Sheet, Work Order, Dispatch; an order is at the first one not done
  *      1 its order is pending                     2 no SOB live, or its SOB is not complete
  *      3 no ArtWork live, or it is not approved   4 something is still to plan, no Job Sheet, or one is not complete
- *      5 a complete sheet has no Job Card live, or a card is open             6 every card complete: Dispatch
+ *      5 a complete sheet has no Work Order live, or one is not completed     6 every one completed, or the order is closed (fully dispatched): Dispatch
  *    (a stage starts when the one before it ended: the SOB made, completed, the ArtWork approved, the last sheet
- *    completed, the last card completed)
+ *    completed, the last Work Order completed)
  *  - days are calendar days in the company's time zone, the first day counting as 1 (the current app's ceil, min 1)
  *  - due date = order date + ETC days (15 when none); order age = days since the order date; Overdue when the age
  *    is above the ETC, At Risk when 2 days or fewer are left (ETC − age), else On Track (the current app's thresholds)
@@ -18,7 +18,7 @@ export const STAGES = [
   { step: 2, key: 'sob', name: 'SOB', targetDays: '2 days' },
   { step: 3, key: 'artwork', name: 'ArtWork', targetDays: '2–3 days' },
   { step: 4, key: 'job_sheet', name: 'Job Sheet', targetDays: '1 day' },
-  { step: 5, key: 'job_card', name: 'Job Card', targetDays: '1–2 days' },
+  { step: 5, key: 'work_order', name: 'Work Order', targetDays: '1–2 days' },
   { step: 6, key: 'dispatch', name: 'Dispatch', targetDays: '1 day' },
 ] as const;
 export type StageStep = 1 | 2 | 3 | 4 | 5 | 6;
@@ -39,7 +39,7 @@ export const daysBetween = (from: string, to: string): number => Math.round((at(
 /** Days counted from a date to another, the first day being day 1 (never less than 1) */
 export const daysCounted = (from: string, to: string): number => Math.max(1, daysBetween(from, to) + 1);
 
-/** A stage by its step, or by its name or key in any case ('Job Card', 'job_card', 'artwork', 5); null: not one */
+/** A stage by its step, or by its name or key in any case ('Work Order', 'work_order', 'artwork', 5); null: not one */
 export const stageOfInput = (value: unknown): StageStep | null => {
   const v = String(value ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_');
   const found = STAGES.find((s) => String(s.step) === v || s.key === v || s.name.toLowerCase().replace(/\s+/g, '_') === v);
@@ -77,7 +77,7 @@ export interface Trail {
   artwork: (TrailDoc & { approvedAt: Date | null }) | null;
   /** The Job Sheets planning it, not cancelled */
   sheets: (TrailDoc & { completedAt: Date | null })[];
-  /** The Job Cards of those sheets, not cancelled */
+  /** The Work Orders of those sheets, not cancelled */
   cards: (TrailDoc & { completedAt: Date | null; sheetId: string })[];
   /** Pieces on no Job Sheet yet (and not closed by hand) */
   stillToPlan: number;
@@ -91,6 +91,8 @@ const live = <T extends { status: string }>(d: T | null): T | null => (d && d.st
 /** Where the order is: its stage and when it entered it (an instant, or the order date for the first stage) */
 export const stageOf = (t: Trail): { step: StageStep; since: Date | null; sinceDate: string | null } => {
   if (t.orderStatus === 'pending') return { step: 1, since: null, sinceDate: t.orderDate };
+  // Fully dispatched: at its last stage whatever is open or missing behind it (an order brought from the old app has no Work Order)
+  if (t.orderStatus === 'closed') return { step: 6, since: latest(t.cards.map((c) => c.completedAt)) ?? t.dispatch.doneAt, sinceDate: null };
   const sob = live(t.sob);
   if (!sob) return { step: 2, since: t.sob?.updatedAt ?? t.orderCreatedAt, sinceDate: null };
   if (sob.status !== 'complete') return { step: 2, since: sob.createdAt, sinceDate: null };

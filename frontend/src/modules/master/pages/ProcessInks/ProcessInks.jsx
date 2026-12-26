@@ -57,7 +57,7 @@ export default function ProcessInks() {
         <SectionLayout>
           <VStack w="100%" alignItems="flex-start" spacing={3}>
           <Text fontSize="sm" color="gray.600">
-            The ink item for each process colour. A Job Card&apos;s material demand asks these inks for the colours it prints.
+            The ink item for each process colour. A Job Plan&apos;s material demand asks these inks for the colours it prints.
           </Text>
           {page && (
             <>

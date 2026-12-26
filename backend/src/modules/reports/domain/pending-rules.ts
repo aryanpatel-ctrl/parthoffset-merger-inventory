@@ -164,7 +164,7 @@ export const PENDING_COLUMNS = [
   { key: 'clientName', header: 'Client' },
   { key: 'categoryName', header: 'Category' },
   { key: 'paperTypeName', header: 'Paper Type' },
-  { key: 'jobCardNumber', header: 'Job Card No.' },
+  { key: 'jobCardNumber', header: 'Job Sheet No.' },
   { key: 'orderQty', header: 'Order Qty' },
   { key: 'productionQty', header: 'Prod. Qty' },
   { key: 'pendingQtyDisplay', header: 'Pending Qty' },

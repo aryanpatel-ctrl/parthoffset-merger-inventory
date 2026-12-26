@@ -40,7 +40,7 @@ const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
 
 /**
  * Product-Wise Progress (the current app's report and its product detail page, owner plan 2026-10-30), read from the
- * document flow: order → SOB (booked_as) → ArtWork (designed_as) → Job Sheet (planned_in) → Job Card (produced_as),
+ * document flow: order → SOB (booked_as) → ArtWork (designed_as) → Job Sheet (planned_in) → Work Order (its job_sheet_id),
  * each document's own status and dates, and production's still to plan; nothing copied.
  */
 /** The latest of these instants, or null */
@@ -99,6 +99,18 @@ export class ProductProgressService {
     return res.rows.map((r) => ({ parentId: r.parent_id, id: r.id, number: r.number, status: r.status, createdAt: new Date(r.created_at), updatedAt: new Date(r.updated_at), completedAt: r.completed_at === null ? null : new Date(r.completed_at), designer: r.designer }));
   }
 
+  /** The Work Orders of these Job Sheets (their make-up orders too), not cancelled; done once production completed them */
+  private async workOrders(ctx: Ctx, sheetIds: string[]): Promise<Child[]> {
+    if (!sheetIds.length) return [];
+    const res = await ctx.tx.execute<{ sheet_id: string; id: string; number: string | null; status: string; created_at: number; updated_at: number; completed_at: number | null }>(sql`
+      select w.job_sheet_id as sheet_id, d.id, d.number, d.status, (extract(epoch from d.created_at) * 1000)::float8 as created_at,
+             (extract(epoch from d.updated_at) * 1000)::float8 as updated_at, (extract(epoch from coalesce(w.completed_at, w.closed_at)) * 1000)::float8 as completed_at
+      from work_orders w join documents d on d.id = w.id
+      where w.job_sheet_id in ${sheetIds} and d.status <> 'cancelled'
+      order by d.created_at, d.number`);
+    return res.rows.map((r) => ({ parentId: r.sheet_id, id: r.id, number: r.number, status: r.status, createdAt: new Date(r.created_at), updatedAt: new Date(r.updated_at), completedAt: r.completed_at === null ? null : new Date(r.completed_at) }));
+  }
+
   /** The live one (latest), else the latest cancelled one */
   private pick(list: Child[]): Child | null {
     const live = list.filter((d) => d.status !== 'cancelled');
@@ -118,8 +130,7 @@ export class ProductProgressService {
     const liveAwIds = [...awOf.values()].filter((a): a is Child => !!a && a.status !== 'cancelled').map((a) => a.id);
     const sheetList = (await this.children(ctx, liveAwIds, 'planned_in', 'JS', 'job_sheets', 'completed_at', sql`, null as designer`)).filter((s) => s.status !== 'cancelled');
     const sheets = byParent(sheetList);
-    // The step after the Job Sheet: none yet (the old Job Card was removed on 2026-12-24; the new Work Order comes here)
-    const cards = new Map<string, Child[]>();
+    const cards = byParent(await this.workOrders(ctx, sheetList.map((s) => s.id)));
     const toPlan = await this.pending.stillToPlan(ctx, ids);
     const dispatchBuilt = this.types.has(DISPATCH_TYPE);
     // The order's dispatches (not cancelled), each with the instant it went
@@ -131,7 +142,7 @@ export class ProductProgressService {
       const sob = sobOf.get(o.id) ?? null;
       const aw = sob ? (awOf.get(sob.id) ?? null) : null;
       const mySheets = aw && aw.status !== 'cancelled' ? sheets.get(aw.id) ?? [] : [];
-      // The sheets' cards in the order the cards were made
+      // The sheets' Work Orders in the order they were made
       const sheetSet = new Set(mySheets.map((s) => s.id));
       const myCards = [...sheetSet].flatMap((id) => cards.get(id) ?? []).sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || String(a.number).localeCompare(String(b.number)));
       const myDispatches = dispatches.get(o.id) ?? [];

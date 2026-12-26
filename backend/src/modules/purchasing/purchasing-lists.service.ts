@@ -285,7 +285,7 @@ export class PurchasingListsService {
       oneOf(sql`i.item_type`, codesOf(query.itemType, [...PURCHASED_ITEM_TYPES], 'The item type')),
       oneOf(sql`m.id`, idsOf(query.mrId, 'MR')),
       oneOf(sql`m.mr_type`, codesOf(query.mrType, MR_TYPES, 'The MR type')),
-      oneOf(sql`m.job_doc_id`, idsOf(query.jobDocId ?? query.jobCardId, 'Job Card')),
+      oneOf(sql`m.job_doc_id`, idsOf(query.jobDocId ?? query.jobCardId, 'Job')),
       oneOf(sql`m.urgency`, codesOf(query.urgency, URGENCIES, 'The urgency')),
       oneOf(sql`m.department_id`, idsOf(query.departmentId, 'department')),
       oneOf(sql`m.plant_id`, idsOf(query.plantId, 'plant')),

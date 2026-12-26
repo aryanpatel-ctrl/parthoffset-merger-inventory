@@ -68,7 +68,7 @@ class SalesBase {
   protected async orderDocs(ctx: Ctx, list: PlatformOrder[]) {
     const m = await loadMasters(ctx, this.masters, list.map(orderMasterIds));
     // Its Job Cards (cancelled ones not): one made locks the order's edit, as TEAM's (the list's Edit and the form say why)
-    const cards = await this.orders.jobCardsOf(ctx, list.map((o) => o.id));
+    const cards = await this.orders.workOrdersOf(ctx, list.map((o) => o.id));
     return list.map((o) => ({ ...oldOrder(o, m), jobCards: cards.get(o.id) ?? [], jobCardGenerated: (cards.get(o.id) ?? []).length > 0 }));
   }
 

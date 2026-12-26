@@ -476,7 +476,7 @@ export default function DieDrawingForm({ id: propId, isReadOnly = false, initial
   const validate = () => {
     const newErrors = {};
 
-    if (!dieDrawing.jobCardNo) newErrors.jobCardNo = "Job Card No is required.";
+    if (!dieDrawing.jobCardNo) newErrors.jobCardNo = "Job Sheet No is required.";
     if (dieDrawing.mode !== "repeat") {
       if (!dieDrawing.designer) newErrors.designer = "Designer is required.";
 
@@ -1079,9 +1079,9 @@ export default function DieDrawingForm({ id: propId, isReadOnly = false, initial
 
         <SimpleGrid columns={{ base: 1, md: 4 }} spacing={4} w="100%" mb={4}>
           <FormControl isInvalid={errors.jobCardNo}>
-            <CustomFormLabel>Job Card No</CustomFormLabel>
+            <CustomFormLabel>Job Sheet No</CustomFormLabel>
             <CustomInput
-              placeholder="Enter Job Card No"
+              placeholder="Enter Job Sheet No"
               value={
                 dieDrawing?.jobCardNo?.jobCardNo ||
                 dieDrawing?.jobCardNo ||

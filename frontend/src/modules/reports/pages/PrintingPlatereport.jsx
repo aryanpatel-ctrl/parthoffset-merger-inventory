@@ -467,7 +467,7 @@ export default function PrintingPlatereport() {
           </Button>
         }
         columns={wrapColumnsForReport([
-          { name: "Job Card No", render: (row) => row.jobCardNo?.jobCardNo || "-" },
+          { name: "Job Sheet No", render: (row) => row.jobCardNo?.jobCardNo || "-" },
           {
             name: "Printing Plate Created Date",
             value: "createdAt",

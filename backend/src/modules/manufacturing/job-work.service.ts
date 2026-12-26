@@ -22,6 +22,7 @@ import { MaterialIssueService } from '../stock/material-issue.service';
 import { MrService } from '../stock/mr.service';
 import { SOURCE_MR_LINE, StockLedgerService } from '../stock/stock-ledger.service';
 import { qcFinishWhy } from './domain/in-process-qc-rules';
+import { JobDetailsService } from './job-details.service';
 import {
   closeWhy, JWO_WORDS, JwoStatus, materialChoiceWhy, materialSendWhy, otherLineWhy, otherStillOut, outsideOf, receiveWhy, sendWhy, toolChoiceWhy, WASTE_BY,
 } from './domain/job-work-rules';
@@ -91,6 +92,7 @@ export class JobWorkService {
     private readonly settings: SettingsService,
     private readonly mrs: MrService,
     private readonly issues: MaterialIssueService,
+    private readonly details: JobDetailsService,
   ) {}
 
   /**
@@ -784,6 +786,8 @@ export class JobWorkService {
       id, number: doc.number, label: doc.label, status: doc.status, statusWord: JWO_WORDS[doc.status as JwoStatus] ?? doc.status,
       wo: { id: f.view.id, number: f.view.number, status: f.view.status, productName: f.view.productName, clientName: f.view.clientName, dueDate: f.view.dueDate, priority: f.view.priority },
       op: { seq: j.seq, operation: f.op.operation, label: f.op.label, inQty: f.op.inQty, inUnit: f.op.inUnit, outQty: f.op.outQty, outUnit: f.op.outUnit, state: f.op.state },
+      // What the job worker is to do: this operation's own details (owner 2026-12-26)
+      job: await this.details.forOperation(ctx, f.view, f.op.operation),
       source: j.source, downtime: j.downtimeId ? { id: j.downtimeId, number: dt?.number ?? null, status: dt?.status ?? null } : null,
       machineId: j.machineId, jobWorker: m?.name ?? null, supplierCode: sup?.code ?? null, supplierName: sup?.name ?? null, place: loc?.name ?? null, changeReason: j.changeReason,
       quantity, expectedReturn: j.expectedReturn, overdue: doc.status === 'sent' && j.expectedReturn < today, wasteBy: j.wasteBy,

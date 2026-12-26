@@ -66,7 +66,7 @@ export type ReasonKind = keyof typeof REASON_KINDS;
 /** The documents a reason may be limited to (a cancel reason, an extra plate's): its "For documents" (owner 2026-11-21) */
 export const REASON_DOCUMENTS: { value: string; label: string }[] = [
   { value: 'orderReceived', label: 'Order' }, { value: 'salesOrderBooking', label: 'SOB' }, { value: 'artWork', label: 'ArtWork' },
-  { value: 'jobSheetPreparation', label: 'Job Sheet' }, { value: 'jobCardGenerate', label: 'Job Card' }, { value: 'printingPlate', label: 'Printing plate' },
+  { value: 'jobSheetPreparation', label: 'Job Sheet' }, { value: 'jobCardGenerate', label: 'Work Order' }, { value: 'printingPlate', label: 'Printing plate' },
   { value: 'coatingPlate', label: 'Coating plate' }, { value: 'materialRequisition', label: 'Material Request' }, { value: 'purchaseOrder', label: 'Purchase Order' },
   { value: 'vendorRFQ', label: 'RFQ' }, { value: 'grn', label: 'GRN' }, { value: 'materialIssue', label: 'Material Issue' },
   { value: 'stockAdjustment', label: 'Stock Adjustment' }, { value: 'jobWorkChallan', label: 'Job Work Challan' }, { value: 'inventoryAudit', label: 'Stock count' },

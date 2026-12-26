@@ -101,7 +101,7 @@ test.describe.serial("The owner's mix-job sheet with lamination", () => {
     // 4 Job Sheet: as the live run, with the real PDF and the cut typed
     say(page, "4 Job Sheet with the real PDF");
     await page.goto("/admin/job-sheet-preparation/create");
-    await page.getByRole("textbox", { name: "Job Card No." }).fill(job.sheetRef);
+    await page.getByRole("textbox", { name: "Job Sheet No." }).fill(job.sheetRef);
     await pickMenu(page, page, "Select Category", /^Box$/);
     await page.getByText("Select Paper Type").locator("..").click();
     await page.locator("[role=menu]:visible").last().getByRole("menuitem", { name: new RegExp(`^${escapeRe(job.paperType)}$`) }).click();
@@ -134,7 +134,7 @@ test.describe.serial("The owner's mix-job sheet with lamination", () => {
     await expect.poll(async () => { sheet = rowsOf(await api.get("/job-sheet-preparation", { search: job.sheetRef, limit: 20 })).find((s) => s.jobCardNo === job.sheetRef); return !!sheet; }, { timeout: 30_000 }).toBe(true);
     job.sheetId = idOf(sheet);
     await page.goto(`/admin/job-sheet-preparation/update/${job.sheetId}`);
-    await expect(page.getByRole("textbox", { name: "Job Card No." })).toHaveValue(job.sheetRef);
+    await expect(page.getByRole("textbox", { name: "Job Sheet No." })).toHaveValue(job.sheetRef);
     await pickMenu(page, page, "Pending", /^Complete/);
     await page.getByRole("button", { name: /^Update Job Sheet/ }).click();
     await expect.poll(async () => (await api.get(`/job-sheet-preparation/${job.sheetId}`)).jobSheetStatus, { timeout: 60_000 }).toBe("complete");

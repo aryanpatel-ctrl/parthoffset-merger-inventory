@@ -467,7 +467,7 @@ export default function Foilsreport() {
         }
         columns={wrapColumnsForReport([
           {
-            name: "Job Card No",
+            name: "Job Sheet No",
             render: (row) => {
               const draftItems = getDraftItems(row, statusTab);
               if (draftItems && draftItems.length > 1) {

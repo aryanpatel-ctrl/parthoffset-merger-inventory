@@ -68,8 +68,8 @@ export const pendingExportRows = (rows: PendingReportRow[], history: boolean): R
 
 /**
  * The page's export columns for the stage asked (its step, null: every stage): the SOB number unless the stage is
- * Order Received, the Job Sheet number only at Job Sheet or later but not Job Card, the Job Card number only at Job
- * Card or later, as the current page leaves them out
+ * Order Received, the Job Sheet number only at Job Sheet or later but not Work Order, the Work Order number only at
+ * Work Order or later, as the current page leaves them out
  */
 export const progressSheet = (step: number | null, today: string): ReportSheet => {
   const showSob = step !== 1;
@@ -83,7 +83,7 @@ export const progressSheet = (step: number | null, today: string): ReportSheet =
       col('PRODUCT NAME', (r) => (r.productCode && r.productCode !== '-' && !String(r.productName ?? '').includes(String(r.productCode)) ? `${r.productName || '-'} (${r.productCode})` : r.productName || '-')),
       ...(showSob ? [col('SOB NO', (r) => r.sobNo || '-')] : []),
       ...(showSheet ? [col('JOB SHEET NO', (r) => r.jobSheetNo || '-')] : []),
-      ...(showCard ? [col('JOB CARD NO', (r) => r.jobCardNo || '-')] : []),
+      ...(showCard ? [col('WORK ORDER NO', (r) => r.jobCardNo || '-')] : []),
       col('CLIENT', (r) => r.client || '-'),
       col('ORDER ID', (r) => r.orderNo || '-'),
       col('QTY', (r) => Number(r.qty) || 0, 'number'),

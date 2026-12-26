@@ -1635,7 +1635,7 @@ export function enrichLinesWithErpData(parsedLines, sobList = [], headerContext 
         ordered: orderedQty,
         alreadyDisp: 0,
         balance: balance,
-        source: bestCandidate.type === "jc" ? "From Job Card" : "From SOB",
+        source: bestCandidate.type === "jc" ? "From Job Sheet" : "From SOB",
       };
     }
 

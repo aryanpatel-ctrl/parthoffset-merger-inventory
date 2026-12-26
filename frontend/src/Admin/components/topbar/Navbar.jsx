@@ -127,7 +127,7 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
       ]
       : []),
     {
-      name: "Job Card",
+      name: "Job Sheet",
       icon: BsPersonVcard,
       link: "/admin",
       subComponents: [
@@ -451,6 +451,15 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
               name: "Job Sheet Preparation",
               icon: FiClipboard,
               link: "/jobSheetpreparationreport",
+            },
+          ]
+          : []),
+        ...(checkPerms("jobcardgenerate")
+          ? [
+            {
+              name: "Job Plan",
+              icon: FiClipboard,
+              link: "/reports/job-plans",
             },
           ]
           : []),

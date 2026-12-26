@@ -27,7 +27,7 @@ export function DecisionCell({ row, rows = [] }) {
   if (r.decision === "pending") {
     return (
       <Box minW="140px">
-        <Text as="span" fontWeight="medium" color="indicator.orange.fg" whiteSpace="nowrap">{r.jobCard ? "From the Job Card" : r.sentBack ? "Sent back by buyer" : "Resubmitted"}</Text>
+        <Text as="span" fontWeight="medium" color="indicator.orange.fg" whiteSpace="nowrap">{r.jobCard ? "From the job" : r.sentBack ? "Sent back by buyer" : "Resubmitted"}</Text>
         {r.previousReason && <Text fontSize="xs" color="fg.muted">{r.jobCard ? r.previousReason : `${r.sentBack ? "Reason" : "Was rejected"}: ${r.previousReason}`}</Text>}
       </Box>
     );
@@ -90,7 +90,7 @@ export const DecisionEditor = memo(function DecisionEditor({ row, lineId, value 
       {row.review?.decision === "pending" && (
         <Text fontSize="xs" color="indicator.orange.fg">
           {row.review.jobCard
-            ? `From the Job Card${row.review.previousReason ? ` · ${row.review.previousReason}` : ""}`
+            ? `From the job${row.review.previousReason ? ` · ${row.review.previousReason}` : ""}`
             : row.review.sentBack
             ? `Sent back by buyer${row.review.previousReason ? ` · ${row.review.previousReason}` : ""}`
             : `Resubmitted${row.review.previousReason ? ` · was rejected: ${row.review.previousReason}` : ""}`}
@@ -111,7 +111,7 @@ export const DecisionEditor = memo(function DecisionEditor({ row, lineId, value 
         ))}
       </ButtonGroup>
       {value.decision === "approved" && fixedQty && (
-        <Text fontSize="xs" color="fg.muted" data-testid="approve-fixed">{`Approve all ${formatNumber(asked(row))} ${row.unit || ""}, as the Job Card asks`}</Text>
+        <Text fontSize="xs" color="fg.muted" data-testid="approve-fixed">{`Approve all ${formatNumber(asked(row))} ${row.unit || ""}, as the job asks`}</Text>
       )}
       {value.decision === "approved" && !fixedQty && (
         <HStack spacing={2}>

@@ -327,7 +327,7 @@ export default function DieDrawingreport() {
               return "-";
             }
           },
-  { name: "Job Card No", value: ["jobCardNo", "jobCardNo"] },
+  { name: "Job Sheet No", value: ["jobCardNo", "jobCardNo"] },
   { name: "Paper Size", value: ["jobCardNo", "jobPaperSize"] },
   { 
     name: "Sent Date", 

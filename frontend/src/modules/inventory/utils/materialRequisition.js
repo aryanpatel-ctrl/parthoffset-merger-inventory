@@ -174,7 +174,7 @@ export const mrNotice = (mr, plan, { editable = false, jobCardNo = "", requireme
   // New MR from a Job Card: the items are the Job Card's
   if (!mr) {
     const jc = jobCardNo;
-    return jc ? { color: "blue", text: `Items come from Job Card ${jc} and can't be changed here.` } : null;
+    return jc ? { color: "blue", text: `Items come from Job Plan ${jc} and can't be changed here.` } : null;
   }
   const status = mr.mrStatus;
 
@@ -209,20 +209,20 @@ export const mrNotice = (mr, plan, { editable = false, jobCardNo = "", requireme
   if (paper && open && paper.excess > 0) {
     return {
       color: "orange",
-      text: `The Job Card now needs ${paper.need.toLocaleString("en-IN")} sheets of paper, but its MRs ask ${paper.requested.toLocaleString("en-IN")} (${paper.excess.toLocaleString("en-IN")} more than needed). ${requirementOnly ? "Reduce a draft MR." : "Reduce a draft MR, or close this MR once what is needed is ordered."}`,
+      text: `The Job Plan now needs ${paper.need.toLocaleString("en-IN")} sheets of paper, but its MRs ask ${paper.requested.toLocaleString("en-IN")} (${paper.excess.toLocaleString("en-IN")} more than needed). ${requirementOnly ? "Reduce a draft MR." : "Reduce a draft MR, or close this MR once what is needed is ordered."}`,
     };
   }
   if (paper && paper.more > 0 && ["approved", "partially_fulfilled"].includes(status) && mr.mrType !== "supplementary") {
     return {
       color: "blue",
-      text: `The Job Card now needs ${paper.more.toLocaleString("en-IN")} more sheets than its MRs ask. Raise a supplementary MR for them.`,
+      text: `The Job Plan now needs ${paper.more.toLocaleString("en-IN")} more sheets than its MRs ask. Raise a supplementary MR for them.`,
     };
   }
 
   // 3. Draft Job Card MR that can be edited: its items are locked
   const jc = jobCardNoOf(mr) || jobCardNo;
   if (status === "draft" && editable && mr.jobCard && !mr.isReorder) {
-    return { color: "blue", text: `Items come from Job Card${jc ? ` ${jc}` : ""} and can't be changed here.` };
+    return { color: "blue", text: `Items come from Job Plan${jc ? ` ${jc}` : ""} and can't be changed here.` };
   }
 
   // The MR's own page stops here: stock, approval and purchasing are not its business (user decision 2026-10-22)
@@ -235,7 +235,7 @@ export const mrNotice = (mr, plan, { editable = false, jobCardNo = "", requireme
 
   // 4-6. Waiting for the approver
   if (f.awaiting) {
-    if (waitingForJobCard) return { color: "blue", text: `For ${mr.sobNo || "the Sales Order"} before its Job Card: the full quantity will be bought and kept for this order.` };
+    if (waitingForJobCard) return { color: "blue", text: `For ${mr.sobNo || "the Sales Order"} before its Job Plan: the full quantity will be bought and kept for this order.` };
     if (f.isAdvancePurchase) return { color: "blue", text: "Advance purchase: the full quantity will be bought." };
     if (f.shortCount === 0) return { color: "green", text: "Everything requested is in stock." };
     return {
@@ -249,7 +249,7 @@ export const mrNotice = (mr, plan, { editable = false, jobCardNo = "", requireme
   // Approved Sales Order MR: bought and kept for the order; issued once linked to its Job Card
   if (waitingForJobCard) {
     if (f.itemsToRfq > 0) return { color: "orange", text: `${nOfM(f.itemsToRfq, m, "is", "are")} not in an RFQ yet.` };
-    return { color: "blue", text: `Kept for ${mr.sobNo || "the Sales Order"}. It is linked to the Job Card when that is made, and can then be issued.` };
+    return { color: "blue", text: `Kept for ${mr.sobNo || "the Sales Order"}. It is linked to the Work Order when that is made, and can then be issued.` };
   }
 
   // 7-9. Approved advance purchase

@@ -14,6 +14,10 @@ import { formatDate } from "../../../shared/doc/format.js";
 import { useDocAction } from "../../../shared/doc/useFlowDoc";
 import { usePermission } from "../../../hooks/usePermission";
 import { StatusBadge } from "../../../shared/list/StatusParts";
+import JobDetails from "../components/JobDetails";
+import JobTypeBadge from "../components/JobTypeBadge";
+import { JobWholeButton } from "../components/JobWhole";
+import PrintJob from "../components/PrintJob";
 import { LINE_TABS, PRIORITY_WORDS, STEP_PAGES, WO_TABS } from "../woWords";
 
 const th = { px: "4px", py: "4px", fontSize: "0.75rem", border: "1px solid #4C585B", whiteSpace: "normal", textAlign: "left", lineHeight: "1.2" };
@@ -40,6 +44,8 @@ export default function WorkOrderDoc() {
   const [wo, setWo] = useState(null);
   const [edit, setEdit] = useState({ needBy: "", needByReason: "", priority: "normal", notes: "" });
   const [cancelAsk, setCancelAsk] = useState(false);
+  // The job's details, passed on from its Job Plan (owner 2026-12-26)
+  const [job, setJob] = useState(null);
   // Step 13 (PDF pages 26, 37): its finished goods, their Final QC, the reconciliation, Complete and Close
   const [fin, setFin] = useState(null);
   const [finAsk, setFinAsk] = useState(null);
@@ -54,6 +60,7 @@ export default function WorkOrderDoc() {
   }, []);
   const load = useCallback(() => apiClient.get(`/work-order/${id}`).then((res) => take(res.data)).catch(() => setWo(false)), [id, take]);
   useEffect(() => { load(); }, [load]);
+  useEffect(() => { setJob(null); apiClient.get(`/work-order/${id}/details`).then((res) => setJob(res.data)).catch(() => setJob(null)); }, [id]);
   const ends = ["running", "completed", "closed"].includes(wo?.status);
   const loadFin = useCallback(() => apiClient.get(`/work-order/${id}/completion`).then((res) => setFin(res.data)).catch(() => setFin(null)), [id]);
   useEffect(() => { if (ends) loadFin(); }, [ends, loadFin]);
@@ -121,6 +128,11 @@ export default function WorkOrderDoc() {
               <Link fontSize="0.8rem" color="blue.500" onClick={() => navigate(`/admin/job-sheet-preparation/update/${wo.jobSheetId}`)}>{wo.jobSheetNumber} (revision {wo.sheetRevision})</Link></FormControl>
             <FormControl><CustomFormLabel>Order</CustomFormLabel><CustomInput value={wo.orderNumber || "-"} isReadOnly /></FormControl>
             <FormControl><CustomFormLabel>Customer</CustomFormLabel><CustomInput value={wo.clientName || "-"} isReadOnly /></FormControl>
+            <FormControl><CustomFormLabel>Job</CustomFormLabel><Box pt={1} data-testid="wo-job-type"><JobTypeBadge word={job?.jobTypeWord} /></Box></FormControl>
+            <FormControl><CustomFormLabel>Paper</CustomFormLabel><CustomInput value={job ? [job.paper.name, job.sheetSizeIn && `${job.sheetSizeIn} inch`].filter(Boolean).join(", ") : "-"} isReadOnly /></FormControl>
+            {[["Paper cut", "paperCut"], ["Paper sheets", "paperSheets"], ["Extra sheets", "extraSheets"], ["Total job sheets", "printingSheets"], ["Trim waste", "trimWaste"]].map(([label, k]) => (
+              <FormControl key={k}><CustomFormLabel>{label}</CustomFormLabel><CustomInput value={job?.plan ? (k === "trimWaste" ? job.plan[k] || "-" : n(job.plan[k])) : "-"} isReadOnly aria-label={label} /></FormControl>
+            ))}
             <FormControl><CustomFormLabel>Product</CustomFormLabel><CustomInput value={wo.productName || "-"} isReadOnly /></FormControl>
             <FormControl><CustomFormLabel>To make (pcs)</CustomFormLabel><CustomInput value={n(wo.targetQty)} isReadOnly /></FormControl>
             {wo.makeUpOf && <FormControl><CustomFormLabel>Make-up of</CustomFormLabel>
@@ -144,6 +156,8 @@ export default function WorkOrderDoc() {
             )}
           </SimpleGrid>
         </SectionLayout>
+
+        <JobDetails job={job} />
 
         <Text fontSize="sm" fontWeight="bold" mt={4} mb={1}>Process orders</Text>
         <Box overflowX="auto">
@@ -316,6 +330,8 @@ export default function WorkOrderDoc() {
       </FormLayout>
 
       <ButtonsLayout>
+        <PrintJob endpoint={`/work-order/${id}/pdf`} fileName={`${wo.number}.pdf`} />
+        <JobWholeButton path={`/work-order/${id}`} />
         {mayChange && <CustomButton onClick={save} isLoading={busy} isDisabled={!dirty} style={btn} data-testid="wo-save">Save</CustomButton>}
         {created && mrDraft && (
           <Tooltip label={sendWhy} isDisabled={!sendWhy} shouldWrapChildren hasArrow>

@@ -384,8 +384,8 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
           }
           setPendingJobCards(Array.from(pendingMap.values()));
         } catch (err) {
-          console.error("Failed to fetch pending job cards:", err);
-          setPendingError(err?.message || "The pending Job Cards could not be loaded.");
+          console.error("Failed to fetch pending job sheets:", err);
+          setPendingError(err?.message || "The pending Job Sheets could not be loaded.");
         } finally {
           setPendingJobCardsLoading(false);
         }
@@ -1108,7 +1108,7 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
                   Reference ID <Text as="span" color="red.500" fontWeight="bold">*</Text>
                 </Th>
               )}
-              <Th fontSize="11px" py={2.5} px={4} color="#475569" fontWeight="700" letterSpacing="0.05em" textTransform="uppercase">Job Card No</Th>
+              <Th fontSize="11px" py={2.5} px={4} color="#475569" fontWeight="700" letterSpacing="0.05em" textTransform="uppercase">Job Sheet No</Th>
               <Th fontSize="11px" py={2.5} px={4} color="#475569" fontWeight="700" letterSpacing="0.05em" textTransform="uppercase">SOB ID</Th>
               <Th fontSize="11px" py={2.5} px={4} color="#475569" fontWeight="700" letterSpacing="0.05em" textTransform="uppercase">Product Name</Th>
               <Th fontSize="11px" py={2.5} px={4} color="#475569" fontWeight="700" letterSpacing="0.05em" textTransform="uppercase">
@@ -1459,7 +1459,7 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
   const validate = (options = {}) => {
     const newErrors = {};
     if (id && emboss.mode !== "repeat" && !emboss.artWorkId) newErrors.artWorkId = "Art Work ID is required.";
-    if (!id && selectedJobCardIds.length === 0) newErrors.jobCardNo = "Job Card No is required.";
+    if (!id && selectedJobCardIds.length === 0) newErrors.jobCardNo = "Job Sheet No is required.";
     if (emboss.mode !== "repeat") {
       {
         const rows = getJobCardRows();
@@ -1705,7 +1705,7 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
         return;
       }
       if (selectedJobCardIds.length === 0) {
-        setErrors({ jobCardNo: "Job Card No is required." });
+        setErrors({ jobCardNo: "Job Sheet No is required." });
         return;
       }
 
@@ -2209,14 +2209,14 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
 
         <SectionLayout>
           <VStack align="stretch" spacing={3} w="100%">
-            {/* Job Card No Selection Field */}
+            {/* Job Sheet No Selection Field */}
             <FormControl isRequired={!id} isInvalid={errors.jobCardNo || errors.artWorkId} maxW={{ base: "100%", md: "480px" }}>
-              <CustomFormLabel>Job Card No</CustomFormLabel>
+              <CustomFormLabel>Job Sheet No</CustomFormLabel>
               {!id ? (
                 <CustomMultiSelect
-                  placeholder={pendingJobCardsLoading ? "Loading Job Cards..." : "Select Job Card No"}
+                  placeholder={pendingJobCardsLoading ? "Loading Job Sheets..." : "Select Job Sheet No"}
                   isLoading={pendingJobCardsLoading}
-                  noOptionsMessage={pendingError ? `Could not load the pending Job Cards: ${pendingError}` : "No pending Job Cards available"}
+                  noOptionsMessage={pendingError ? `Could not load the pending Job Sheets: ${pendingError}` : "No pending Job Sheets available"}
                   options={(pendingJobCards || []).filter(Boolean).map((j) => {
                     const parentId = String(j._id || j.id || "");
                     const details = Array.isArray(j.artWorkDetails) && j.artWorkDetails.length > 0
@@ -2310,7 +2310,7 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
                 />
               ) : (
                 <CustomInput
-                  placeholder="Job Card No"
+                  placeholder="Job Sheet No"
                   value={displayJobCardNos}
                   isReadOnly={true}
                   isDisabled={isReadOnly || emboss.mode === "repeat"}

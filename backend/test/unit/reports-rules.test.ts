@@ -103,10 +103,12 @@ describe('Product-Wise Progress', () => {
     // Something still to plan, no sheet, or a sheet not complete: Job Sheet, since the approval
     expect(stageOf(trail({ stillToPlan: 500 }))).toMatchObject({ step: 4, since: at('2026-10-04T06:00:00') });
     expect(stageOf(trail({ sheets: [], cards: [] })).step).toBe(4);
-    // A complete sheet without a card, or a card open: Job Card, since the sheets were completed
+    // A complete sheet without a Work Order, or one open: Work Order, since the sheets were completed
     expect(stageOf(trail())).toMatchObject({ step: 5, since: at('2026-10-05T09:00:00') });
     expect(stageOf(trail({ cards: [] })).step).toBe(5);
-    // Every card complete: waiting for Dispatch (not built yet)
+    // Fully dispatched: at Dispatch, even with no Work Order (an order from the old app)
+    expect(stageOf(trail({ orderStatus: 'closed', cards: [] })).step).toBe(6);
+    // Every one complete: waiting for Dispatch (not built yet)
     expect(stageOf(trail({ cards: [{ ...doc('jc', 'completed', '2026-10-06T06:00:00'), completedAt: at('2026-10-08T06:00:00'), sheetId: 'js' }] }))).toMatchObject({ step: 6, since: at('2026-10-08T06:00:00') });
   });
 
@@ -126,7 +128,7 @@ describe('Product-Wise Progress', () => {
       ['SOB', 'Completed', '2026-10-01', '2026-10-02', 2],
       ['ArtWork', 'Completed', '2026-10-02', '2026-10-04', 3],
       ['Job Sheet', 'Completed', '2026-10-04', '2026-10-05', 2],
-      ['Job Card', 'In Progress', '2026-10-05', null, 3],
+      ['Work Order', 'In Progress', '2026-10-05', null, 3],
       ['Dispatch', 'Pending', null, null, null],
     ]);
     expect(stages[4].documents).toEqual([{ id: 'jc', number: 'JC', status: 'open' }]);
@@ -135,7 +137,7 @@ describe('Product-Wise Progress', () => {
   });
 
   test('a stage by its step, key or name; the paper spec', () => {
-    expect([stageOfInput('Job Card'), stageOfInput('job_card'), stageOfInput(3), stageOfInput('artwork'), stageOfInput('nope')]).toEqual([5, 5, 3, 3, null]);
+    expect([stageOfInput('Work Order'), stageOfInput('work_order'), stageOfInput(3), stageOfInput('artwork'), stageOfInput('nope')]).toEqual([5, 5, 3, 3, null]);
     expect([paperSpecOf('Art Card', 300), paperSpecOf(null, 300), paperSpecOf(' Art Card ', 0), paperSpecOf(null, null)]).toEqual(['300 GSM Art Card', '300 GSM', 'Art Card', null]);
   });
 });
@@ -273,7 +275,7 @@ describe("the reports' own downloads (domain/report-exports.ts)", () => {
   test('Product-Wise Progress: the stage\'s number columns as the current page leaves them out; the product with its code; Stage n/6', () => {
     const headers = (step: number | null) => progressSheet(step, '2026-10-31').columns.map((c) => c.header).filter((h) => h.endsWith(' NO'));
     expect([1, 2, 3, 4, 5, 6, null].map((step) => [step, headers(step)])).toEqual([
-      [1, []], [2, ['SOB NO']], [3, ['SOB NO']], [4, ['SOB NO', 'JOB SHEET NO']], [5, ['SOB NO', 'JOB CARD NO']], [6, ['SOB NO', 'JOB SHEET NO', 'JOB CARD NO']], [null, ['SOB NO', 'JOB SHEET NO', 'JOB CARD NO']],
+      [1, []], [2, ['SOB NO']], [3, ['SOB NO']], [4, ['SOB NO', 'JOB SHEET NO']], [5, ['SOB NO', 'WORK ORDER NO']], [6, ['SOB NO', 'JOB SHEET NO', 'WORK ORDER NO']], [null, ['SOB NO', 'JOB SHEET NO', 'WORK ORDER NO']],
     ]);
     const sheet = progressSheet(null, '2026-10-31');
     expect(sheet.fileName).toBe('Product_Wise_Progress_Report_2026-10-31.xlsx');

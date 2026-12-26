@@ -32,6 +32,10 @@ export const jobPlans = pgTable('job_plans', {
   ups: integer('ups').notNull(),
   paperCut: integer('paper_cut').notNull(),
   grossSheets: integer('gross_sheets').notNull(),
+  /** The part of the gross sheets that is extra: the Job Sheet's wastage as made, the planner's on a draft (owner 2026-12-26) */
+  extraSheets: integer('extra_sheets').notNull().default(0),
+  /** Trim waste, as the planner writes it for the cutter */
+  trimWaste: text('trim_waste'),
   /** How losses are counted: the Job Sheet's wastage as one combined allowance, or each step's yield and setup loss */
   allowance: text('allowance').notNull().default('job_sheet').$type<'job_sheet' | 'steps'>(),
   /** Complete only when every material line is (worked out on each save while a draft; frozen when approved) */
@@ -49,6 +53,8 @@ export const jobPlans = pgTable('job_plans', {
   index('job_plans_job_sheet_fk_idx').on(t.tenantId, t.jobSheetId),
   index('job_plans_plant_fk_idx').on(t.tenantId, t.plantId),
   check('job_plans_figures', sql`${t.sheetRevision} > 0 and ${t.targetQty} > 0 and ${t.ups} > 0 and ${t.paperCut} > 0 and ${t.grossSheets} >= 0`),
+  check('job_plans_extra_sheets', sql`${t.extraSheets} >= 0 and ${t.extraSheets} <= ${t.grossSheets}`),
+  check('job_plans_trim_waste', sql`${t.trimWaste} is null or length(${t.trimWaste}) between 1 and 20`),
   check('job_plans_allowance', sql`${t.allowance} in ('job_sheet', 'steps')`),
   check('job_plans_calc_status', sql`${t.calcStatus} in ('complete', 'incomplete')`),
   check('job_plans_approved', sql`(${t.approvedBy} is null) = (${t.approvedAt} is null) and (${t.approvedAt} is null or ${t.calcStatus} = 'complete')`),

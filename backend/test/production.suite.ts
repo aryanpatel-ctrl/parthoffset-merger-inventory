@@ -44,6 +44,7 @@ import { JobSheetInput, JobSheetService } from '../src/modules/production/job-sh
 import { OrderFlowService } from '../src/modules/sales/order-flow.service';
 import { OrderInput, OrdersService } from '../src/modules/sales/orders.service';
 import { SobService } from '../src/modules/sales/sob.service';
+import { JobDetailsService } from '../src/modules/manufacturing/job-details.service';
 import { JobPlanService } from '../src/modules/manufacturing/job-plan.service';
 import { FIRST_SHEET_AT_START, MAKER_MAY_APPROVE, NEXT_STEP_STARTS, PLACE_AFTER_DONE, QC_EVERY_PROCESS, RELEASE_AFTER_DAYS, RELEASE_LATE, STANDARD_PRODUCTION_DAYS } from '../src/modules/manufacturing/manufacturing-types';
 import { InProcessQcService } from '../src/modules/manufacturing/in-process-qc.service';
@@ -1092,6 +1093,88 @@ describe('the Job Plan made from a completed Job Sheet (manufacturing step 1, PD
     expect((await inT((ctx) => sheets().reopen(ctx, sheet.id, 'change the UPS'))).status).toBe('pending');
   });
 
+  test('what the old Job Card had, on the plan (owner 2026-12-26): the job\'s details, extra sheets / paper cut / trim waste, stock and short, print, process Excel, the list\'s report; the order is locked by its Work Order', async () => {
+    await allProcessInks();
+    const reading = await readPdf(await jobPdf('0 0 0 1 k 0 0 1000 1000 re f'));
+    const o = await order({}, { processSide: 'front', front: { colors: { c: false, m: false, y: false, k: true, pantone: false } } });
+    const sheet = await plan([{ artworkId: o.aw, ups: 4, productionQty: o.order.quantity }], { frontInkReadingId: reading.id });
+    await setStatus(o.aw, 'approved');
+    await inT((ctx) => sheets().complete(ctx, sheet.id));
+    const made = await inT((ctx) => plans().fromJobSheet(ctx, sheet.id), 'maker');
+    const url = `/compat/admin/job-plan/${legacyId(made.id)}`;
+    const save = (body: object) => http().put(url).set(as('maker')).send(body);
+    const bytes = (path: string) => http().get(path).set(as('maker')).buffer(true).parse((r, done) => { const c: Buffer[] = []; r.on('data', (x) => c.push(x)); r.on('end', () => done(null, Buffer.concat(c))); });
+
+    let v = (await http().get(url).set(as('maker'))).body.data;
+    expect(v).toMatchObject({ extraSheets: 100, trimWaste: null, job: { jobTypeWord: expect.stringMatching(/^(New|Repeat) Job$/), sheetSizeIn: '20 x 30', sheetSizeCm: '50.8 x 76.2', front: { colours: ['K'], printingPlates: 1 }, back: { used: false } } });
+    expect(v.job.products).toHaveLength(1);
+    expect(v.stock).toHaveLength(v.lines.length);
+    // Stock and short against the plant's free stock: the board short by all of it, then by none
+    const board = v.lines.findIndex((l: { kind: string }) => l.kind === 'board');
+    const before = v.stock[board];
+    expect(before.short).toBe(Math.max(0, 1300 - before.inStock));
+    await inT((ctx) => app.get(StockLedgerService).post(ctx, { lines: [{ movementType: 'opening', itemId: t.paper, storageLocationId: t.store, quantity: 1000, rate: 2 }] }));
+    v = (await http().get(url).set(as('maker'))).body.data;
+    expect([v.stock[board].inStock, v.stock[board].short]).toEqual([before.inStock + 1000, Math.max(0, 1300 - before.inStock - 1000)]);
+
+    // Saved: 200 extra and a cut of 4: 2,700 job sheets, 675 paper sheets, all worked out again
+    const saved = await save({ extraSheets: 200, paperCut: 4, trimWaste: ' 5 mm ' });
+    expect(saved.body.data).toMatchObject({ extraSheets: 200, paperCut: 4, trimWaste: '5 mm', grossSheets: 2700, printingSheets: 2700, paperSheets: 675 });
+    expect(saved.body.data.lines[board].quantity).toBe(675);
+    for (const [body, words] of [[{ extraSheets: -1 }, /extra sheets/], [{ extraSheets: 1.5 }, /extra sheets/], [{ paperCut: 0 }, /paper cut/], [{ trimWaste: 'x'.repeat(21) }, /at most 20/]] as const) {
+      const bad = await save(body);
+      expect(bad.status).toBeGreaterThanOrEqual(400);
+      expect(bad.body.message).toMatch(words);
+    }
+    expect((await inT((ctx) => plans().get(ctx, made.id))).printingSheets).toBe(2700);
+    // Counted by each step's losses, the extra sheets are not typed
+    await owner.query(`update job_plans set allowance = 'steps' where id = $1`, [made.id]);
+    expect((await save({ extraSheets: 300 })).body.message).toMatch(/counts losses by each step/);
+    await owner.query(`update job_plans set allowance = $2 where id = $1`, [made.id, made.allowance]);
+
+    // A draft is not printed; approved, it is, and the Excel of its processes comes
+    expect((await http().get(`${url}/pdf`).set(as('maker'))).status).toBe(409);
+    await inT(async (ctx) => plans().update(ctx, made.id, { steps: fixedRoute(steps(await plans().get(ctx, made.id)), ['die_cut', 'packing']) }), 'maker');
+    // The paper cut in 4 needs its cutting step: off the route, the plan is not approved
+    const cutFirst = steps(await inT((ctx) => plans().get(ctx, made.id)));
+    const uncut = await inT((ctx) => plans().update(ctx, made.id, { steps: cutFirst.filter((x) => x.operation !== 'sheeting').map((x, i) => ({ ...x, seq: i + 1, after: i ? [i] : [] })) }), 'maker');
+    expect(uncut.blockers).toContain('The paper is cut in 4: add Sheeting to the route');
+    await inT((ctx) => plans().update(ctx, made.id, { steps: cutFirst }), 'maker');
+    await inT((ctx) => plans().approve(ctx, made.id));
+    const pdf = await bytes(`${url}/pdf`);
+    expect([pdf.status, (pdf.body as Buffer).subarray(0, 5).toString()]).toEqual([200, '%PDF-']);
+    const excel = await bytes(`${url}/process-excel`);
+    expect([excel.status, (excel.body as Buffer).subarray(0, 2).toString()]).toEqual([200, 'PK']);
+
+    // The list: found by the customer, by the day it was made; its report
+    const today = localToday('Asia/Kolkata');
+    const client = v.job.clientName as string;
+    const listed = async (q: string) => (await http().get(`/compat/admin/job-plan?${q}`).set(as('maker'))).body.data;
+    const rowsOf = (d: { data?: unknown[] } | unknown[]) => (Array.isArray(d) ? d : d.data ?? []) as { number: string; clientName: string; sobNumber: string }[];
+    expect(rowsOf(await listed(`search=${encodeURIComponent(client)}&from=${today}&to=${today}`)).find((r) => r.number === made.number)).toMatchObject({ clientName: client, sobNumber: expect.stringMatching(/SOB/) });
+    expect(rowsOf(await listed(`from=${addDays(today, 1)}`))).toEqual([]);
+    expect((await http().get('/compat/admin/job-plan?from=2026-02-31').set(as('maker'))).body.message).toBe('From is a date (YYYY-MM-DD)');
+    const report = await bytes(`/compat/admin/job-plan/export?from=${today}`);
+    expect([report.status, (report.body as Buffer).subarray(0, 2).toString()]).toEqual([200, 'PK']);
+    expect((await http().get(`${url}/whole`).set(as('store'))).status).toBe(403);
+
+    // On to the Work Order: the same details and the plan's sheets, its print, the whole job
+    const wo = await inT((ctx) => app.get(WorkOrderService).fromJobPlan(ctx, made.id), 'maker');
+    const woUrl = `/compat/admin/work-order/${legacyId(wo.id)}`;
+    expect((await http().get(`${woUrl}/details`).set(as('maker'))).body.data).toMatchObject({ sheetSizeIn: '20 x 30', front: { colours: ['K'] }, plan: { paperCut: 4, paperSheets: 675, extraSheets: 200, printingSheets: 2700, trimWaste: '5 mm' } });
+    const woPdf = await bytes(`${woUrl}/pdf`);
+    expect([woPdf.status, (woPdf.body as Buffer).subarray(0, 5).toString()]).toEqual([200, '%PDF-']);
+    // Its MR says what is held and issued from here: no stock figures on the plan
+    expect((await http().get(url).set(as('maker'))).body.data.stock).toBeNull();
+    const whole = (await http().get(`${woUrl}/whole`).set(as('maker'))).body.data;
+    expect(whole.progress.steps.slice(0, 3).map((s: { key: string; percent: number }) => [s.key, s.percent])).toEqual([['job_plan', 100], ['work_order', 100], ['material', 0]]);
+    expect(whole.progress.percent).toBeLessThan(100);
+    expect(whole.documents.map((d: { label: string }) => d.label)).toEqual(expect.arrayContaining([wo.number]));
+
+    // The order is not edited under its Work Order
+    expect(await refusal(inT((ctx) => app.get(OrdersService).update(ctx, o.order.id, { comment: 'late change' } as never)))).toBe(`The order can't be edited once its Work Order is made (${o.order.number}: ${wo.number})`);
+  });
+
   test('an older sheet of several products: the UPS together; no packing material even with the product\'s box set; the maker may approve when the setting says so', async () => {
     await allProcessInks();
     const reading = await readPdf(await jobPdf('0 0 0 1 k 0 0 1000 1000 re f'));
@@ -1928,6 +2011,8 @@ describe('the Work Order made once from an approved Job Plan, with its process o
     expect(at.map((x) => x.outside)).toEqual([1000]);
     const id = at[0].id;
     const got = () => inT((ctx) => jw().get(ctx, id));
+    // The job worker's paper says the operation's own details of the job
+    expect((await got()).job.facts).toContainEqual({ label: 'UPS', value: '4' });
     const receive = (input: Record<string, unknown>) => inT((ctx) => jw().receive(ctx, id, input as never));
     const close = () => inT((ctx) => jw().close(ctx, id, {}));
     for (const bad of [{ good: -1, back: 10 }, { good: 1.5, back: 10 }, { good: 0, back: 0 }, { good: 10 * R, back: -10 }, { good: 1001 * R, back: 1001 }, { good: 'all' }]) expect(await refusal(receive(bad)), JSON.stringify(bad)).not.toBeNull();
@@ -2500,12 +2585,15 @@ describe('the Work Order made once from an approved Job Plan, with its process o
     // A machine with a card of an open Work Order placed on it is not turned off (run 2026-12-25, S11)
     const printCard = job.ops.find((o) => o.operation === 'printing')!;
     expect(await refusal(inT((ctx) => app.get(MachinesService).setStatus(ctx, job.press.id, 0, 'Sold')))).toBe(`${job.press.name} has work placed on it: ${job.released.number} operation ${printCard.seq}. Take those cards off the Shop Floor (or place them on another machine) first`);
+    expect((await inT((ctx) => floor().console(ctx, wo.id, printCard.seq))).job.facts).toContainEqual({ label: 'Front colours', value: '1 (K)' });
     // A one-operation work order: its sheeting is the last operation
     await owner.query('delete from schedule_slots where wo_id = $1 and seq > $2', [wo.id, op1.seq]);
     await owner.query('delete from work_order_operations where wo_id = $1 and seq > $2', [wo.id, op1.seq]);
     const orderId = (await owner.query('select order_id from work_orders where id = $1', [wo.id])).rows[0].order_id as string;
     let v = await inT((ctx) => done().view(ctx, wo.id));
     expect([v.available, v.receiveWhy, v.completeWhy]).toEqual([0, 'Once it runs on the shop floor', 'Once it runs on the shop floor']);
+    // The operator reads the operation's own details of the job, from its plan (owner 2026-12-26)
+    expect((await inT((ctx) => floor().console(ctx, wo.id, op1.seq))).job.facts.map((f) => f.label)).toEqual(expect.arrayContaining(['Paper', 'Paper cut', 'Job sheet size (inch)']));
     await inT((ctx) => floor().start(ctx, wo.id, op1.seq, { operatorId: ravi.id }));
     const first = Math.floor(op1.outQty / 2);
     await inT((ctx) => floor().record(ctx, wo.id, op1.seq, { good: first }));
@@ -2572,6 +2660,9 @@ describe('the Work Order made once from an approved Job Plan, with its process o
     expect([(await inT((ctx) => orders().get(ctx, wo.id))).status, v.accepted, v.rejected, v.closeWhy]).toEqual(['closed', op1.outQty - 10, 10, 'It is closed already']);
     // Its operations still say Done once it is closed
     expect((await inT((ctx) => orders().get(ctx, wo.id))).operations.every((o) => o.state === 'Done')).toBe(true);
+    // The whole job at a glance: every step but the dispatch is done
+    const whole = await inT((ctx) => app.get(JobDetailsService).whole(ctx, job.p.id));
+    expect(whole.progress.steps.filter((x) => x.percent < 100).map((x) => x.key)).toEqual(['dispatch']);
     expect((await inT((ctx) => app.get(DispatchService).figures(ctx, [orderId]))).fg(orderId)).toBe(op1.outQty - 10);
     expect(await inT((ctx) => app.get(IssueCheckService).mrIssueDifferences(ctx))).toEqual([]);
     expect((await http().post(`/compat/admin/work-order/${legacyId(wo.id)}/receive`).set(as('maker')).send({})).status).toBe(403);
