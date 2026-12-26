@@ -530,6 +530,10 @@ const toolsPhase = async () => {
             await svc.steps.markDone(ctx, t.stepId, { note: 'Received' });
             return { summary: 'received' };
           }
+          // The drawing approved: the die itself is received next (owner 2026-12-26)
+          if (st.status === 'drawing_approved') { await svc.steps.markDone(ctx, t.stepId, { note: 'Received' }); return { summary: 'received' }; }
+          // Received: every piece checked OK (its QC), its tool into the Tool master
+          if (st.status === 'done' && st.qc.state === 'waiting') { await svc.steps.qc(ctx, t.stepId, { passed: st.qc.pieces, rejected: 0 }); return { summary: 'QC passed' }; }
           if (['done', 'approved'].includes(st.status) && !st.toolId) {
             const out = await svc.steps.registerTool(ctx, t.stepId, { code: `R50-${key}-${t.kind}`.slice(0, 40).toUpperCase() });
             return { summary: `registered ${out.tool.code} (${out.tool.condition})` };

@@ -275,7 +275,7 @@ describe('Job Sheets and process steps', () => {
     expect((await rowsOf(`${P}?limit=2&page=3`)).data.map((r) => r.number)).toEqual([plate.number]);
     expect(await numbers(`${P}?q=ajanta`)).toEqual([die.number]);
     expect(await numbers(`${P}?status=completed`)).toEqual([]);
-    expect(await numbers(`${P}?kind=die_drawing&status=approved&sentFrom=${today()}&sentTo=${today()}`)).toEqual([die.number]);
+    expect(await numbers(`${P}?kind=die_drawing&status=drawing_approved&sentFrom=${today()}&sentTo=${today()}`)).toEqual([die.number]);
     expect(await numbers(P, 'vapiSales')).toEqual([]);
     expect(await refused(`${P}?kind=foils`, 'plates')).toEqual([403, 'You do not have the right to do this (foils_read)']);
     expect(await refused(`${P}/export?kind=foils`, 'plates')).toEqual([403, 'You do not have the right to do this (foils_read)']);
@@ -292,7 +292,7 @@ describe('Job Sheets and process steps', () => {
       artworkNumbers: [a.awNumber], sobNumbers: [a.sobNumber], orderNumbers: [a.order.number], drawingType: null,
     });
     expect(rowOf(die.id)).toMatchObject({
-      status: 'approved', jobSize: '20 x 30', firstSentOn: today(), approvedOn: today(), drawingType: 'auto', referenceIds: ['REF-A1'], poNumbers: ['PO-7781'], productNames: ['Pantop 40 carton'],
+      status: 'drawing_approved', jobSize: '20 x 30', firstSentOn: today(), approvedOn: today(), drawingType: 'auto', referenceIds: ['REF-A1'], poNumbers: ['PO-7781'], productNames: ['Pantop 40 carton'],
       artworkNumbers: [a.awNumber], sobNumbers: [a.sobNumber], orderNumbers: [a.order.number],
     });
     expect(rowOf(foils.id)).toMatchObject({
@@ -305,8 +305,8 @@ describe('Job Sheets and process steps', () => {
     expect(coatings.cells).toEqual([[sheet.number, new Date(`${today()}T00:00:00Z`), '790 x 1030', 2, 3, 'Y', 'Plate cracked', 'Pending']]);
     const dies = await expectExportMatchesList(http, `${P}?kind=die_drawing&sentFrom=${today()}`, as('sales'), 'dieDrawing');
     // A step of the sheet (plates, die drawing): only the SOBs on the sheet that need it (only A is die cut); its type and
-    // its status in the download's words (a die drawing approved or done is "Complete")
-    expect(dies.cells).toEqual([['REF-A1', sheet.number, '20 x 30', new Date(`${today()}T00:00:00Z`), new Date(`${today()}T00:00:00Z`), 'Auto', 'Complete']]);
+    // its status in the download's words (a die drawing received or done is "Complete")
+    expect(dies.cells).toEqual([['REF-A1', sheet.number, '20 x 30', new Date(`${today()}T00:00:00Z`), new Date(`${today()}T00:00:00Z`), 'Auto', 'Pending']]);
     const foilRows = await expectExportMatchesList(http, `${P}?kind=foils`, as('sales'), 'foils');
     // The old team's Foils Report columns: Job Card No, SOB ID, Reference ID, PO No, Date, Product, Status
     expect(foilRows.cells).toEqual([[sheet.number, a.sobNumber, 'REF-A1', 'PO-7781', new Date(`${today()}T00:00:00Z`), 'Pantop 40 carton', 'Pending']]);
@@ -315,9 +315,9 @@ describe('Job Sheets and process steps', () => {
     await expectExportMatchesList(http, `${P}?status=cancelled`, as('admin'), 'processSteps');
     // The counts per status: every kind the user reads, or one kind; each kind for the plants of its right
     expect(await expectCountsMatchList(http, P, as('sales'), { tabs: STEP_TABS })).toEqual({
-      total: 5, byStatus: { pending: 4, sent: 0, viewed: 0, responded: 0, correction_required: 0, rejected: 0, approved: 1, done: 0, reused: 0, cancelled: 0 }, views: {},
+      total: 5, byStatus: { pending: 4, sent: 0, viewed: 0, responded: 0, correction_required: 0, rejected: 0, drawing_approved: 1, approved: 0, done: 0, reused: 0, cancelled: 0 }, views: {},
     });
-    expect((await expectCountsMatchList(http, `${P}?kind=die_drawing`, as('sales'), { tabs: STEP_TABS })).byStatus).toMatchObject({ approved: 1, pending: 0 });
+    expect((await expectCountsMatchList(http, `${P}?kind=die_drawing`, as('sales'), { tabs: STEP_TABS })).byStatus).toMatchObject({ drawing_approved: 1, approved: 0, pending: 0 });
     expect((await expectCountsMatchList(http, P, as('plates'), { tabs: STEP_TABS })).total).toBe(1);
     expect((await expectCountsMatchList(http, P, as('vapiSales'), { tabs: STEP_TABS })).total).toBe(0);
     expect(await refused(`${P}/counts?kind=foils`, 'plates')).toEqual([403, 'You do not have the right to do this (foils_read)']);

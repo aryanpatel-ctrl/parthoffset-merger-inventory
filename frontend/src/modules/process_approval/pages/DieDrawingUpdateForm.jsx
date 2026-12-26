@@ -11,6 +11,7 @@ import { dieDrawingService } from "../../../api/services";
 import { Helmet } from "react-helmet";
 import { useLocation } from "react-router-dom";
 import {
+  Tooltip,
   FormControl,
   FormErrorMessage,
   SimpleGrid,
@@ -1216,7 +1217,7 @@ export default function DieDrawingForm({ id: propId, isReadOnly = false, initial
                     dieDrawingStatus: e.target.value,
                   }))
                 }
-                // Shown only: the server sets it (Complete when the designer approves); a choice here was never kept
+                // Shown only: the server sets it (Complete once the die is received); a choice here was never kept
                  isReadOnly
                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
               >
@@ -1533,19 +1534,22 @@ export default function DieDrawingForm({ id: propId, isReadOnly = false, initial
                             </Button>
                           </>
                         ) : (
-                          <Button
-                            type="button"
-                            size="sm"
-                            colorScheme={isFailed ? "teal" : "blue"}
-                            isLoading={sendPlateLoading}
-                            onClick={handleSendPlate}
-                          >
-                            {isFailed
-                              ? "Resend Email"
-                              : lastSendLog
-                              ? "Resend Email"
-                              : "Send Die Drawing to Vendor"}
-                          </Button>
+                          <Tooltip label={dieDrawing.plateStatus === "Done" ? "The die is received" : "The drawing is approved"} isDisabled={!["Approved", "Done"].includes(dieDrawing.plateStatus)} hasArrow shouldWrapChildren>
+                            <Button
+                              type="button"
+                              size="sm"
+                              colorScheme={isFailed ? "teal" : "blue"}
+                              isLoading={sendPlateLoading}
+                              isDisabled={["Approved", "Done"].includes(dieDrawing.plateStatus)}
+                              onClick={handleSendPlate}
+                            >
+                              {isFailed
+                                ? "Resend Email"
+                                : lastSendLog
+                                ? "Resend Email"
+                                : "Send Die Drawing to Vendor"}
+                            </Button>
+                          </Tooltip>
                         )}
                       </Flex>
                     </Box>

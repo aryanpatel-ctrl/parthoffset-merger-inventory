@@ -26,7 +26,7 @@ export type StepKind = keyof typeof STEP_KINDS;
 /** Statuses in which a step is finished (it no longer counts as the open step of its sheet, kind and ArtWork) */
 export const CLOSED_STATUSES = ['done', 'approved', 'reused', 'cancelled'] as const;
 /** Statuses a step may be cancelled from (every open one) */
-export const OPEN_STATUSES = ['pending', 'draft', 'sent', 'viewed', 'responded', 'correction_required', 'rejected'] as const;
+export const OPEN_STATUSES = ['pending', 'draft', 'sent', 'viewed', 'responded', 'correction_required', 'rejected', 'drawing_approved'] as const;
 /**
  * The kinds cancelled only before they are sent (the old team's "Completed or sent Foils records cannot be cancelled"):
  * a block on its way is taken back with the vendor, not by cancelling the step. A Job Sheet cancelled still cancels them
@@ -455,6 +455,7 @@ export const whyNotRespond = (status: string, label: string): string | null => {
   if (status === 'correction_required') return `The designer asked for corrections on ${label}: the corrected request comes with a new link`;
   if (status === 'rejected') return `${label} was rejected: a new request comes with a new link`;
   if (status === 'done' || status === 'approved') return `${label} is ${status}: no more responses`;
+  if (status === 'drawing_approved') return `${label} is approved: no more responses`;
   return 'This link is no longer active';
 };
 
@@ -603,12 +604,12 @@ export const qcOf = (pieces: number, input: { passed?: unknown; rejected?: unkno
 /**
  * Where a step stands on the one flow of the five kinds (owner 2026-12-26): 1 Details (not sent), 2 Sent (with the
  * vendor, a remake too), 3 Received (to check: QC), 6 every step done (Ready; a tool reused, a step received before QC
- * came); 0 cancelled. A die drawing answered by the vendor is received: the designer's decision is its QC
+ * came); 0 cancelled. A die drawing stays Sent through the vendor's answer and the designer's decision (drawing_approved:
+ * the die itself is still to come); approved is a die finished before its Received and QC came
  */
-export const stageOf = (kind: StepKind, status: string, qcState: string | null): number => {
+export const stageOf = (status: string, qcState: string | null): number => {
   if (status === 'cancelled') return 0;
   if (status === 'pending' || status === 'draft') return 1;
-  if (status === 'responded' && kind === 'die_drawing') return 3;
   if (status === 'done') return qcState === 'waiting' ? 3 : 6;
   if (status === 'approved' || status === 'reused') return 6;
   return 2;

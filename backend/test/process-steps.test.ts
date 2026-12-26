@@ -474,9 +474,9 @@ describe('done, the designer\'s decision, cancel', () => {
     expect([again.step.status, again.step.currentRound, (await view(tokenOf(sent.links))).status]).toEqual(['sent', 2, 404]);
     await respond(tokenOf(again.links), { answer: 'ready', message: 'Corrected' });
     const approved = await decide({ action: 'Approved', comments: 'Go ahead' });
-    expect([approved.status, approved.plateStatus, approved.rounds.map((r) => r.review?.decision)]).toEqual(['approved', 'Approved', ['correction_required', 'approved']]);
-    expect(await refusal(cancel(die.id))).toBe(`Can't cancel ${die.number}: it is approved`);
-    expect(await refusal(decide({ action: 'Rejected', comments: 'too late' }))).toBe(`The designer decides on ${die.number} only after the vendor's response (it is approved)`);
+    expect([approved.status, approved.plateStatus, approved.rounds.map((r) => r.review?.decision)]).toEqual(['drawing_approved', 'Approved', ['correction_required', 'approved']]);
+    expect(await refusal(send(die.id, { fileUrl: DRIVE }))).toMatch(/drawing approved/);
+    expect(await refusal(decide({ action: 'Rejected', comments: 'too late' }))).toBe(`The designer decides on ${die.number} only after the vendor's response (it is drawing approved)`);
   });
 
   test('a rejected die drawing goes to another vendor; cancel from any open status stops the links; reinstated it is sent again (its links stay withdrawn)', async () => {
@@ -543,16 +543,17 @@ describe('the Job Sheet', () => {
 });
 
 describe('reusable tools', () => {
-  test('a die drawing approved puts its offset die into the Tool master; a repeat order of the product reuses it (at its UPS), or a new one is made after all', async () => {
+  test('a die received and checked puts its offset die into the Tool master; a repeat order of the product reuses it (at its UPS), or a new one is made after all', async () => {
     const first = await fullOrder({ artworkNumber: 'PNT-40' });
     const sheet = await plan([{ artworkId: first.aw, ups: 6, productionQty: 10000 }]);
     const die = await one(sheet.id, 'die_drawing');
     const register = (id: string, input: Record<string, unknown> = { code: 'OD-101', dieType: 'Flatbed' }, by = 'admin') => inT((ctx) => steps().registerTool(ctx, id, input), by);
-    expect(await refusal(register(die.id))).toBe(`${die.number} is pending: its tool is registered once it is approved`);
+    expect(await refusal(register(die.id))).toBe(`${die.number} is pending: its tool is registered once it is done`);
     const sent = await inT((ctx) => steps().send(ctx, die.id, { supplierId: t.ajanta, sendToVendor: true, fileUrl: 'https://files.example/die.pdf' }));
     await respond(tokenOf(sent.links));
-    // Approved: its die goes into the Tool master by itself, coded with the step's number (as a received one)
-    const step = await inT((ctx) => steps().review(ctx, die.id, { action: 'Approved' }));
+    // The drawing approved makes no tool; the die received and checked goes into the Tool master by itself, coded with the step's number
+    expect((await inT((ctx) => steps().review(ctx, die.id, { action: 'Approved' }))).toolId).toBeNull();
+    const step = await receivedOk(die.id);
     const tool = await inT((ctx) => app.get(ToolsService).get(ctx, step.toolId as string));
     expect(tool).toMatchObject({
       kind: 'offset_die', code: die.number, name: 'Offset Die for Pantop 40 carton', productId: t.product, artworkNumber: 'PNT-40', clientId: t.client, supplierId: t.ajanta, ups: 6,
@@ -1211,15 +1212,30 @@ describe('one flow Details > Sent > Received > QC > Ready, and our stock at the 
     expect([back.stage, back.qc.state, back.qc.checks.at(-1)?.cancelledAt !== null, back.toolId]).toEqual([2, null, true, null]);
   });
 
-  test('a die drawing: the designer\'s approval is its QC; foils received by its form waits for QC; over the screens: the QC and Stock at vendors, with their rights', async () => {
+  test('a die drawing: the designer approves the drawing, then the die is received and checked as every tool; foils received by its form waits for QC; over the screens: the QC and Stock at vendors, with their rights', async () => {
     const o = await fullOrder();
     const sheet = await plan([{ artworkId: o.aw, ups: 6, productionQty: 10000 }]);
     const die = await one(sheet.id, 'die_drawing');
     const sent = await inT((ctx) => steps().send(ctx, die.id, { supplierId: t.shiv, sendToVendor: false, emailRecipients: { sendToManual: true, manualEmail: 'hetnpatel2004+prepress-parthoffset-in@gmail.com' }, fileUrl: 'https://files.example/die.pdf' }));
     await respond(tokenOf(sent.links, 'manual'));
-    expect((await get(die.id)).stage).toBe(3);
+    // The answer and the approval are the drawing's: still Sent, no tool yet, nothing to check yet
+    expect((await get(die.id)).stage).toBe(2);
     const approved = await inT((ctx) => steps().review(ctx, die.id, { action: 'Approved' }));
-    expect([approved.stage, approved.qc.state, approved.qc.checks.map((c) => [c.passed, c.rejected]), approved.toolId !== null]).toEqual([6, 'passed', [[1, 0]], true]);
+    expect([approved.status, approved.stage, approved.qc.state, approved.qc.checks.length, approved.toolId]).toEqual(['drawing_approved', 2, null, 0, null]);
+    expect(await refusal(inT((ctx) => steps().qc(ctx, die.id, { passed: 1, rejected: 0 })))).toMatch(/checked once it is received/);
+    // On the screen's list it is still pending, its drawing Approved
+    const shown = (await http().get(`/compat/admin/die-drawing/${legacyId(die.id)}`).set(as('admin'))).body.data;
+    expect([shown.dieDrawingStatus, shown.plateStatus, shown.stage]).toEqual(['pending', 'Approved', 2]);
+    // Received: to check. Taken back by mistake: approved again, not asked of the designer twice
+    const came = await inT((ctx) => steps().markDone(ctx, die.id, {}));
+    expect([came.status, came.stage, came.qc.state, came.toolId]).toEqual(['done', 3, 'waiting', null]);
+    expect((await inT((ctx) => steps().undoDone(ctx, die.id, 'not in yet, wrong die'))).status).toBe('drawing_approved');
+    await inT((ctx) => steps().markDone(ctx, die.id, {}));
+    // Rejected: the vendor makes it again, received straight from there (the drawing stands), checked, Ready
+    const remake = await inT((ctx) => steps().qc(ctx, die.id, { passed: 0, rejected: 1, fault: 'vendor', note: 'Rule bent on the tuck flap' }));
+    expect([remake.status, remake.stage, remake.currentRound, remake.toolId]).toEqual(['sent', 2, 2, null]);
+    const ready = await receivedOk(die.id);
+    expect([ready.status, ready.stage, ready.qc.state, ready.qc.checks.map((c) => [c.passed, c.rejected]), ready.toolId !== null]).toEqual(['done', 6, 'passed', [[0, 1], [1, 0]], true]);
 
     // The plate page's QC button and the Stock at vendors page
     expect((await http().post('/compat/admin/vendor-stock/add').set(as('admin')).send({ supplierId: legacyId(t.ajanta), kind: 'printing_plate', quantity: 10 })).body.data.balance).toBe(10);
@@ -1304,10 +1320,11 @@ describe('the tool cycle (owner 2026-12-24, step 2; the PDF pages 3 and 19)', ()
     const die = await one((await plan([{ artworkId: first.aw, ups: 6, productionQty: 10000 }])).id, 'die_drawing');
     const sent = await inT((ctx) => steps().send(ctx, die.id, { supplierId: t.ajanta, sendToVendor: true, fileUrl: 'https://files.example/die.pdf' }));
     await respond(tokenOf(sent.links));
-    const approved = await inT((ctx) => steps().review(ctx, die.id, { action: 'Approved' }));
-    const tool = await inT((ctx) => tools().get(ctx, approved.toolId as string));
-    // Registered from its step: its drawing revision (the round it was approved on), to be inspected
-    expect([tool.condition, tool.revision]).toEqual(['inspect', 'Rev 1']);
+    await inT((ctx) => steps().review(ctx, die.id, { action: 'Approved' }));
+    const received = await receivedOk(die.id);
+    const tool = await inT((ctx) => tools().get(ctx, received.toolId as string));
+    // Registered from its step: its drawing revision (the round it was approved on); its QC was its inspection
+    expect([tool.condition, tool.revision]).toEqual(['ready', 'Rev 1']);
     await moveTool(tool.id, 'inspect_damaged', { note: 'cracked board' });
     const repeat = await fullOrder({ artworkKind: 'repeat', artworkNumber: 'PNT-41' });
     const made = await make((await plan([{ artworkId: repeat.aw, ups: 6, productionQty: 10000 }])).id, 'die_drawing');

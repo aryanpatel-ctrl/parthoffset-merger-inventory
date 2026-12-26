@@ -58,7 +58,7 @@ export const DISPLAY_WORDS = {
   dieDrawingType: { auto: 'Auto', manual: 'Manual' },
   processStep: {
     pending: 'Not Sent', draft: 'Not Sent', sent: 'Sent to Vendor', viewed: 'Viewed', responded: 'Vendor Response Received', correction_required: 'Need Corrections',
-    rejected: 'Rejected', approved: 'Approved', done: 'Done', reused: 'Reused', cancelled: 'Cancelled',
+    rejected: 'Rejected', drawing_approved: 'Approved', approved: 'Approved', done: 'Done', reused: 'Reused', cancelled: 'Cancelled',
   },
   // Where an MR's need comes from (origin job / advance_purchase, mrType supplementary, isReorder: "Re-order")
   mrType: { job: 'Job', advance: 'Advance Purchase', supplementary: 'Supplementary', reorder: 'Re-order' },
@@ -124,7 +124,7 @@ export const rfqWord = (row: { status?: unknown; suppliers?: unknown; quotes?: u
 /**
  * A process step in its kind's report download (the current app's five): every kind "Pending" before it goes out;
  * a printing or coating plate that went out "Sent <n>" (its n-th sending, as printingPlateStatus), complete when done;
- * a die drawing "Pending" until it is approved or done ("Complete"), as dieDrawingStatus; Foils and Emboss that went
+ * a die drawing "Pending" until its die is received ("Complete"), as dieDrawingStatus; Foils and Emboss that went
  * out "Sent", done too (foilsStatus complete: its download's "Sent"); reused and cancelled in their words
  */
 export const processStepReportWord = (row: { kind?: unknown; status?: unknown; currentRound?: unknown }): string => {
@@ -132,7 +132,7 @@ export const processStepReportWord = (row: { kind?: unknown; status?: unknown; c
   if (!status) return '';
   if (status === 'pending') return 'Pending';
   if (status === 'reused' || status === 'cancelled') return displayWord('processStep', status);
-  const out = ['sent', 'viewed', 'responded', 'correction_required', 'rejected'].includes(status);
+  const out = ['sent', 'viewed', 'responded', 'correction_required', 'rejected', 'drawing_approved'].includes(status);
   switch (row.kind) {
     case 'printing_plate':
     case 'coating_plate': {

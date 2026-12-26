@@ -18,6 +18,8 @@ export interface Lifecycle {
   initial: string;
   /** Statuses in which the document no longer blocks the ones it came from */
   closed: string[];
+  /** Statuses only documents from before hold (no action leads to them any more) */
+  history?: string[];
   actions: Record<string, LifecycleAction>;
 }
 
@@ -25,13 +27,13 @@ export interface Lifecycle {
 export const MIN_REASON = 5;
 
 export const defineLifecycle = (lifecycle: Lifecycle): Lifecycle => {
-  const statuses = new Set([lifecycle.initial, ...Object.values(lifecycle.actions).flatMap((a) => [...a.from, a.to])]);
+  const statuses = new Set(statusesOf(lifecycle));
   const unknownClosed = lifecycle.closed.filter((s) => !statuses.has(s));
   if (unknownClosed.length) throw new Error(`Closed statuses not reachable in this lifecycle: ${unknownClosed.join(', ')}`);
   return lifecycle;
 };
 
-export const statusesOf = (lifecycle: Lifecycle): string[] => [...new Set([lifecycle.initial, ...Object.values(lifecycle.actions).flatMap((a) => [...a.from, a.to])])];
+export const statusesOf = (lifecycle: Lifecycle): string[] => [...new Set([lifecycle.initial, ...Object.values(lifecycle.actions).flatMap((a) => [...a.from, a.to]), ...(lifecycle.history ?? [])])];
 
 export const isOpen = (lifecycle: Lifecycle, status: string): boolean => !lifecycle.closed.includes(status);
 

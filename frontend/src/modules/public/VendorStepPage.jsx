@@ -113,7 +113,7 @@ export default function VendorStepPage() {
             {request.vendorName && <Text fontSize="sm" color="gray.600">To {request.vendorName}</Text>}
           </Box>
           <VStack align={{ base: "flex-start", md: "flex-end" }} spacing={0.5}>
-            <Badge colorScheme={["approved", "done"].includes(page.status) ? "green" : ["rejected", "correction_required"].includes(page.status) ? "red" : "blue"} data-testid="step-status">{page.plateStatus}</Badge>
+            <Badge colorScheme={["approved", "drawing_approved", "done"].includes(page.status) ? "green" : ["rejected", "correction_required"].includes(page.status) ? "red" : "blue"} data-testid="step-status">{page.plateStatus}</Badge>
             <HStack><Text fontSize="sm" color="gray.500">Sent</Text><Text fontSize="sm" fontWeight="600">{when(request.sentAt)}</Text></HStack>
             <HStack><Text fontSize="sm" color="gray.500">Job Sheet</Text><Text fontSize="sm" fontWeight="600">{request.sheetNumber}</Text></HStack>
           </VStack>

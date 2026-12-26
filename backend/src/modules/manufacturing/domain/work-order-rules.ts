@@ -114,7 +114,7 @@ export const TOOL_TABS: Record<string, ToolState[]> = {
   not_ready: ['not_registered', 'inspect', 'issued', 'damaged', 'retired'],
   ready: ['ready', 'reserved'],
 };
-const STEP_STATES: Record<string, ToolState> = { pending: 'requested', draft: 'requested', sent: 'with_vendor', viewed: 'with_vendor', responded: 'to_review', correction_required: 'correction', rejected: 'correction' };
+const STEP_STATES: Record<string, ToolState> = { pending: 'requested', draft: 'requested', sent: 'with_vendor', viewed: 'with_vendor', responded: 'to_review', correction_required: 'correction', rejected: 'correction', drawing_approved: 'with_vendor' };
 export const toolState = (stepStatus: string | null, condition: string | null): ToolState => {
   if (!stepStatus) return 'not_requested';
   if (stepStatus in STEP_STATES) return STEP_STATES[stepStatus];

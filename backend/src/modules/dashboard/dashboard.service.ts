@@ -146,7 +146,7 @@ export class DashboardService {
       // sent and not yet received is still on Home's "Plates and dies with vendors"
       complete: kinds.map((k) => of(k.kind, SENT_IS_DONE.has(k.kind) ? ['done', 'approved', 'reused', 'sent', 'viewed', 'responded'] : ['done', 'approved', 'reused'])),
       pending: kinds.map((k) => of(k.kind, [...PROCESS_PENDING])),
-      withVendor: kinds.map((k) => of(k.kind, ['sent', 'viewed'])),
+      withVendor: kinds.map((k) => of(k.kind, ['sent', 'viewed', 'drawing_approved'])),
       responded: kinds.map((k) => of(k.kind, ['responded'])),
       draft: kinds.map((k) => of(k.kind, ['draft'])),
     };

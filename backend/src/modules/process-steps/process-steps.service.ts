@@ -97,7 +97,7 @@ const isMember = () => sql`(${qualified(processSteps.groupId)} is not null and $
 /** The process approval reports' words: complete is done */
 const STEP_STATUS_ALIASES = { ...STATUS_ALIASES, complete: 'done', completed: 'done', done: 'done' };
 /** The process step list's tabs for its counts: a step's statuses (its kind's report: pending, complete is done, deleted is cancelled) */
-export const STEP_TABS = ['pending', 'sent', 'viewed', 'responded', 'correction_required', 'rejected', 'approved', 'done', 'reused', 'cancelled'] as const;
+export const STEP_TABS = ['pending', 'sent', 'viewed', 'responded', 'correction_required', 'rejected', 'drawing_approved', 'approved', 'done', 'reused', 'cancelled'] as const;
 
 /**
  * Does the sheet row's SOB (b) ask for a step of the step's kind: needs() of the process step rules, in SQL (a printing
@@ -780,10 +780,12 @@ export class ProcessStepsService {
     return this.get(ctx, id);
   }
 
-  /** Where a sent step goes back to when its Received is taken back: answered on its last round, opened, or sent */
-  private async undoActionOf(ctx: Ctx, id: string, roundNo: number): Promise<'undo_done' | 'undo_done_viewed' | 'undo_done_responded'> {
+  /** Where a sent step goes back to when its Received is taken back: its drawing approved, answered on its last round, opened, or sent */
+  private async undoActionOf(ctx: Ctx, id: string, roundNo: number): Promise<'undo_done' | 'undo_done_viewed' | 'undo_done_responded' | 'undo_done_approved'> {
     const [round] = await ctx.tx.select({ id: processStepRounds.id }).from(processStepRounds).where(and(eq(processStepRounds.stepId, id), eq(processStepRounds.roundNo, roundNo))).limit(1);
     if (!round) return 'undo_done';
+    const [review] = await ctx.tx.select({ decision: processStepReviews.decision }).from(processStepReviews).where(eq(processStepReviews.roundId, round.id)).orderBy(desc(processStepReviews.decidedAt)).limit(1);
+    if (review?.decision === 'approved') return 'undo_done_approved';
     const [answered] = await ctx.tx.select({ id: processStepResponses.id }).from(processStepResponses).where(eq(processStepResponses.roundId, round.id)).limit(1);
     if (answered) return 'undo_done_responded';
     const [opened] = await ctx.tx.select({ id: processStepTokens.id }).from(processStepTokens).where(and(eq(processStepTokens.roundId, round.id), sql`${processStepTokens.openedAt} is not null`)).limit(1);
@@ -792,7 +794,7 @@ export class ProcessStepsService {
 
   /**
    * The designer's decision on a die drawing (the current app's designer action), only after the vendor's response:
-   * Approved (done), Need Corrections or Rejected (with comments; sent again next). Kept once per round; the vendor
+   * Approved (the drawing: the die is received and checked next), Need Corrections or Rejected (with comments; sent again next). Kept once per round; the vendor
    * and the CC hear of it through an event.
    */
   async review(ctx: Ctx, id: string, input: ReviewInput) {
@@ -808,13 +810,8 @@ export class ProcessStepsService {
     await ctx.tx.insert(processStepReviews).values({ tenantId: ctx.tenantId, stepId: id, roundId: current.id, decision, comments, fileUrl: file?.fileUrl ?? null, decidedBy: ctx.userId });
     await this.docs.transition(ctx, { id, action: REVIEW_ACTION[decision], reason: comments ?? undefined });
     await ctx.tx.update(processSteps).set({ updatedAt: new Date() }).where(eq(processSteps.id, id));
-    // The die approved goes into the Tool master, as a received one (a repeat order finds it)
-    // The designer's approval is a die drawing's QC (owner 2026-12-26: Received > QC > Ready)
-    if (decision === 'approved') {
-      await ctx.tx.insert(processStepQc).values({ tenantId: ctx.tenantId, stepId: id, roundNo: current.roundNo, pieces: 1, passed: 1, rejected: 0, note: comments ?? 'Approved by the designer', decidedBy: ctx.userId });
-      await ctx.tx.update(processSteps).set({ qcState: 'passed' }).where(eq(processSteps.id, id));
-      await this.toolFromStep(ctx, id);
-    }
+    // Approved is the drawing only (owner 2026-12-26: every tool has its own Received and QC): the vendor makes the die,
+    // which is marked received, checked, and then goes into the Tool master
     const to = await ctx.tx.select({ email: processStepTokens.email, kind: processStepTokens.kind }).from(processStepTokens).where(eq(processStepTokens.roundId, current.id)).orderBy(asc(processStepTokens.createdAt));
     await this.outbox.publish(ctx, {
       type: PS_REVIEW, docType: PS, docId: id,
@@ -956,15 +953,15 @@ export class ProcessStepsService {
   }
 
   /**
-   * The tool a step made, registered (an approved die drawing's offset die, a done foils or emboss step's block),
+   * The tool a step made, registered (a die drawing's offset die, a foils or emboss step's block),
    * once: its code given now; for the step's product (said when the sheet has several), its design number, the
    * round's vendor, the UPS it printed. Later repeat orders reuse it.
    */
   async registerTool(ctx: Ctx, id: string, input: ToolRegistration) {
     const { row, doc, current } = await this.locked(ctx, id);
     assertKindAllows(row.kind, 'tool', doc.label);
-    const finished = row.kind === 'die_drawing' ? 'approved' : 'done';
-    if (doc.status !== finished && doc.status !== 'done') throw new DomainError(`${doc.label} is ${label(doc.status)}: its tool is registered once it is ${finished}`, 409);
+    // approved: a die finished before its Received and QC came (2026-12-26)
+    if (!['done', 'approved'].includes(doc.status)) throw new DomainError(`${doc.label} is ${label(doc.status)}: its tool is registered once it is done`, 409);
     if (row.toolId) {
       const [t] = await ctx.tx.select({ code: tools.code }).from(tools).where(eq(tools.id, row.toolId));
       throw new DomainError(`${doc.label} already has its tool ${t.code}`, 409);
@@ -1157,7 +1154,7 @@ export class ProcessStepsService {
       }),
       flow: await this.docs.flow(ctx, id),
       // The one flow (owner 2026-12-26): Details > Sent > Received > QC > Ready; its QC and our stock at its vendor
-      stage: stageOf(row.kind, doc.status, row.qcState),
+      stage: stageOf(doc.status, row.qcState),
       qc: {
         state: row.qcState, piece: VENDOR_STOCK[row.kind].piece, pieces: doc.status === 'done' && row.qcState === 'waiting' ? await this.qcPieces(ctx, row) : null,
         checks: (await ctx.tx.select({ id: processStepQc.id, roundNo: processStepQc.roundNo, pieces: processStepQc.pieces, passed: processStepQc.passed, rejected: processStepQc.rejected, fault: processStepQc.fault, note: processStepQc.note, decidedAt: processStepQc.decidedAt, byName: users.name, cancelledAt: processStepQc.cancelledAt, cancelReason: processStepQc.cancelReason })

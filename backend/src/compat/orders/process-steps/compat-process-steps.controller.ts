@@ -63,7 +63,7 @@ const namesOf = async (ctx: Ctx, ids: (string | null)[]) => {
 /** The Pantone inks an extra plate line names, by id (the form shows their names) */
 /** The step's own marks the History & Tracking shows (sends, views and answers come from its rounds): received, taken back, cancelled, reinstated */
 const MARK_WORDS: Record<string, string> = {
-  mark_done: 'Marked Received', undo_done: 'Received Taken Back', undo_done_viewed: 'Received Taken Back', undo_done_responded: 'Received Taken Back',
+  mark_done: 'Marked Received', undo_done: 'Received Taken Back', undo_done_viewed: 'Received Taken Back', undo_done_responded: 'Received Taken Back', undo_done_approved: 'Received Taken Back',
   undo_done_unsent: 'Received Taken Back', cancel: 'Cancelled', reinstate: 'Reinstated', reuse: 'Tool Reused', make_new: 'Tool Reuse Taken Back',
 };
 const marksOf = async (ctx: Ctx, id: string) => {
@@ -93,7 +93,7 @@ const inksOf = async (ctx: Ctx, details: StepView['details'], rows: { front?: { 
  */
 const rowView = (r: Doc): StepView => ({
   // Where it stands on the one flow (owner 2026-12-26): a received step waiting for its QC shows so on the lists
-  stage: stageOf(r.kind as StepKind, r.status as string, (r.qcState as string | null) ?? null),
+  stage: stageOf(r.status as string, (r.qcState as string | null) ?? null),
   id: r.id as string, number: r.number as string, kind: r.kind as StepKind, status: r.status as string, currentRound: Number(r.currentRound) || 0, cancelReason: (r.cancelReason as string) ?? null,
   createdAt: r.createdAt as Date, updatedAt: r.updatedAt as Date, sheet: { id: r.sheetId as string, number: r.sheetNumber as string, jobSize: (r.jobSize as string) ?? null },
   rows: ((r.artworkNumbers as string[] | undefined) ?? []).map((a, i) => ({

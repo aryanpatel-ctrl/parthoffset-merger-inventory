@@ -4,7 +4,7 @@
  * plates' page has the same steps). The step bar where it stands, and the one button its step asks for: Mark received
  * (sent through the app or ordered by phone), QC check once received (rejected pieces go back for a remake, whose mistake
  * said), and once Ready its tool's condition with Undo (who may change completed steps). A die drawing answered by the
- * vendor is at QC: the designer's decision on the form is its check. A foils / emboss entry's other step follows its
+ * vendor waits for the designer's decision on the form; approved, the die itself is received and checked as the rest. A foils / emboss entry's other step follows its
  * first step, named and opened from here. Our stock at the vendor and every check below the bar.
  */
 import { useCallback, useEffect, useState } from "react";
@@ -86,6 +86,7 @@ export default function StepFlow({ path, id, plateStatus, words, rightOf, vendor
   const noRight = mayEdit ? "" : `You do not have the right to change it (${rightOf}_update)`;
   const qcWaiting = step.plateStatus === "Done" && step.qc?.state === "waiting";
   const dieAnswered = step.plateStatus === "Vendor Response Received" && path === "die-drawing";
+  const dieSentBack = ["Need Corrections", "Rejected"].includes(step.plateStatus) && path === "die-drawing";
   const [toolWord, toolColour] = TOOL_WORDS[tool?.condition] || [];
   const mayMove = hasPermission("machine_update");
 
@@ -99,7 +100,9 @@ export default function StepFlow({ path, id, plateStatus, words, rightOf, vendor
       </>
     );
   } else if (dieAnswered) {
-    action = <Text fontSize="xs" color="fg.subtle" data-testid="step-flow-designer">QC: the designer decides on the drawing below.</Text>;
+    action = <Text fontSize="xs" color="fg.subtle" data-testid="step-flow-designer">The designer decides on the drawing below.</Text>;
+  } else if (dieSentBack) {
+    action = <Text fontSize="xs" color="fg.subtle">Send the corrected drawing to the vendor below.</Text>;
   } else if (bar === 1 || bar === 2) {
     action = (
       <Tooltip label={noRight} isDisabled={!noRight} hasArrow shouldWrapChildren>

@@ -2234,6 +2234,13 @@
       "when": 1798277326170,
       "tag": "0349_tool_qc_vendor_stock",
       "breakpoints": true
+    },
+    {
+      "idx": 350,
+      "version": "7",
+      "when": 1798277386170,
+      "tag": "0350_die_drawing_approved",
+      "breakpoints": true
     }
   ]
 }

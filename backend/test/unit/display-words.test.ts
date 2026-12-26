@@ -95,8 +95,8 @@ describe('words that read more of the row', () => {
     const word = (kind: string, status: string, currentRound = 1) => processStepReportWord({ kind, status, currentRound });
     expect(['pending', 'sent', 'viewed', 'responded', 'done', 'cancelled'].map((s) => word('printing_plate', s, 2))).toEqual(['Pending', 'Sent 2', 'Sent 2', 'Sent 2', 'Complete', 'Cancelled']);
     expect([word('coating_plate', 'sent', 1), word('coating_plate', 'sent', 0), word('coating_plate', 'done')]).toEqual(['Sent 1', 'Sent', 'Complete']);
-    expect(['pending', 'sent', 'responded', 'correction_required', 'rejected', 'approved', 'done', 'reused', 'cancelled'].map((s) => word('die_drawing', s)))
-      .toEqual(['Pending', 'Pending', 'Pending', 'Pending', 'Pending', 'Complete', 'Complete', 'Reused', 'Cancelled']);
+    expect(['pending', 'sent', 'responded', 'correction_required', 'rejected', 'drawing_approved', 'approved', 'done', 'reused', 'cancelled'].map((s) => word('die_drawing', s)))
+      .toEqual(['Pending', 'Pending', 'Pending', 'Pending', 'Pending', 'Pending', 'Complete', 'Complete', 'Reused', 'Cancelled']);
     expect(['pending', 'sent', 'viewed', 'responded', 'done', 'reused', 'cancelled'].map((s) => word('foils', s))).toEqual(['Pending', 'Sent', 'Sent', 'Sent', 'Sent', 'Reused', 'Cancelled']);
     expect(word('emboss', 'sent')).toBe('Sent');
     expect([processStepReportWord({ kind: 'foils', status: '' }), processStepReportWord({ kind: 'other', status: 'responded' })]).toEqual(['', 'Vendor Response Received']);

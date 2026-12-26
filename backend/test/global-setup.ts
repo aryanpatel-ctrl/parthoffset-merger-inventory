@@ -39,7 +39,8 @@ export default async function setup(project: TestProject) {
   try {
     return await prepare(project);
   } catch (e) {
-    console.error('test database setup failed:', e instanceof Error ? `${e.message}\n${e.stack}` : e);
+    // The message only: reading its stack is what fails
+    console.error('test database setup failed:', e instanceof Error ? e.message : String(e));
     throw e;
   }
 }

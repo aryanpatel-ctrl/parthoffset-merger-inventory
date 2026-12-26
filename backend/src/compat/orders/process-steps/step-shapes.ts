@@ -26,13 +26,13 @@ export const kindOfModel = (model: unknown): StepKind =>
   (Object.keys(OLD_KINDS) as StepKind[]).find((k) => OLD_KINDS[k].model === model) ?? 'die_drawing';
 
 /** Every status a step has (the list tabs' and draft) */
-export const STEP_STATUSES = ['pending', 'draft', 'sent', 'viewed', 'responded', 'correction_required', 'rejected', 'approved', 'done', 'reused', 'cancelled'] as const;
-const OUT = ['sent', 'viewed', 'responded', 'correction_required', 'rejected'];
+export const STEP_STATUSES = ['pending', 'draft', 'sent', 'viewed', 'responded', 'correction_required', 'rejected', 'drawing_approved', 'approved', 'done', 'reused', 'cancelled'] as const;
+const OUT = ['sent', 'viewed', 'responded', 'correction_required', 'rejected', 'drawing_approved'];
 const FINISHED = ['done', 'approved', 'reused'];
 
 /**
  * The kind's own status field as the current app stores it: a plate "pending", "Sent <n>" (its n-th sending) and
- * "complete"; a die drawing "pending" until approved ("complete"); foils and emboss "pending", "draft" (saved, and while
+ * "complete"; a die drawing "pending" until its die is received ("complete"); foils and emboss "pending", "draft" (saved, and while
  * with the vendor: the old team's send changes only the plate status) and "complete" once done; an entry's other steps
  * "draft_child" / "complete_child"; "cancelled" (its record status 3)
  */

@@ -10,7 +10,6 @@ import { mongoIds } from '../../compat-shapes';
 import { readAs, runAs } from '../orders-shared';
 
 type Doc = Record<string, unknown>;
-const READ = ['supplier_read', 'printingPlate_read', 'coatingPlate_read', 'dieDrawing_read', 'foils_read', 'emboss_read'];
 
 /**
  * Our stock kept at tooling vendors (owner 2026-12-26), Process Approval › Stock at vendors: each vendor and kind with
@@ -22,7 +21,7 @@ export class CompatVendorStockController {
   constructor(private readonly db: DbService, private readonly stock: VendorStockService) {}
 
   @Get()
-  @RequirePermission(READ)
+  @RequirePermission(['supplier_read', 'printingPlate_read', 'coatingPlate_read', 'dieDrawing_read', 'foils_read', 'emboss_read'])
   async list(@Auth() who: Principal, @Query() query: Doc) {
     const data = await readAs(this.db, who, async (ctx) => ({
       rows: await this.stock.list(ctx, {
@@ -35,7 +34,7 @@ export class CompatVendorStockController {
   }
 
   @Get(':supplierId/:kind')
-  @RequirePermission(READ)
+  @RequirePermission(['supplier_read', 'printingPlate_read', 'coatingPlate_read', 'dieDrawing_read', 'foils_read', 'emboss_read'])
   async history(@Auth() who: Principal, @Param('supplierId') supplierId: string, @Param('kind') kind: string) {
     const data = await readAs(this.db, who, async (ctx) => this.stock.history(ctx, await platformId(ctx.tx, suppliers, supplierId, 'Vendor not found'), kind));
     return oldOk('Stock at the vendor', mongoIds(data));

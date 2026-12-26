@@ -43,6 +43,8 @@ describe('the work order need-by date and its MR lines', () => {
     expect(['pending', 'draft', 'sent', 'viewed', 'responded', 'correction_required', 'rejected'].map((st) => toolState(st, null)))
       .toEqual(['requested', 'requested', 'with_vendor', 'with_vendor', 'to_review', 'correction', 'correction']);
     // Approved, done or reused: the tool's own condition; none registered yet says so
+    // The die's drawing approved: the die itself is still with the vendor
+    expect(toolState('drawing_approved', null)).toBe('with_vendor');
     expect(['done', 'approved', 'reused'].map((st) => toolState(st, null))).toEqual(['not_registered', 'not_registered', 'not_registered']);
     expect(['ready', 'inspect', 'issued', 'damaged', 'retired'].map((c) => toolState('done', c))).toEqual(['ready', 'inspect', 'issued', 'damaged', 'retired']);
     // Each state in one tab

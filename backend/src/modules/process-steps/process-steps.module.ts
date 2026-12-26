@@ -51,6 +51,8 @@ export class ProcessStepsModule implements OnModuleInit {
       lifecycle: defineLifecycle({
         initial: 'pending',
         closed: ['done', 'approved', 'reused', 'cancelled'],
+        // A die finished by the designer's approval, before every tool had its own Received and QC (2026-12-26)
+        history: ['approved'],
         actions: {
           save_draft: { from: ['pending'], to: 'draft', label: 'save as a draft' },
           send: { from: ['pending', 'draft', 'sent', 'viewed', 'responded', 'correction_required', 'rejected'], to: 'sent', label: 'send' },
@@ -58,15 +60,17 @@ export class ProcessStepsModule implements OnModuleInit {
           respond: { from: ['sent', 'viewed'], to: 'responded', label: 'take a response to' },
           // The designer decides after the vendor's response, and may change the decision until it is approved (the old
           // team's designer action from Vendor Response Received, Need Corrections or Rejected)
-          approve: { from: ['responded', 'correction_required', 'rejected'], to: 'approved', label: 'approve' },
+          // Approved is the drawing only (owner 2026-12-26): the die itself is then received and checked, as every tool
+          approve: { from: ['responded', 'correction_required', 'rejected'], to: 'drawing_approved', label: 'approve' },
           request_correction: { from: ['responded', 'rejected'], to: 'correction_required', label: 'ask for corrections on', requiresReason: true },
           reject: { from: ['responded', 'correction_required'], to: 'rejected', label: 'reject', requiresReason: true },
           // Plates and blocks are ordered by phone too (no vendor has an email; 1 of 245 finished plates went through the app)
-          mark_done: { from: ['pending', 'draft', 'sent', 'viewed', 'responded'], to: 'done', label: 'mark done' },
+          mark_done: { from: ['pending', 'draft', 'sent', 'viewed', 'responded', 'drawing_approved'], to: 'done', label: 'mark done' },
           // Back where the vendor flow stood before Received (the old team kept the plate status): sent, viewed or answered
           undo_done: { from: ['done'], to: 'sent', label: 'take back the receipt of', requiresReason: true },
           undo_done_viewed: { from: ['done'], to: 'viewed', label: 'take back the receipt of', requiresReason: true },
           undo_done_responded: { from: ['done'], to: 'responded', label: 'take back the receipt of', requiresReason: true },
+          undo_done_approved: { from: ['done'], to: 'drawing_approved', label: 'take back the receipt of', requiresReason: true },
           undo_done_unsent: { from: ['done'], to: 'pending', label: 'take back the receipt of', requiresReason: true },
           // QC after Received (owner 2026-12-26): rejected pieces back to the vendor for a remake, Received and checked again
           qc_reject: { from: ['done'], to: 'sent', label: 'send back for a remake', requiresReason: true },
