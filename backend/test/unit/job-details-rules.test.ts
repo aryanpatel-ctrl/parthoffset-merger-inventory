@@ -28,7 +28,7 @@ describe('what one operation reads', () => {
   const source: OperationSource = {
     front: sideDetails({ colors, pantoneInkIds: ['p485'], coatingIds: ['drip'], laminationIds: ['matt'] }, options, inks), back: sideDetails(null, options, inks),
     processes: { dieCut: true, emboss: ['Blind'], dieCutEmboss: false, pasting: 'Side', backToBackPasting: false, windowPasting: true, cutting: false, folding: false, binding: [], other: [] },
-    paper: 'SBS 300', sheetSize: '18x23', ups: 4, boxStyles: ['RTE'], sizesMm: ['10 x 20 x 30'], machine: null, paperSize: '36x23', paperCut: 2, trimWaste: '5 mm',
+    paper: 'SBS 300', sheetSize: '18x23', ups: 4, boxStyles: ['RTE'], sizesMm: ['10 x 20 x 30'], machine: null, paperSize: '36x23', paperCut: '2', trimWaste: '5 mm',
   };
   const labels = (op: string) => operationFacts(op, source).map((f) => f.label);
   test('only its own details, and nothing for a side that asks nothing', () => {

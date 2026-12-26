@@ -22,12 +22,13 @@ import { qualified } from '../../db/sql-helpers';
 import { JS } from '../production/production-types';
 import {
   AllowanceMode, approvalBlockers, calcStatusOf, lineOf, MaterialLine, planQuantities, PlannedQuantities, PlanStep, routeProblems, shareOf, Stage,
+  PAPER_CUTS,
 } from './domain/job-plan-rules';
 import { GLUE_RATES, JOB_PLAN, JOB_PLAN_ALLOWANCE, MAKER_MAY_APPROVE, PLANNED_AS } from './manufacturing-types';
 
 /** A step as the planner sends it on a save (the route editor) */
 export interface StepInput { seq?: unknown; operation?: unknown; after?: unknown; yieldPct?: unknown; setupLoss?: unknown }
-export interface JobPlanInput { steps?: StepInput[]; notes?: unknown; trimWaste?: unknown; extraSheets?: unknown; paperCut?: unknown }
+export interface JobPlanInput { steps?: StepInput[]; notes?: unknown; trimWaste?: unknown; extraSheets?: unknown; paperCut?: unknown; paperCutPattern?: unknown }
 const TRIM_WASTE_MAX = 20;
 
 const intOf = (v: unknown, what: string, min = 0): number => {
@@ -184,6 +185,14 @@ export class JobPlanService {
     if (input.paperCut !== undefined) {
       const paperCut = intOf(input.paperCut, 'The paper cut', 1);
       if (paperCut !== plan.paperCut) { patch.paperCut = paperCut; changes.push({ field: 'paperCut', from: plan.paperCut, to: paperCut }); }
+    }
+    // The cut's picture goes with its number: another number with no picture chosen clears it
+    if (input.paperCutPattern !== undefined || patch.paperCut !== undefined) {
+      const cut = patch.paperCut ?? plan.paperCut;
+      const given = input.paperCutPattern === undefined || input.paperCutPattern === null || input.paperCutPattern === '' ? null : String(input.paperCutPattern);
+      if (given && !Object.hasOwn(PAPER_CUTS, given)) throw new DomainError('Choose one of the paper cut pictures', 422);
+      if (given && PAPER_CUTS[given].pieces !== cut) throw new DomainError(`That cut gives ${PAPER_CUTS[given].pieces} pieces, not ${cut}`, 422);
+      if (given !== plan.paperCutPattern) { patch.paperCutPattern = given; changes.push({ field: 'paperCutPattern', from: plan.paperCutPattern, to: given }); }
     }
     if (Object.keys(patch).length) await ctx.tx.update(jobPlans).set(patch).where(eq(jobPlans.id, id));
     await this.calculate(ctx, id);

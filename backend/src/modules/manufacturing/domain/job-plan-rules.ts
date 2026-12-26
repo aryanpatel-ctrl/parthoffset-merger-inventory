@@ -266,3 +266,14 @@ export function shareOf(pieces: number, ups: number, allUps: number): number {
   if (!(allUps > 0) || ups >= allUps) return pieces;
   return Math.ceil((pieces * ups) / allUps);
 }
+
+/** The ways a paper sheet is cut (the old card's pictures): the pieces of each, and the word that tells it from another of the same pieces */
+export const PAPER_CUTS: Record<string, { pieces: number; word?: string }> = {
+  '1x1': { pieces: 1 }, '1/2': { pieces: 2 }, '1x3': { pieces: 3, word: 'vertical' }, '2x2': { pieces: 4 }, lshape: { pieces: 3, word: 'L shape' }, '3rows': { pieces: 3, word: 'horizontal' }, '2x3': { pieces: 6 }, '2x4': { pieces: 8 },
+};
+
+/** The paper cut in words: "2", "3 (horizontal)" */
+export const paperCutWords = (cut: number, pattern: string | null): string => {
+  const word = pattern ? PAPER_CUTS[pattern]?.word : undefined;
+  return word ? `${cut} (${word})` : String(cut);
+};

@@ -136,7 +136,7 @@ export default function WorkOrderDoc() {
             <FormControl><CustomFormLabel>Customer</CustomFormLabel><CustomInput value={wo.clientName || "-"} isReadOnly /></FormControl>
             <FormControl><CustomFormLabel>Job</CustomFormLabel><Box pt={1} data-testid="wo-job-type"><JobTypeBadge word={job?.jobTypeWord} /></Box></FormControl>
             <FormControl><CustomFormLabel>Paper</CustomFormLabel><CustomInput value={job ? [job.paper.name, job.sheetSizeIn && `${job.sheetSizeIn} inch`].filter(Boolean).join(", ") : "-"} isReadOnly /></FormControl>
-            {[["Paper cut", "paperCut"], ["Paper sheets", "paperSheets"], ["Extra sheets", "extraSheets"], ["Total job sheets", "printingSheets"], ["Trim waste", "trimWaste"]].map(([label, k]) => (
+            {[["Paper cut", "paperCutWords"], ["Paper sheets", "paperSheets"], ["Extra sheets", "extraSheets"], ["Total job sheets", "printingSheets"], ["Trim waste", "trimWaste"]].map(([label, k]) => (
               <FormControl key={k}><CustomFormLabel>{label}</CustomFormLabel><CustomInput value={job?.plan ? (k === "trimWaste" ? job.plan[k] || "-" : n(job.plan[k])) : "-"} isReadOnly aria-label={label} /></FormControl>
             ))}
             <FormControl><CustomFormLabel>Product</CustomFormLabel><CustomInput value={wo.productName || "-"} isReadOnly /></FormControl>

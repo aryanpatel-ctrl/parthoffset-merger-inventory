@@ -14,6 +14,7 @@ import { CompanyProfileService } from '../../../integration/company-profile.serv
 import { sendXlsx, XLSX_MAX_ROWS, XlsxColumn } from '../../../integration/excel/xlsx';
 import { jobPdf } from '../../../integration/pdf/job-pdf';
 import { JOB_TYPE_WORDS } from '../../../modules/manufacturing/domain/job-details-rules';
+import { paperCutWords } from '../../../modules/manufacturing/domain/job-plan-rules';
 import { CompatController, oldOk } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
 import { docOfType, oldPaging, ownedDoc, readAs, runAs, textOf } from '../orders-shared';
@@ -118,7 +119,7 @@ export class CompatJobPlanController {
       const stepOf = (seq: number | null) => { const s = plan.steps.find((x) => x.seq === seq); return s ? `${s.seq} ${s.label}` : ''; };
       const content = await jobPdf({
         company: profile.letterhead, logo: await this.profiles.logo(ctx, profile.logoFileId), timeZone: profile.timeZone, title: 'JOB PLAN', number: plan.number, date: plan.approvedAt ?? plan.createdAt, cancelled: plan.status === 'cancelled',
-        head: [...jobHead(d), ['Paper cut', plan.paperCut], ['Paper sheets', plan.paperSheets], ['Job sheets', plan.grossSheets - plan.extraSheets], ['Extra sheets', plan.extraSheets], ['Total job sheets', plan.printingSheets], ['UPS', plan.ups], ['To make (pcs)', plan.targetQty], ['Trim waste', plan.trimWaste]],
+        head: [...jobHead(d), ['Paper cut', paperCutWords(plan.paperCut, plan.paperCutPattern)], ['Paper sheets', plan.paperSheets], ['Job sheets', plan.grossSheets - plan.extraSheets], ['Extra sheets', plan.extraSheets], ['Total job sheets', plan.printingSheets], ['UPS', plan.ups], ['To make (pcs)', plan.targetQty], ['Trim waste', plan.trimWaste]],
         sides: sideRows(d), processes: processRows(d), products: d.products,
         route: plan.steps.map((s) => ({ seq: s.seq, label: s.label, takes: `${q(s.inQty)} ${s.inUnit ?? ''}`, gives: `${q(s.outQty)} ${s.outUnit ?? ''}` })),
         materials: plan.lines.map((l) => ({ itemName: l.itemName ?? '-', step: stepOf(l.stepSeq), quantity: `${q(l.quantity)} ${l.unit}` })), notes: plan.notes,
@@ -150,14 +151,14 @@ export class CompatJobPlanController {
     return oldOk(`${plan.number} made from ${plan.jobSheetNumber}`, mongoIds(plan));
   }
 
-  /** A draft's route ({ steps: [{ seq, operation, after, yieldPct, setupLoss }]: each after the one before when after is not sent }), extraSheets, paperCut, trimWaste and notes */
+  /** A draft's route ({ steps: [{ seq, operation, after, yieldPct, setupLoss }]: each after the one before when after is not sent }), extraSheets, paperCut, paperCutPattern, trimWaste and notes */
   @Put(':id')
   @RequirePermission(CHANGE)
   async update(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
     const plan = await runAs(this.db, who, async (ctx) => {
       const uuid = await ownedDoc(this.docs, ctx, who, id, JOB_PLAN, CHANGE, NOT_FOUND);
       const steps = body?.steps === undefined ? undefined : body.steps as StepInput[];
-      return this.view(ctx, await this.plans.update(ctx, uuid, { steps, notes: body?.notes, trimWaste: body?.trimWaste, extraSheets: body?.extraSheets, paperCut: body?.paperCut }));
+      return this.view(ctx, await this.plans.update(ctx, uuid, { steps, notes: body?.notes, trimWaste: body?.trimWaste, extraSheets: body?.extraSheets, paperCut: body?.paperCut, paperCutPattern: body?.paperCutPattern }));
     });
     return oldOk(`${plan.number} saved`, mongoIds(plan));
   }

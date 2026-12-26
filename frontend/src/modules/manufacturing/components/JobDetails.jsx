@@ -28,12 +28,13 @@ const processRows = (p) => [
 
 /**
  * What the job is made of (owner 2026-12-26: the old Job Card's tables, on the Job Plan and the Work Order alike): the
- * two sides, what comes after printing, and the products with their batches. Read from the Job Sheet; nothing is typed here
+ * two sides, what comes after printing, and the products with their batches (productsOnly: the Job Plan shows the rest in
+ * the old card's look above it). Read from the Job Sheet; nothing is typed here
  */
-export default function JobDetails({ job }) {
+export default function JobDetails({ job, productsOnly = false }) {
   if (!job) return null;
-  const sides = sideRows(job);
-  const after = processRows(job.processes);
+  const sides = productsOnly ? [] : sideRows(job);
+  const after = productsOnly ? [] : processRows(job.processes);
   return (
     <Box data-testid="job-details">
       {sides.length > 0 && (

@@ -65,7 +65,7 @@ export interface OperationSource {
   front: SideDetails; back: SideDetails; processes: JobProcesses;
   paper: string; sheetSize: string | null; ups: number; boxStyles: string[]; sizesMm: string[]; machine: string | null;
   /** From its Job Plan: how the paper sheet is cut into job sheets */
-  paperSize: string | null; paperCut: number | null; trimWaste: string | null;
+  paperSize: string | null; paperCut: string | null; trimWaste: string | null;
 }
 
 const words = (list: string[]) => list.join(', ');

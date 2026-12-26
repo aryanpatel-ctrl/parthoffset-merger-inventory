@@ -18,6 +18,7 @@ import { StatusBadge } from "../../../shared/list/StatusParts";
 import { CALC_TABS, KIND_WORDS, PLAN_TABS } from "../planWords";
 import WorkOrderButton from "../components/WorkOrderButton";
 import JobDetails from "../components/JobDetails";
+import { PaperTop, SidesTop } from "../components/JobPlanTop";
 import JobTypeBadge from "../components/JobTypeBadge";
 import { JobWholeButton } from "../components/JobWhole";
 import PrintJob from "../components/PrintJob";
@@ -34,14 +35,13 @@ const editable = (steps) => steps.map((s) => ({ seq: s.seq, operation: s.operati
 const sent = (rows) => rows.map((r, i) => ({ seq: i + 1, operation: r.operation, yieldPct: Number(r.yieldPct), setupLoss: Number(r.setupLoss) }));
 
 /** What of the plan's head the planner may change on a draft */
-const headOf = (p) => ({ paperCut: String(p.paperCut ?? ""), extraSheets: String(p.extraSheets ?? 0), trimWaste: p.trimWaste || "" });
-const inch = (inches, cm) => (inches ? `${inches} inch${cm ? ` (${cm} cm)` : ""}` : "-");
+const headOf = (p) => ({ paperCut: String(p.paperCut ?? ""), extraSheets: String(p.extraSheets ?? 0), trimWaste: p.trimWaste || "", paperCutPattern: p.paperCutPattern || "" });
 
 /**
  * One Job Plan (manufacturing step 1; the owner's PDF "Job sheet to shop floor", page 2): what its completed Job Sheet
- * needs to be made. The job as the old Job Card showed it (owner 2026-12-26): new or repeat, the paper and sheet sizes, the
- * sheets with the extra ones and the paper cut (both the planner's on a draft), trim waste, the two sides, what comes
- * after printing, the products; its Print, its Product-wise Process Excel and the whole job's popup. Its route (a draft's processes in order, moved, added or taken off here; yield and setup
+ * needs to be made. Its top as the old Job Card showed it (owner 2026-12-26; components/JobPlanTop): the paper and sheet
+ * sizes, the sheets with the extra ones, trim waste and the cut by its picture (the planner's on a draft), the colours
+ * ticked, one row a side with what comes after printing; then the products; its Print, its Product-wise Process Excel and the whole job's popup. Its route (a draft's processes in order, moved, added or taken off here; yield and setup
  * loss only when the plant counts losses by step; Save checks it before anything is kept), each step's quantity in and
  * out, and the material lines, each Complete or Incomplete with what is missing named. In house or outside, and the
  * machine or job worker, are chosen when a step starts on the floor (owner 2026-12-24), not here. One button sends it on:
@@ -55,7 +55,7 @@ export default function JobPlanDoc() {
   const [plan, setPlan] = useState(null);
   const [rows, setRows] = useState([]);
   const [notes, setNotes] = useState("");
-  const [head, setHead] = useState({ paperCut: "", extraSheets: "", trimWaste: "" });
+  const [head, setHead] = useState({ paperCut: "", extraSheets: "", trimWaste: "", paperCutPattern: "" });
   const [form, setForm] = useState({ operations: [] });
   const [cancelAsk, setCancelAsk] = useState(false);
 
@@ -90,8 +90,10 @@ export default function JobPlanDoc() {
   const opLabel = (k) => form.operations.find((o) => o.key === k)?.label || plan.steps.find((s) => s.operation === k)?.label || k;
   const quantityOf = (seq) => plan.steps.find((s) => s.seq === seq);
 
+  // The route goes with it only when it was changed: one still to be put right does not keep the paper's figures from being saved
+  const routeChanged = JSON.stringify(sent(rows)) !== JSON.stringify(sent(editable(plan.steps || [])));
   const save = async () => {
-    const res = await act(() => apiClient.put(`/job-plan/${id}`, { steps: sent(rows), notes, paperCut: Number(head.paperCut), ...(bySteps ? {} : { extraSheets: Number(head.extraSheets) }), trimWaste: head.trimWaste }), `${plan.number} saved`, "Not saved");
+    const res = await act(() => apiClient.put(`/job-plan/${id}`, { ...(routeChanged ? { steps: sent(rows) } : {}), notes, paperCut: Number(head.paperCut), paperCutPattern: head.paperCutPattern || null, ...(bySteps ? {} : { extraSheets: Number(head.extraSheets) }), trimWaste: head.trimWaste }), `${plan.number} saved`, "Not saved");
     if (res?.data) take(res.data);
   };
   const recalc = async () => {
@@ -104,8 +106,6 @@ export default function JobPlanDoc() {
   };
 
   const job = plan.job || {};
-  const paper = job.paper || {};
-  const setTop = (k) => (e) => setHead((h) => ({ ...h, [k]: e.target.value }));
   // Against the stock until its Work Order is made (its MR says what is held and issued from then on)
   const stock = plan.stock || null;
   const mayApprove = hasPermission("jobPlan_approve");
@@ -125,27 +125,15 @@ export default function JobPlanDoc() {
             <FormControl><CustomFormLabel>Materials</CustomFormLabel><Box pt={1}><StatusBadge tabs={CALC_TABS} status={plan.calcStatus} /></Box></FormControl>
             <FormControl><CustomFormLabel>Customer</CustomFormLabel><CustomInput value={job.clientName || "-"} isReadOnly /></FormControl>
             <FormControl><CustomFormLabel>Category</CustomFormLabel><CustomInput value={job.categoryName || "-"} isReadOnly /></FormControl>
-            <FormControl><CustomFormLabel>Paper type</CustomFormLabel><CustomInput value={paper.paperTypeName || "-"} isReadOnly /></FormControl>
-            <FormControl><CustomFormLabel>Quality</CustomFormLabel><CustomInput value={paper.quality || "-"} isReadOnly /></FormControl>
-            <FormControl><CustomFormLabel>GSM</CustomFormLabel><CustomInput value={paper.gsm ?? "-"} isReadOnly /></FormControl>
-            <FormControl><CustomFormLabel>Mill</CustomFormLabel><CustomInput value={paper.mill || "-"} isReadOnly /></FormControl>
-            <FormControl><CustomFormLabel>Paper size</CustomFormLabel><CustomInput value={inch(paper.sizeIn, paper.sizeCm)} isReadOnly /></FormControl>
-            <FormControl><CustomFormLabel>Sheet size</CustomFormLabel><CustomInput value={inch(job.sheetSizeIn, job.sheetSizeCm)} isReadOnly /></FormControl>
-            <FormControl><CustomFormLabel>Paper cut</CustomFormLabel><CustomInput type={mayChange ? "number" : "text"} min={1} value={head.paperCut} onChange={setTop("paperCut")} isReadOnly={!mayChange} aria-label="Paper cut" data-testid="plan-paper-cut" /></FormControl>
             <FormControl><CustomFormLabel>Machine</CustomFormLabel><CustomInput value={job.machineName || "-"} isReadOnly /></FormControl>
             <FormControl><CustomFormLabel>To make (pcs)</CustomFormLabel><CustomInput value={n(plan.targetQty)} isReadOnly /></FormControl>
             <FormControl><CustomFormLabel>UPS</CustomFormLabel><CustomInput value={n(plan.ups)} isReadOnly /></FormControl>
-            <FormControl><CustomFormLabel>Job sheets</CustomFormLabel><CustomInput value={n(bySteps ? plan.netSheets : plan.grossSheets - plan.extraSheets)} isReadOnly data-testid="plan-job-sheets" /></FormControl>
-            {/* Counted by each step's yield and setup loss: the extra comes from the route, not typed here */}
-            <FormControl><CustomFormLabel>Extra sheets</CustomFormLabel>
-              <CustomInput type={mayChange && !bySteps ? "number" : "text"} min={0} value={bySteps ? n(plan.printingSheets - plan.netSheets) : head.extraSheets} onChange={setTop("extraSheets")} isReadOnly={!mayChange || bySteps} aria-label="Extra sheets" data-testid="plan-extra-sheets" /></FormControl>
-            <FormControl><CustomFormLabel>Total job sheets</CustomFormLabel><CustomInput value={n(plan.printingSheets)} isReadOnly data-testid="plan-printing-sheets" /></FormControl>
-            <FormControl><CustomFormLabel>Paper sheets</CustomFormLabel><CustomInput value={n(plan.paperSheets)} isReadOnly data-testid="plan-paper-sheets" /></FormControl>
-            <FormControl><CustomFormLabel>Trim waste</CustomFormLabel><CustomInput value={head.trimWaste} onChange={setTop("trimWaste")} isReadOnly={!mayChange} maxLength={20} aria-label="Trim waste" data-testid="plan-trim-waste" /></FormControl>
           </SimpleGrid>
         </SectionLayout>
 
-        <JobDetails job={job} />
+        <PaperTop plan={plan} head={head} setHead={setHead} mayChange={mayChange} bySteps={bySteps} />
+        <SidesTop job={job} />
+        <JobDetails job={job} productsOnly />
 
         <Text fontSize="sm" fontWeight="bold" mt={4} mb={1}>Route</Text>
         <Box overflowX="auto">

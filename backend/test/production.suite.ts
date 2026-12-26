@@ -1133,6 +1133,12 @@ describe('the Job Plan made from a completed Job Sheet (manufacturing step 1, PD
       expect(bad.status).toBeGreaterThanOrEqual(400);
       expect(bad.body.message).toMatch(words);
     }
+    // The cut's picture goes with its number (owner 2026-12-26): one of its pieces only, cleared with another number, told to the cutter
+    expect((await save({ paperCut: 3, paperCutPattern: '3rows' })).body.data).toMatchObject({ paperCut: 3, paperCutPattern: '3rows', paperSheets: 900 });
+    expect((await save({ paperCutPattern: '2x2' })).body.message).toBe('That cut gives 4 pieces, not 3');
+    expect((await save({ paperCutPattern: 'zigzag' })).body.message).toBe('Choose one of the paper cut pictures');
+    expect((await inT((ctx) => app.get(JobDetailsService).sheetPlan(ctx, made.id))).paperCutWords).toBe('3 (horizontal)');
+    expect((await save({ paperCut: 4 })).body.data).toMatchObject({ paperCut: 4, paperCutPattern: null, paperSheets: 675 });
     expect((await inT((ctx) => plans().get(ctx, made.id))).printingSheets).toBe(2700);
     // Counted by each step's losses, the extra sheets are not typed
     await owner.query(`update job_plans set allowance = 'steps' where id = $1`, [made.id]);

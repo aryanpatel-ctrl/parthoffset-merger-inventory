@@ -9,6 +9,7 @@ import { OperationTypesService } from '../masters/operation-types.service';
 import { JobSheetService } from '../production/job-sheet.service';
 import { ReservationService } from '../stock/reservation.service';
 import { cmOf, Fact, JOB_TYPE_WORDS, JobProcesses, operationFacts, OptionFact, overallOf, percentOf, ProgressStep, SideDetails, sideDetails } from './domain/job-details-rules';
+import { paperCutWords } from './domain/job-plan-rules';
 import { JobPlanService } from './job-plan.service';
 import { WorkOrderService } from './work-order.service';
 
@@ -125,7 +126,7 @@ export class JobDetailsService {
   /** What the Job Plan says of the sheet, for its Work Order and the steps after it: the cut, the sheets and the trim waste */
   async sheetPlan(ctx: Ctx, jobPlanId: string) {
     const p = await this.plans.get(ctx, jobPlanId);
-    return { paperCut: p.paperCut, paperSheets: p.paperSheets, extraSheets: p.extraSheets, printingSheets: p.printingSheets, trimWaste: p.trimWaste };
+    return { paperCut: p.paperCut, paperCutWords: paperCutWords(p.paperCut, p.paperCutPattern), paperSheets: p.paperSheets, extraSheets: p.extraSheets, printingSheets: p.printingSheets, trimWaste: p.trimWaste };
   }
 
   /** What one operation's operator (or its job worker) reads of the job */
@@ -136,7 +137,7 @@ export class JobDetailsService {
       jobTypeWord: d.jobTypeWord,
       facts: operationFacts(operation, {
         front: d.front, back: d.back, processes: d.processes, paper: d.paper.name, sheetSize: d.sheetSizeIn, ups: d.ups, machine: d.machineName,
-        paperSize: d.paper.sizeIn, paperCut: plan?.paperCut ?? null, trimWaste: plan?.trimWaste ?? null,
+        paperSize: d.paper.sizeIn, paperCut: plan?.paperCutWords ?? null, trimWaste: plan?.trimWaste ?? null,
         boxStyles: unique(d.products.map((p) => p.boxStyle)), sizesMm: unique(d.products.map((p) => p.sizeMm)),
       }),
     };
