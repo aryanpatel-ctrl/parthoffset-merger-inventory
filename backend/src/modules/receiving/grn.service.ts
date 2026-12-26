@@ -749,7 +749,14 @@ export class GrnService {
     // The tooling vendor its goods go straight to: as posted, else as its POs say now
     const vendors = (await ctx.tx.execute<{ id: string; name: string; kind: string; quantity: number | null }>(h.vendorDocId
       ? sql`select s.id, s.name, m.kind, sum(m.quantity)::int as quantity from vendor_tool_stock_moves m join suppliers s on s.id = m.supplier_id where m.doc_id = ${grnId} and m.what = 'added' group by s.id, s.name, m.kind order by s.name, m.kind`
-      : sql`select distinct s.id, s.name, p.deliver_to_kind as kind, null::int as quantity from purchase_orders p join suppliers s on s.id = p.deliver_to_supplier_id where p.id in ${poRows.map((r) => r.po_id)} order by s.name, kind`)).rows;
+      : sql`select distinct s.id, s.name, p.deliver_to_kind as kind, null::int as quantity from purchase_orders p join suppliers s on s.id = p.deliver_to_supplier_id where p.id in ${poRows.map((r) => r.po_id)} and ${doc.status !== 'qc_done'} order by s.name, kind`)).rows;
+    // Which lines: posted, those that left for the vendor (its PO may deliver elsewhere since); before, those of a PO delivered there
+    const lineVendors = new Map((await ctx.tx.execute<{ id: string; name: string | null }>(h.vendorDocId
+      ? sql`select distinct gl.id, case when ${vendors.length} = 1 then ${vendors[0]?.name ?? null}::text else s.name end as name from grn_lines gl
+          join stock_movements m on m.material_doc_id = ${h.vendorDocId} and m.source_line_id = gl.id
+          join po_lines pl on pl.id = gl.po_line_id join purchase_orders p on p.id = pl.po_id left join suppliers s on s.id = p.deliver_to_supplier_id where gl.grn_id = ${grnId}`
+      : sql`select gl.id, s.name from grn_lines gl join po_lines pl on pl.id = gl.po_line_id join purchase_orders p on p.id = pl.po_id
+          join suppliers s on s.id = p.deliver_to_supplier_id where gl.grn_id = ${grnId} and ${doc.status !== 'qc_done'}`)).rows.map((r) => [r.id, r.name]));
     return {
       vendorDocId: h.vendorDocId, vendors,
       id: h.id, number: doc.label, status: doc.status, companyId: h.companyId, plantId: h.plantId, poId: h.poId, poIds: poRows.map((r) => r.po_id),
@@ -761,7 +768,7 @@ export class GrnService {
       reversalDocId: h.reversalDocId, gateEntryId: h.gateEntryId, postedDocId: h.postedDocId, postedAt: h.postedAt, postedBy: h.postedBy, qcRound: h.qcRound,
       inspection: inspection ? { inspectedBy: inspection.inspectedBy, inspectedOn: inspection.inspectedOn, notes: inspection.notes, rejectLocationId: inspection.rejectLocationId, materialDocId: inspection.materialDocId ?? h.postedDocId, recordedAt: inspection.createdAt } : null,
       lines: lines.map(({ l, itemName, stockUom, qc, rejectCode }) => ({
-        id: l.id, lineNo: l.lineNo, poLineId: l.poLineId, itemId: l.itemId, itemName, stockUom, quantity: Number(l.quantity), uom: l.uom, receivedStock: Number(l.receivedStock),
+        id: l.id, lineNo: l.lineNo, poLineId: l.poLineId, deliveredTo: lineVendors.get(l.id) ?? null, itemId: l.itemId, itemName, stockUom, quantity: Number(l.quantity), uom: l.uom, receivedStock: Number(l.receivedStock),
         countedStock: l.countedStock === null ? null : Number(l.countedStock),
         challanQuantity: l.challanQuantity === null ? null : Number(l.challanQuantity), varianceReason: l.varianceReason, varianceNote: l.varianceNote,
         supplierBatch: l.supplierBatch, batch: l.batch, expiryDate: l.expiryDate, expiryFrom: l.expiryFrom,

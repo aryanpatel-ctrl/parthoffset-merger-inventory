@@ -63,6 +63,8 @@ describe('the current words of a refusal', () => {
   test('the posted message', () => {
     expect(postedMessage({ grnNumber: 'GRN-1', items: [{ acceptedQty: 50, rejectedQty: 10 }] }, 'PR-1')).toBe('GRN-1 completed: 50 accepted added to stock; 10 rejected: purchase return PR-1 created.');
     expect(postedMessage({ grnNumber: 'GRN-2', items: [{ acceptedQty: 0, rejectedQty: 0 }] }, null)).toBe('GRN-2 completed: nothing added to stock.');
+    expect(postedMessage({ grnNumber: 'GRN-3', items: [{ acceptedQty: 490, rejectedQty: 10, deliveredTo: 'Ajanta Plates' }] }, 'PR-2')).toBe('GRN-3 completed: 490 accepted, delivered to Ajanta Plates; 10 rejected: purchase return PR-2 created.');
+    expect(postedMessage({ grnNumber: 'GRN-4', items: [{ acceptedQty: 500, rejectedQty: 0, deliveredTo: 'Ajanta Plates' }, { acceptedQty: 20, rejectedQty: 0, deliveredTo: null }] }, null)).toBe('GRN-4 completed: 500 accepted, delivered to Ajanta Plates; 20 accepted added to stock.');
   });
 });
 

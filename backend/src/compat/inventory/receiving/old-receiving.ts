@@ -147,7 +147,8 @@ const grnItems = (grn: Grn, x: GrnExtras) => grn.lines.map((l) => {
     // A delivery bought by weight and counted (catch weight): the stock units its weight gives and the count, if any
     expectedStockQty: l.receivedStock, countedStockQty: l.countedStock, countDifference: l.countedStock === null ? null : round6(l.countedStock - l.receivedStock),
     batchNumber: l.supplierBatch || null, expiryDate: l.expiryDate, storageLocation: { _id: grn.storageLocationId, fullName: grn.storageLocation, locationCode: x.location.code },
-    locationName: grn.storageLocation, quarantineBatch: rejected > 0 ? `QC-${grn.number}` : null,
+    // deliveredTo: the tooling vendor the goods went straight to, not our store
+    locationName: grn.storageLocation, deliveredTo: l.deliveredTo, quarantineBatch: rejected > 0 ? `QC-${grn.number}` : null,
     qcStatus: l.qc ? qcStatusOf(accepted, rejected) : 'pending', rejectionReasonCode: l.qc?.reason ?? null, rejectionReason: l.qc?.note ?? null, qcRemarks: l.qc?.remarks ?? null,
   };
 });
@@ -295,12 +296,17 @@ export const oldGrnRow = (r: Row, items: Row[]): Row => ({
   items, createdAt: iso(r.createdAt), status: 1,
 });
 
-/** "GRN-… completed: 50 accepted added to stock; 10 rejected: purchase return PR-… created." (grn.controller postedMessage) */
+/** "GRN-… completed: 50 accepted added to stock; 10 rejected: purchase return PR-… created." (grn.controller postedMessage); goods
+ * delivered straight to a tooling vendor: "500 accepted, delivered to Ajanta Plates" */
 export const postedMessage = (grn: Row, prNumber: string | null) => {
-  const items = (grn.items as { acceptedQty: number; rejectedQty: number }[]) || [];
-  const accepted = items.reduce((s, i) => s + (i.acceptedQty || 0), 0);
+  const items = (grn.items as { acceptedQty: number; rejectedQty: number; deliveredTo?: string | null }[]) || [];
+  const acceptedBy = (to: string | null) => items.filter((i) => (i.deliveredTo ?? null) === to).reduce((s, i) => s + (i.acceptedQty || 0), 0);
+  const accepted = acceptedBy(null);
+  const vendors = [...new Set(items.map((i) => i.deliveredTo).filter((v): v is string => !!v))].map((name) => ({ name, quantity: acceptedBy(name) })).filter((v) => v.quantity > 0);
   const rejected = items.reduce((s, i) => s + (i.rejectedQty || 0), 0);
-  const parts = [accepted > 0 ? `${accepted.toLocaleString('en-IN')} accepted added to stock` : 'nothing added to stock'];
+  const parts = vendors.map((v) => `${v.quantity.toLocaleString('en-IN')} accepted, delivered to ${v.name}`);
+  if (accepted > 0) parts.push(`${accepted.toLocaleString('en-IN')} accepted added to stock`);
+  if (!parts.length) parts.push('nothing added to stock');
   if (prNumber) parts.push(`${rejected.toLocaleString('en-IN')} rejected: purchase return ${prNumber} created`);
   return `${grn.grnNumber} completed: ${parts.join('; ')}.`;
 };

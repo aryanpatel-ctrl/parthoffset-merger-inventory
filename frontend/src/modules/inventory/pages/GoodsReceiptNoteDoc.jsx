@@ -217,7 +217,8 @@ export default function GoodsReceiptNoteDoc() {
     </Text>
   ) : null);
   // The bin's name when the goods were put in (stored on the line); older GRNs: the bin as it is now
-  const binOf = (l) => l.locationName || (l.storageLocation && typeof l.storageLocation === "object" ? l.storageLocation.fullName || l.storageLocation.locationCode : null) || "—";
+  // A line delivered straight to a tooling vendor: the vendor, not our store
+  const binOf = (l) => l.deliveredTo || l.locationName || (l.storageLocation && typeof l.storageLocation === "object" ? l.storageLocation.fullName || l.storageLocation.locationCode : null) || "—";
   const batchColumn = { key: "batch", label: "Batch / expiry", hidden: !anyBatch, render: (l) => (l.batchNumber || l.expiryDate
     ? <Box><Text fontSize="sm">{l.batchNumber || "—"}</Text>{l.expiryDate && <Text fontSize="xs" color="fg.subtle">Expires {formatDate(l.expiryDate)}</Text>}</Box>
     : "—") };

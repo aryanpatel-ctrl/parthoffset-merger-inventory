@@ -128,9 +128,28 @@ describe('straight from the supplier', () => {
     expect((await s.inT((ctx) => app.get(PoService).get(ctx, po.id))).lines[0].receivedStock).toBe(490);
     const page = await http().get(`/compat/admin/inventory/grn/${legacyId(grn.id)}`).set(as('sunil'));
     expect(page.body.data.deliveredToVendors).toEqual([{ _id: legacyId(vendor), supplierName: 'Ajanta Plates', kind: 'printing_plate', quantity: 490 }]);
+    expect(page.body.data.items[0].deliveredTo).toBe('Ajanta Plates');
     await s.inT((ctx) => app.get(GrnService).cancel(ctx, grn.id, 'counted wrong at the vendor'));
     expect([await inStore(), await there()]).toEqual([0, { tracked: false, balance: 0 }]);
     expect((await s.inT((ctx) => app.get(PoService).get(ctx, po.id))).lines[0].receivedStock).toBe(0);
+  });
+
+  test('a posted receipt says where its goods went, whatever its PO says since', async () => {
+    const pos = app.get(PoService);
+    const part = async (po: Awaited<ReturnType<typeof sentPo>>) => received(po, 100);
+    const shown = async (id: string) => { const g = await s.inT((ctx) => app.get(GrnService).get(ctx, id)); return [g.vendors.map((v) => v.name), g.lines[0].deliveredTo]; };
+    // To the vendor, then the rest to our store
+    const a = await sentPo();
+    const toVendor = await part(a);
+    await s.inT((ctx) => pos.revise(ctx, a.id, 'the rest to our store'));
+    await s.inT((ctx) => pos.update(ctx, a.id, { deliverToSupplierId: null, deliverToKind: null }));
+    expect(await shown(toVendor.id)).toEqual([['Ajanta Plates'], 'Ajanta Plates']);
+    // To our store, then the rest to the vendor
+    const b = await sentPo({ deliverToSupplierId: null, deliverToKind: null });
+    const toStore = await part(b);
+    await s.inT((ctx) => pos.revise(ctx, b.id, 'the rest to the vendor'));
+    await s.inT((ctx) => pos.update(ctx, b.id, { deliverToSupplierId: vendor, deliverToKind: 'printing_plate' }));
+    expect(await shown(toStore.id)).toEqual([[], null]);
   });
 
   test('its GRN is not cancelled once the vendor used some', async () => {
