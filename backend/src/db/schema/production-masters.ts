@@ -130,6 +130,8 @@ export const operationRequirements = pgTable('operation_requirements', {
   partialTransfer: boolean('partial_transfer').notNull().default(true),
   /** First-piece QC (owner 2026-12-20, 0301): good output waits until QC passed a first piece of the step */
   firstPieceCheck: boolean('first_piece_check').notNull().default(false),
+  /** Its first sheet, checked by the operator on the phone, waits for QC to pass it (owner 2026-12-26); else the operator's own check is enough */
+  firstPieceByQc: boolean('first_piece_by_qc').notNull().default(false),
   /** Minimum transfer quantity (owner 2026-12-21, 0307): a part batch sends at least this (its unit out); null: any */
   minTransfer: numeric('min_transfer', { precision: 14, scale: 3 }),
   updatedBy: uuid('updated_by'),
@@ -427,7 +429,7 @@ export const toolMoves = pgTable('tool_moves', {
 ]);
 
 /** The reason kinds' codes (modules/masters/domain/floor REASON_KINDS; a test keeps the two the same) */
-export const REASON_CODES = ['waste', 'downtime', 'qc_reject', 'qc_cause', 'close_short', 'reprint', 'grn_reject', 'rate_change', 'gsm_change', 'stock_adjustment', 'grn_variance',
+export const REASON_CODES = ['waste', 'downtime', 'qc_reject', 'qc_cause', 'extra_material', 'close_short', 'reprint', 'grn_reject', 'rate_change', 'gsm_change', 'stock_adjustment', 'grn_variance',
   'mr_purpose', 'mr_supplementary', 'order_close', 'quantity_change', 'process_change', 'artwork_change', 'approval_cancel', 'step_edit', 'die_drawing_change', 'extra_plate', 'record_cancel', 'fg_write_off', 'customer_return', 'mr_cut', 'paper_alternative', 'supply_reassign',
   'floor_role', 'plate_type', 'die_type', 'transport_mode',
   'return_decision', 'return_disposition', 'issue_return_target', 'qc_status', 'issue_type', 'return_type', 'debit_note_type'] as const;

@@ -61,14 +61,14 @@ export class OperationTypesService {
     const rows = await ctx.tx.select({ code: operationTypes.code, label: operationTypes.label, stage: operationTypes.stage, perSide: operationTypes.perSide, usesMaterial: operationTypes.usesMaterial, status: operationTypes.status, isBuiltin: operationTypes.isBuiltin })
       .from(operationTypes).orderBy(asc(operationTypes.label));
     const set = await ctx.tx.select({ code: operationRequirements.code, materials: operationRequirements.materialTypes, tools: operationRequirements.tools, inProcessCheck: operationRequirements.inProcessCheck, waitsForPrevious: operationRequirements.waitsForPrevious, isPress: operationRequirements.isPress, defaultRework: operationRequirements.defaultRework,
-      qcTemplateId: operationRequirements.qcTemplateId, reworkAllowed: operationRequirements.reworkAllowed, execution: operationRequirements.execution, partialTransfer: operationRequirements.partialTransfer, firstPieceCheck: operationRequirements.firstPieceCheck, minTransfer: operationRequirements.minTransfer }).from(operationRequirements);
+      qcTemplateId: operationRequirements.qcTemplateId, reworkAllowed: operationRequirements.reworkAllowed, execution: operationRequirements.execution, partialTransfer: operationRequirements.partialTransfer, firstPieceCheck: operationRequirements.firstPieceCheck, firstPieceByQc: operationRequirements.firstPieceByQc, minTransfer: operationRequirements.minTransfer }).from(operationRequirements);
     const byCode = new Map(set.map((n) => [n.code, n]));
     // A built-in row gives its name and list place; its needs are the factory's (else the platform's defaults)
     const builtIns: OperationNeeds[] = rows.filter((r) => r.isBuiltin && isBuiltInKind(r.code)).map((r) => {
       const platform = BUILT_IN_CATALOGUE.def(r.code);
       const n = byCode.get(r.code);
       return { code: r.code, materials: n?.materials ?? [...platform.materials], tools: n?.tools ?? [...platform.tools], inProcessCheck: n?.inProcessCheck ?? false, waitsForPrevious: n?.waitsForPrevious ?? false, isPress: n?.isPress ?? null, defaultRework: n?.defaultRework ?? null, label: r.label, active: r.status === 1,
-        qcTemplateId: n?.qcTemplateId ?? null, reworkAllowed: n?.reworkAllowed ?? true, execution: n?.execution ?? 'ask', partialTransfer: n?.partialTransfer ?? true, firstPieceCheck: n?.firstPieceCheck ?? false, minTransfer: n?.minTransfer == null ? null : Number(n.minTransfer) };
+        qcTemplateId: n?.qcTemplateId ?? null, reworkAllowed: n?.reworkAllowed ?? true, execution: n?.execution ?? 'ask', partialTransfer: n?.partialTransfer ?? true, firstPieceCheck: n?.firstPieceCheck ?? false, firstPieceByQc: n?.firstPieceByQc ?? false, minTransfer: n?.minTransfer == null ? null : Number(n.minTransfer) };
     });
     const needs = [...builtIns, ...set.filter((n) => !builtIns.some((b) => b.code === n.code)).map((n) => ({ ...n, minTransfer: n.minTransfer == null ? null : Number(n.minTransfer) }))];
     return new OperationCatalogue(rows.filter((r) => !r.isBuiltin).map((r) => ({ code: r.code, label: r.label, stage: r.stage as CustomStage, perSide: r.perSide, usesMaterial: r.usesMaterial, active: r.status === 1 })), needs);
@@ -79,7 +79,7 @@ export class OperationTypesService {
    * a list of each (empty: it needs none). Saved as one row per process the factory changed; the Job Card's reminder
    * (it takes a material) follows from it
    */
-  async setNeeds(ctx: Ctx, code: string, input: { materials?: unknown; tools?: unknown; inProcessCheck?: unknown; waitsForPrevious?: unknown; isPress?: unknown; defaultRework?: unknown; qcTemplateId?: unknown; reworkAllowed?: unknown; execution?: unknown; partialTransfer?: unknown; firstPieceCheck?: unknown; minTransfer?: unknown; reason?: string }) {
+  async setNeeds(ctx: Ctx, code: string, input: { materials?: unknown; tools?: unknown; inProcessCheck?: unknown; waitsForPrevious?: unknown; isPress?: unknown; defaultRework?: unknown; qcTemplateId?: unknown; reworkAllowed?: unknown; execution?: unknown; partialTransfer?: unknown; firstPieceCheck?: unknown; firstPieceByQc?: unknown; minTransfer?: unknown; reason?: string }) {
     const kinds = await this.catalogue(ctx);
     const op = operationKindOf(code, kinds, { forNew: false });
     const before = kinds.def(op);
@@ -101,11 +101,11 @@ export class OperationTypesService {
     const defaultRework = flagOf(input.defaultRework, 'Reworks rejected finished goods', before.defaultRework);
     // Its QC (owner 2026-12-14, the final flow): the template, rework, where it runs, part batches
     const qc = await this.qcOf(ctx, op, before, input);
-    const qcSame = qc.qcTemplateId === before.qcTemplateId && qc.reworkAllowed === before.reworkAllowed && qc.execution === before.execution && qc.partialTransfer === before.partialTransfer && qc.firstPieceCheck === before.firstPieceCheck && qc.minTransfer === before.minTransfer;
+    const qcSame = qc.qcTemplateId === before.qcTemplateId && qc.reworkAllowed === before.reworkAllowed && qc.execution === before.execution && qc.partialTransfer === before.partialTransfer && qc.firstPieceCheck === before.firstPieceCheck && qc.firstPieceByQc === before.firstPieceByQc && qc.minTransfer === before.minTransfer;
     if (same(materials, before.materials) && same(tools, before.tools) && inProcessCheck === before.inProcessCheck && waitsForPrevious === before.waitsForPrevious && isPress === before.isPress && defaultRework === before.defaultRework && qcSame) return;
     // The flags are kept only once the factory sets them (else the platform's default stays)
     const flags = { ...(input.isPress !== undefined ? { isPress } : {}), ...(input.defaultRework !== undefined ? { defaultRework } : {}) };
-    const qcSet = { qcTemplateId: qc.qcTemplateId, reworkAllowed: qc.reworkAllowed, execution: qc.execution, partialTransfer: qc.partialTransfer, firstPieceCheck: qc.firstPieceCheck, minTransfer: qc.minTransfer === null ? null : String(qc.minTransfer) };
+    const qcSet = { qcTemplateId: qc.qcTemplateId, reworkAllowed: qc.reworkAllowed, execution: qc.execution, partialTransfer: qc.partialTransfer, firstPieceCheck: qc.firstPieceCheck, firstPieceByQc: qc.firstPieceByQc, minTransfer: qc.minTransfer === null ? null : String(qc.minTransfer) };
     const [row] = await ctx.tx.insert(operationRequirements).values({ tenantId: ctx.tenantId, code: op, materialTypes: materials, tools, inProcessCheck, waitsForPrevious, ...flags, ...qcSet, updatedBy: ctx.userId })
       .onConflictDoUpdate({ target: [operationRequirements.tenantId, operationRequirements.code], set: { materialTypes: materials, tools, inProcessCheck, waitsForPrevious, ...flags, ...qcSet, updatedBy: ctx.userId, updatedAt: new Date() } })
       .returning({ id: operationRequirements.id });
@@ -124,6 +124,7 @@ export class OperationTypesService {
         ...(qc.execution === before.execution ? [] : [{ field: `${before.label}: runs`, from: EXECUTION_LABELS[before.execution], to: EXECUTION_LABELS[qc.execution] }]),
         ...(qc.partialTransfer === before.partialTransfer ? [] : [{ field: `${before.label}: transfer in part batches`, from: before.partialTransfer ? 'Yes' : 'No', to: qc.partialTransfer ? 'Yes' : 'No' }]),
         ...(qc.firstPieceCheck === before.firstPieceCheck ? [] : [{ field: `${before.label}: first-piece QC`, from: before.firstPieceCheck ? 'Yes' : 'No', to: qc.firstPieceCheck ? 'Yes' : 'No' }]),
+        ...(qc.firstPieceByQc === before.firstPieceByQc ? [] : [{ field: `${before.label}: QC passes the operator's first sheet`, from: before.firstPieceByQc ? 'Yes' : 'No', to: qc.firstPieceByQc ? 'Yes' : 'No' }]),
         ...(qc.minTransfer === before.minTransfer ? [] : [{ field: `${before.label}: minimum transfer quantity`, from: before.minTransfer, to: qc.minTransfer }]),
       ],
     });
@@ -137,7 +138,7 @@ export class OperationTypesService {
    * A process's QC as the Process Master sets it (owner 2026-12-14, the final flow). Its QC template is an active
    * in-process check list of this very process (Master › QC Templates), or none (the check list that fits the product)
    */
-  private async qcOf(ctx: Ctx, op: string, before: { label: string; qcTemplateId: string | null; reworkAllowed: boolean; execution: Execution; partialTransfer: boolean; firstPieceCheck: boolean; minTransfer: number | null }, input: { qcTemplateId?: unknown; reworkAllowed?: unknown; execution?: unknown; partialTransfer?: unknown; firstPieceCheck?: unknown; minTransfer?: unknown }) {
+  private async qcOf(ctx: Ctx, op: string, before: { label: string; qcTemplateId: string | null; reworkAllowed: boolean; execution: Execution; partialTransfer: boolean; firstPieceCheck: boolean; firstPieceByQc: boolean; minTransfer: number | null }, input: { qcTemplateId?: unknown; reworkAllowed?: unknown; execution?: unknown; partialTransfer?: unknown; firstPieceCheck?: unknown; firstPieceByQc?: unknown; minTransfer?: unknown }) {
     let qcTemplateId = before.qcTemplateId;
     let templateName: string | null = null;
     if (input.qcTemplateId !== undefined) {
@@ -162,6 +163,7 @@ export class OperationTypesService {
       execution: (input.execution ?? before.execution) as Execution,
       partialTransfer: flagOf(input.partialTransfer, 'Transfer in part batches', before.partialTransfer),
       firstPieceCheck: flagOf(input.firstPieceCheck, 'First-piece QC', before.firstPieceCheck),
+      firstPieceByQc: flagOf(input.firstPieceByQc, 'QC passes the operator\'s first sheet', before.firstPieceByQc),
       minTransfer: minTransferOf(input.minTransfer, before.minTransfer),
     };
   }

@@ -69,7 +69,7 @@ const formOf = (r) => ({
   code: r.code, builtIn: r.builtIn, label: r.label, description: r.description || "", stage: r.stage, stageLabel: r.stageLabel, perSide: r.perSide, askedWhen: r.askedWhen,
   needsMaterials: r.needsMaterials || [], needsTools: r.needsTools || [], inProcessCheck: !!r.inProcessCheck, waitsForPrevious: !!r.waitsForPrevious, isPress: !!r.isPress, defaultRework: !!r.defaultRework, isCorrectiveOperation: !!r.isCorrectiveOperation,
   // Its QC (owner 2026-12-14, the final flow): the QC template, rework allowed, where it runs, part batches
-  qcTemplateId: r.qcTemplate ? idOf(r.qcTemplate) : "", reworkAllowed: r.reworkAllowed !== false, execution: r.execution || "ask", partialTransfer: r.partialTransfer !== false, firstPieceCheck: !!r.firstPieceCheck,
+  qcTemplateId: r.qcTemplate ? idOf(r.qcTemplate) : "", reworkAllowed: r.reworkAllowed !== false, execution: r.execution || "ask", partialTransfer: r.partialTransfer !== false, firstPieceCheck: !!r.firstPieceCheck, firstPieceByQc: !!r.firstPieceByQc,
   // Minimum transfer quantity (owner 2026-12-21): empty, any quantity
   minTransfer: r.minTransfer === null || r.minTransfer === undefined ? "" : String(r.minTransfer),
   subOperations: (r.subOperations || []).map((x) => ({ subOperation: x.subOperation, timeInMins: String(x.timeInMins ?? 0), description: x.description || "" })),
@@ -138,7 +138,7 @@ function ProcessForm({ row, options, processes, checkLists, reworkBy, canEdit, o
         ...(row.builtIn ? (form.label.trim() !== row.label ? { label: form.label.trim() } : {}) : { label: form.label, perSide: form.perSide }),
         ...(form.description.trim() !== (row.description || "") ? { description: form.description.trim() || null } : {}),
         needsMaterials: form.needsMaterials, needsTools: form.needsTools, inProcessCheck: form.inProcessCheck, waitsForPrevious: form.waitsForPrevious,
-        qcTemplateId: form.qcTemplateId || null, reworkAllowed: form.reworkAllowed, execution: form.execution, partialTransfer: form.partialTransfer, firstPieceCheck: form.firstPieceCheck,
+        qcTemplateId: form.qcTemplateId || null, reworkAllowed: form.reworkAllowed, execution: form.execution, partialTransfer: form.partialTransfer, firstPieceCheck: form.firstPieceCheck, firstPieceByQc: form.firstPieceByQc,
         ...(form.partialTransfer ? { minTransfer: form.minTransfer.trim() === "" ? null : Number(form.minTransfer) } : {}),
         // The two flags only when changed (untouched, the platform's default stays)
         ...(form.isPress !== !!row.isPress ? { isPress: form.isPress } : {}),
@@ -256,6 +256,11 @@ function ProcessForm({ row, options, processes, checkLists, reworkBy, canEdit, o
               <FormControl data-testid="process-first-piece">
                 <Checkbox size="sm" mt={6} isChecked={form.firstPieceCheck} isDisabled={!canEdit} onChange={(e) => set("firstPieceCheck", e.target.checked)}>First-piece QC</Checkbox>
                 <Text fontSize="xs" color="gray.500" mt={1}>{form.firstPieceCheck ? "QC passes the first piece before the run's good output is entered." : "The run starts without a first-piece check."}</Text>
+              </FormControl>
+              {/* Owner 2026-12-26 (the operator's phone link): the operator checks the first sheet; QC passes it too when ticked */}
+              <FormControl data-testid="process-first-piece-by-qc">
+                <Checkbox size="sm" mt={6} isChecked={form.firstPieceByQc} isDisabled={!canEdit} onChange={(e) => set("firstPieceByQc", e.target.checked)}>QC must approve the first sheet</Checkbox>
+                <Text fontSize="xs" color="gray.500" mt={1}>{form.firstPieceByQc ? "The operator's phone check waits until QC passes the first sheet." : "The operator's own check on the phone is enough to run."}</Text>
               </FormControl>
               {/* Owner 2026-12-13 (the workflow PDF's sequential route): it starts only once the step before it is finished */}
               <FormControl gridColumn={{ md: "span 2" }} data-testid="process-waits-for-previous">

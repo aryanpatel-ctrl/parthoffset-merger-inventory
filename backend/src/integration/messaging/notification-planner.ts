@@ -6,7 +6,7 @@ import { StoredEvent } from '../../core/events/event-dispatcher';
 import { round2 } from '../../core/money/gst-engine';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
-import { artworks, companies, documents, grnInspectionLines, grnInspections, grns, ordersReceived, processStepRounds, processSteps, rfqs, suppliers, users } from '../../db/schema';
+import { artworks, companies, documents, grnInspectionLines, grnInspections, grns, ordersReceived, outboxEvents, processStepRounds, processSteps, rfqs, suppliers, users } from '../../db/schema';
 import { USER_PASSWORD_RESET, USER_WELCOME } from '../../modules/auth/passwords.service';
 import { DebitNoteService } from '../../modules/receiving/debit-note.service';
 import { paymentTermsLabelOf } from '../../modules/purchasing/terms-views';
@@ -26,7 +26,7 @@ import { Signer } from '../mail/letterhead';
 import { PoViewLinkService } from '../po-view-links.service';
 import * as W from '../whatsapp/whatsapp-templates';
 import { PO_WHATSAPP_FAILED, PO_WHATSAPP_REPLY, RFQ_WHATSAPP_FAILED, RFQ_WHATSAPP_REPLY } from '../whatsapp/whatsapp-webhook';
-import { AttachmentSpec, OutboundService, Planned, PO_ORDER, PURCHASE_RETURN, RETURN_REPLACEMENT_REMINDER, RFQ_DEADLINE_PURPOSE, RFQ_INVITATION, RFQ_REOPENED_PURPOSE, WHATSAPP_REPLY_ALERT } from './outbound.service';
+import { AttachmentSpec, NO_LONGER_AGREES, NOTICE_WHATSAPP_FAILED, OPERATOR_LINK_PURPOSE, OutboundService, Planned, PO_ORDER, PURCHASE_RETURN, RETURN_REPLACEMENT_REMINDER, RFQ_DEADLINE_PURPOSE, RFQ_INVITATION, RFQ_REOPENED_PURPOSE, WHATSAPP_REPLY_ALERT, whatsappAddressOf } from './outbound.service';
 import { ReminderPayload, RFQ_REMINDER, RFQ_REMINDER_PURPOSE, RfqReminderService } from './rfq-reminders.service';
 
 /** The business events the mailer publishes itself (PO.delivery_reminder is the PO's own: PoService.remindDelivery) */
@@ -52,7 +52,8 @@ type Po = Awaited<ReturnType<PoService['get']>>;
  *    never why; quoted / declined: the buyer who sent it and the purchase alert list.
  *  - PO: emailed (PDF attached, CC as given, the supplier's PO link) or sent on WhatsApp (PDF, the approved
  *    template; by email instead when WhatsApp can't reach the supplier); hold, resume, cancel and the reminders go
- *    where the PO reached it, to the address it was sent to (the delivery reminder with the order's CC).
+ *    where the PO reached it: the email to the address it was sent to (the delivery reminder with the order's CC),
+ *    WhatsApp to the supplier's group or number as it is now (notices()).
  *  - Purchase return: the notice to the address the return gave (the supplier master's email; sent by email, or again
  *    by hand), no link (staff record the supplier's choice); a review after sending, where the notice reached it;
  *    the replacement reminder to the supplier's email.
@@ -95,6 +96,7 @@ export class NotificationPlanner {
     'RFQ.supplier_declined': (ctx, e) => this.rfqResponse(ctx, e, 'declined'),
     [RFQ_EXTENSION_REQUESTED]: (ctx, e) => this.rfqResponse(ctx, e, 'extension'),
     [RFQ_EXTENSION_ASKED]: (ctx, e) => this.extensionAsked(ctx, e),
+    [NOTICE_WHATSAPP_FAILED]: (ctx, e) => this.noticeByEmail(ctx, e),
     'PO.send': (ctx, e) => this.poOrder(ctx, e, false),
     [PO_RESEND]: (ctx, e) => this.poOrder(ctx, e, true),
     'PO.hold': (ctx, e) => this.poNotice(ctx, e, 'held'),
@@ -115,7 +117,19 @@ export class NotificationPlanner {
     'PS.send_link': (ctx, e) => this.stepLinks(ctx, e),
     'PS.response': (ctx, e) => this.stepResponse(ctx, e),
     'PS.designer_action': (ctx, e) => this.stepReview(ctx, e),
+    // An operator's phone link (manufacturing: OPERATOR_LINK)
+    'OPERATOR.link': (ctx, e) => this.operatorLink(ctx, e),
   };
+
+  /** The operator's personal link, to their mobile (Master › Employees), on WhatsApp only */
+  private async operatorLink(ctx: Ctx, e: StoredEvent) {
+    const p = e.payload as Payload & { personId: string; name: string; mobile: string; linkPath: string };
+    const [d] = await ctx.tx.select({ companyId: documents.companyId }).from(documents).where(eq(documents.id, e.docId as string));
+    await this.outbound.queue(ctx, e, d?.companyId ?? null, [{
+      channel: 'whatsapp', to: p.mobile, recipientKind: 'internal', partyId: p.personId, purpose: OPERATOR_LINK_PURPOSE, skip: this.url(p.linkPath) ? null : NO_URL,
+      message: W.operatorLink({ name: p.name, linkPath: p.linkPath }), link: { kind: 'operator', linkPath: p.linkPath },
+    }]);
+  }
 
   // ------------------------------------------------------------------ shared
 
@@ -164,9 +178,48 @@ export class NotificationPlanner {
 
   /** WhatsApp only to a supplier that agreed to it (null: not on WhatsApp at all) */
   private waOf(s: Supplier): { to: string | null; skip: string | null } | null {
-    const consent = s.whatsappConsent as { given?: boolean } | null;
-    if (!consent?.given) return null;
-    return { to: s.whatsappNumber, skip: s.whatsappNumber ? null : 'No WhatsApp number in the supplier master' };
+    // A supplier with a WhatsApp group: the group takes the message (WhatsApp Web), not the number
+    const at = whatsappAddressOf(s);
+    return at && { to: at.to, skip: at.to ? null : 'No WhatsApp number in the supplier master' };
+  }
+
+  /**
+   * Where a later notice of an RFQ goes on WhatsApp (reminder, new deadline): the supplier's group or number as the
+   * master has it now, not where the first message went (owner 2026-12-07: a changed group takes the reminder). A
+   * supplier that no longer agrees gets nothing on WhatsApp (recorded as skipped on the address it was reached at)
+   */
+  private waNow(s: Supplier, reachedAt: string): { to: string | null; skip: string | null } {
+    return this.waOf(s) ?? { to: reachedAt, skip: NO_LONGER_AGREES };
+  }
+
+  /**
+   * A notice that follows a PO or RFQ, on the channels that reached the supplier: the email to the address it went to,
+   * WhatsApp to the group or number as it is now. Reached only on WhatsApp, and WhatsApp can't be used now (or its
+   * notice failed: `emailOnly`): the email instead, so "do not dispatch" is never left unsaid
+   */
+  private async notices(ctx: Ctx, e: StoredEvent, s: Supplier, first: string, email: (to: string | null, cc: string[]) => Planned, whatsapp: () => Omit<Extract<Planned, { channel: 'whatsapp' }>, 'channel' | 'to' | 'skip' | 'recipientKind' | 'partyId'>): Promise<Planned[]> {
+    const reached = await this.outbound.reachedChannels(ctx, e.docId as string, s.id, first);
+    const byEmail = reached.find((r) => r.channel === 'email');
+    const byWhatsApp = reached.find((r) => r.channel === 'whatsapp');
+    const planned: Planned[] = [];
+    const emailOnly = !!(e.payload as Payload).emailOnly;
+    if (byEmail && !emailOnly) planned.push(email(byEmail.recipient, byEmail.cc));
+    if (byWhatsApp) {
+      const wa: Planned = { channel: 'whatsapp', ...this.waNow(s, byWhatsApp.recipient), recipientKind: 'supplier', partyId: s.id, ...whatsapp() };
+      if (!emailOnly) planned.push(wa);
+      if (!byEmail && (emailOnly || (await this.outbound.cannotSendNow(ctx, wa)))) {
+        const mail = await this.mailOf(ctx, s);
+        planned.push(email(mail.to, mail.cc));
+      }
+    }
+    return planned;
+  }
+
+  /** A notice that failed on WhatsApp: planned again from its own event, the email only */
+  private async noticeByEmail(ctx: Ctx, e: StoredEvent) {
+    const [was] = await ctx.tx.select().from(outboxEvents).where(eq(outboxEvents.id, (e.payload as { eventId: string }).eventId));
+    if (!was) return;
+    await this.plans[was.type]?.(ctx, { ...e, type: was.type, payload: { ...(was.payload as Payload), emailOnly: true } });
   }
 
   private party(s: { name: string; address?: string | null; city?: string | null; state?: string | null; pincode?: string | null; gstin?: string | null }): T.SupplierParty {
@@ -221,7 +274,8 @@ export class NotificationPlanner {
   }
 
   /**
-   * Each supplier reminded where its RFQ reached it (sent), with its own live link: email and / or WhatsApp. By hand,
+   * Each supplier reminded on the channels its RFQ reached it (sent), with its own live link: email to the address it
+   * went to, WhatsApp to the supplier's group or number as it is now (waNow). By hand,
    * a supplier never reached (or reached only on WhatsApp, which can't be used now) gets the full RFQ email instead;
    * the automatic reminder only goes where it was reached
    */
@@ -244,8 +298,9 @@ export class NotificationPlanner {
       const byWhatsApp = reached.find((x) => x.channel === 'whatsapp');
       let whatsAppFails = false;
       if (byWhatsApp) {
-        const wa: Planned = { channel: 'whatsapp', to: byWhatsApp.recipient, recipientKind: 'supplier', partyId: s.id, purpose: RFQ_REMINDER_PURPOSE, link, skip, message: W.rfqReminder({ supplierName: s.name, number: rfq.number, quoteDeadline: rfq.quoteDeadline, linkPath: r.linkPath, timeZone: profile.timeZone }) };
-        whatsAppFails = !!(await this.outbound.skipReason(ctx, wa));
+        const now = this.waNow(s, byWhatsApp.recipient);
+        const wa: Planned = { channel: 'whatsapp', to: now.to, recipientKind: 'supplier', partyId: s.id, purpose: RFQ_REMINDER_PURPOSE, link, skip: skip || now.skip, message: W.rfqReminder({ supplierName: s.name, number: rfq.number, quoteDeadline: rfq.quoteDeadline, linkPath: r.linkPath, timeZone: profile.timeZone }) };
+        whatsAppFails = !!(await this.outbound.cannotSendNow(ctx, wa));
         planned.push(wa);
       }
       if (byEmail) {
@@ -296,9 +351,10 @@ export class NotificationPlanner {
       const byWhatsApp = reached.find((x) => x.channel === 'whatsapp');
       let whatsAppFails = false;
       if (byWhatsApp) {
-        const wa: Planned = { channel: 'whatsapp', to: byWhatsApp.recipient, recipientKind: 'supplier', partyId: s.id, purpose: RFQ_DEADLINE_PURPOSE, link, skip,
+        const now = this.waNow(s, byWhatsApp.recipient);
+        const wa: Planned = { channel: 'whatsapp', to: now.to, recipientKind: 'supplier', partyId: s.id, purpose: RFQ_DEADLINE_PURPOSE, link, skip: skip || now.skip,
           message: W.rfqDeadline({ supplierName: s.name, number: rfq.number, quoteDeadline: p.quoteDeadline, reason, linkPath: linkPath ?? '/-/-', timeZone: profile.timeZone }) };
-        whatsAppFails = !!(await this.outbound.skipReason(ctx, wa));
+        whatsAppFails = !!(await this.outbound.cannotSendNow(ctx, wa));
         planned.push(wa);
       }
       if (byEmail) {
@@ -371,14 +427,10 @@ export class NotificationPlanner {
     const profile = await this.profiles.of(ctx, rfq.companyId);
     const s = await this.supplier(ctx, p.supplierId);
     const buyer = await this.user(ctx, p.byUserId ?? rfq.sentBy);
-    const planned: Planned[] = [];
-    for (const r of await this.outbound.reachedChannels(ctx, e.docId as string, s.id, RFQ_INVITATION)) {
-      if (r.channel === 'email') {
-        planned.push({ channel: 'email', to: r.recipient, recipientKind: 'supplier', partyId: s.id, purpose: 'rfq_withdrawn', content: T.rfqWithdrawn(this.x(profile), { number: p.number, supplier: this.party(s), buyer }), replyTo: await this.replyTo(ctx, rfq.companyId, buyer), attachments: this.logo(profile) });
-      } else {
-        planned.push({ channel: 'whatsapp', to: r.recipient, recipientKind: 'supplier', partyId: s.id, purpose: 'rfq_withdrawn', message: W.rfqWithdrawn({ supplierName: s.name, number: p.number }) });
-      }
-    }
+    const replyTo = await this.replyTo(ctx, rfq.companyId, buyer);
+    const planned = await this.notices(ctx, e, s, RFQ_INVITATION,
+      (to) => ({ channel: 'email', to, recipientKind: 'supplier', partyId: s.id, purpose: 'rfq_withdrawn', content: T.rfqWithdrawn(this.x(profile), { number: p.number, supplier: this.party(s), buyer }), replyTo, attachments: this.logo(profile) }),
+      () => ({ purpose: 'rfq_withdrawn', message: W.rfqWithdrawn({ supplierName: s.name, number: p.number }) }));
     await this.outbound.queue(ctx, e, rfq.companyId, planned);
   }
 
@@ -493,7 +545,7 @@ export class NotificationPlanner {
         message: W.poOrder({ supplierName: facts.supplier.name, number: facts.number, companyName: profile.letterhead.name, totalAmount: po.totalAmount, deliveryDate: po.deliveryDate, note: p.note ?? null, linkPath: linkPath ?? '/-/-', timeZone: profile.timeZone }),
       };
       planned.push(message);
-      if (await this.outbound.skipReason(ctx, message)) planned.push(email([]));
+      if (await this.outbound.cannotSendNow(ctx, message)) planned.push(email([]));
     }
     await this.outbound.queue(ctx, e, po.companyId, planned);
   }
@@ -505,9 +557,9 @@ export class NotificationPlanner {
     const { po, profile, s, buyer, facts, replyTo } = await this.poContext(ctx, e);
     const purpose = { held: 'po_hold_notice', resumed: 'po_resume_notice', reminder: 'po_hold_reminder' }[kind];
     const since = p.heldAt ?? po.heldAt;
-    const planned: Planned[] = (await this.outbound.reachedChannels(ctx, po.id, s.id, PO_ORDER)).map((r) => (r.channel === 'email'
-      ? { channel: 'email' as const, to: r.recipient, recipientKind: 'supplier', partyId: s.id, purpose, replyTo, content: T.poHoldNotice(this.x(profile), { po: facts, kind, since, buyer }), attachments: this.logo(profile) }
-      : { channel: 'whatsapp' as const, to: r.recipient, recipientKind: 'supplier', partyId: s.id, purpose, message: W.poHoldNotice({ supplierName: facts.supplier.name, number: facts.number, companyName: profile.letterhead.name, kind, since, timeZone: profile.timeZone }) }));
+    const planned = await this.notices(ctx, e, s, PO_ORDER,
+      (to) => ({ channel: 'email', to, recipientKind: 'supplier', partyId: s.id, purpose, replyTo, content: T.poHoldNotice(this.x(profile), { po: facts, kind, since, buyer }), attachments: this.logo(profile) }),
+      () => ({ purpose, message: W.poHoldNotice({ supplierName: facts.supplier.name, number: facts.number, companyName: profile.letterhead.name, kind, since, timeZone: profile.timeZone }) }));
     await this.outbound.queue(ctx, e, po.companyId, planned);
   }
 
@@ -516,9 +568,9 @@ export class NotificationPlanner {
     if (p.from === 'draft') return;
     const { po, profile, s, buyer, facts, replyTo } = await this.poContext(ctx, e);
     const reason = p.reason ?? null;
-    const planned: Planned[] = (await this.outbound.reachedChannels(ctx, po.id, s.id, PO_ORDER)).map((r) => (r.channel === 'email'
-      ? { channel: 'email' as const, to: r.recipient, recipientKind: 'supplier', partyId: s.id, purpose: 'po_cancel_notice', replyTo, content: T.poCancelled(this.x(profile), { po: facts, reason, buyer }), attachments: this.logo(profile) }
-      : { channel: 'whatsapp' as const, to: r.recipient, recipientKind: 'supplier', partyId: s.id, purpose: 'po_cancel_notice', message: W.poCancelled({ supplierName: facts.supplier.name, number: facts.number, companyName: profile.letterhead.name, reason }) }));
+    const planned = await this.notices(ctx, e, s, PO_ORDER,
+      (to) => ({ channel: 'email', to, recipientKind: 'supplier', partyId: s.id, purpose: 'po_cancel_notice', replyTo, content: T.poCancelled(this.x(profile), { po: facts, reason, buyer }), attachments: this.logo(profile) }),
+      () => ({ purpose: 'po_cancel_notice', message: W.poCancelled({ supplierName: facts.supplier.name, number: facts.number, companyName: profile.letterhead.name, reason }) }));
     await this.outbound.queue(ctx, e, po.companyId, planned);
   }
 
@@ -530,9 +582,9 @@ export class NotificationPlanner {
   private async poDeliveryReminder(ctx: Ctx, e: StoredEvent) {
     const p = e.payload as Payload & { dueDate: string; daysLate: number; pending: { itemName: string; quantity: number; uom: string }[]; note?: string | null };
     const { po, profile, s, buyer, facts, replyTo } = await this.poContext(ctx, e);
-    const planned: Planned[] = (await this.outbound.reachedChannels(ctx, po.id, s.id, PO_ORDER)).map((r) => (r.channel === 'email'
-      ? { channel: 'email' as const, to: r.recipient, cc: r.cc, recipientKind: 'supplier', partyId: s.id, purpose: 'po_delivery_reminder', replyTo, content: T.poDeliveryReminder(this.x(profile), { po: facts, dueDate: p.dueDate, daysLate: p.daysLate, pending: p.pending, note: str(p.note), buyer }), attachments: this.logo(profile) }
-      : { channel: 'whatsapp' as const, to: r.recipient, recipientKind: 'supplier', partyId: s.id, purpose: 'po_delivery_reminder', message: W.poDeliveryReminder({ supplierName: facts.supplier.name, number: facts.number, companyName: profile.letterhead.name, dueDate: p.dueDate, timeZone: profile.timeZone }) }));
+    const planned = await this.notices(ctx, e, s, PO_ORDER,
+      (to, cc) => ({ channel: 'email', to, cc, recipientKind: 'supplier', partyId: s.id, purpose: 'po_delivery_reminder', replyTo, content: T.poDeliveryReminder(this.x(profile), { po: facts, dueDate: p.dueDate, daysLate: p.daysLate, pending: p.pending, note: str(p.note), buyer }), attachments: this.logo(profile) }),
+      () => ({ purpose: 'po_delivery_reminder', message: W.poDeliveryReminder({ supplierName: facts.supplier.name, number: facts.number, companyName: profile.letterhead.name, dueDate: p.dueDate, timeZone: profile.timeZone }) }));
     await this.outbound.queue(ctx, e, po.companyId, planned);
   }
 

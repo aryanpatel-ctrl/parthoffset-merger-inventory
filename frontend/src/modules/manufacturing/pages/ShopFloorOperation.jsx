@@ -14,6 +14,7 @@ import { ReasonDialog } from "../../../shared/doc";
 import { formatDate } from "../../../shared/doc/format.js";
 import { useDocAction } from "../../../shared/doc/useFlowDoc";
 import { usePermission } from "../../../hooks/usePermission";
+import OperatorPhone from "../components/OperatorPhone";
 import JobWorkDialog from "../components/JobWorkDialog";
 import { OperationDetails } from "../components/JobDetails";
 import { floorStateColour, jwoColour, STEP_PAGES } from "../woWords";
@@ -200,16 +201,19 @@ export default function ShopFloorOperation() {
   const downOpen = c.downtime?.open || null;
   // A lot waits for QC and nothing more is ready to record (or it comes from a job worker): QC is the next step (owner 2026-12-25)
   const qcLot = lotsQc ? (q.lots || []).find((l) => l.pending > 0) : null;
-  const qcNext = !!qcLot && open && (atJobWorker || !(Number(c.inputLeft) > 0));
+  // The operator finished it on their phone: what is left is QC's
+  const withQc = !!run?.operatorDoneAt && run.status !== "done";
+  const qcNext = !!qcLot && open && (atJobWorker || withQc || !(Number(c.inputLeft) > 0));
   // Rejected sheets wait for QC's decision: the next step once nothing more is to record (owner 2026-12-26)
   const rejLot = lotsQc && !qcLot ? (q.lots || []).find((l) => l.rejected > 0 && !(l.held > 0) && !(l.rework > 0)) : null;
-  const rejNext = !!rejLot && open && (atJobWorker || !(Number(c.inputLeft) > 0));
+  const rejNext = !!rejLot && open && (atJobWorker || withQc || !(Number(c.inputLeft) > 0));
   const primary = plannedOut ? { label: "Make job work draft", why: jwWhy, go: () => setAsk("jobwork"), testId: "op-job-work-make" }
     : !run ? { label: "Start", why: startWhy, go: openStart, testId: "op-start" }
     : open && q.firstSheetNeeded && q.firstSheet !== "approved" ? { label: "First sheet QC", why: qcWhy, go: () => openQc("first_sheet"), testId: "op-qc-first-sheet" }
       // Its machine down: the work goes on at a job worker (path 2), or it resumes once maintenance releases the machine
       : run.status === "paused" && downOpen ? (jw.downtimeId ? { label: "Job work (machine down)", why: jwWhy, go: () => setAsk("jobwork"), testId: "op-job-work-make" }
         : { label: "Resume", why: `Its machine is down (${downOpen.number}): it resumes once maintenance releases it`, go: resume, testId: "op-resume" })
+      : run.status === "paused" && run.countDue ? { label: "Record output", why: recordWhy, go: openEntry, testId: "op-record" }
       : run.status === "paused" ? { label: "Resume", why: noRight, go: resume, testId: "op-resume", busy: true }
         : qcNext ? { label: `QC entry ${qcLot.entryNo}`, why: qcWhy, go: () => openQc("lot", qcLot.entryNo), testId: "op-qc-next" }
         : rejNext ? { label: `Decide rejected (entry ${rejLot.entryNo})`, why: decWhy, go: () => openRej(rejLot.entryNo), testId: "op-qc-decide-next" }
@@ -238,7 +242,7 @@ export default function ShopFloorOperation() {
             <FormControl><CustomFormLabel>Work Order</CustomFormLabel>
               <Link fontSize="0.8rem" color="blue.500" onClick={() => navigate(`/admin/work-order/view/${idOf(c.wo)}`)}>{c.wo.number}</Link></FormControl>
             {/* Its state on the label's line, so the operation's name keeps the whole box */}
-            <FormControl><CustomFormLabel>Operation <Tag size="sm" variant="solid" bg={floorStateColour(op.state || "")} color="white" whiteSpace="nowrap" ml={1} minH="1rem" fontSize="0.65rem" data-testid="op-state">{op.state}</Tag></CustomFormLabel>
+            <FormControl><CustomFormLabel>Operation <Tag size="sm" variant="solid" bg={floorStateColour(op.state || "")} color="white" whiteSpace="nowrap" ml={1} minH="1rem" fontSize="0.65rem" title={op.state} data-testid="op-state">{(op.state || "").split(":")[0]}</Tag></CustomFormLabel>
               <CustomInput value={`${op.seq} ${op.label}`} isReadOnly /></FormControl>
             <FormControl><CustomFormLabel>Product</CustomFormLabel><CustomInput value={c.wo.productName || "-"} isReadOnly /></FormControl>
             <FormControl><CustomFormLabel>Takes / Gives</CustomFormLabel><CustomInput value={`${n(op.inQty)} ${op.inUnit} / ${n(op.outQty)} ${op.outUnit}`} isReadOnly /></FormControl>
@@ -253,6 +257,7 @@ export default function ShopFloorOperation() {
           </SimpleGrid>
         </SectionLayout>
         <OperationDetails job={c.job} />
+        {!plannedOut && !atJobWorker && <OperatorPhone woId={woId} seq={seq} c={c} may={may} onChange={(next) => (next ? setC(next) : load())} />}
 
         {op.after.length > 0 && (
           <>
@@ -521,7 +526,7 @@ export default function ShopFloorOperation() {
             <CustomButton onClick={primary.go} isLoading={primary.busy && busy} isDisabled={!!primary.why} style={btn} data-testid={primary.testId}>{primary.label}</CustomButton>
           </Tooltip>
         )}
-        {run?.status === "running" && !atJobWorker && <CustomButton designType={3} onClick={() => { setPauseReason(""); setAsk("pause"); }} isDisabled={!may} style={btn} data-testid="op-pause">Pause</CustomButton>}
+        {run?.status === "running" && !atJobWorker && !withQc && <CustomButton designType={3} onClick={() => { setPauseReason(""); setAsk("pause"); }} isDisabled={!may} style={btn} data-testid="op-pause">Pause</CustomButton>}
         {/* Shown when something under it can be used now */}
         {problems.some((x) => !x.why) && (
           <Menu placement="top-start">

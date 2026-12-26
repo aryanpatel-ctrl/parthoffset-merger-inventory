@@ -70,7 +70,7 @@ export default function SendChannelOptions({ value, onChange, status, recipients
                     </Tooltip>
                   )}
                   {usesWhatsApp && (
-                    <Tooltip hasArrow label={wa.ok ? `+${String(s.whatsappNumber).replace(/\D/g, "")}` : wa.reason}>
+                    <Tooltip hasArrow label={wa.ok ? (s.whatsappGroupId ? "WhatsApp group" : `+${String(s.whatsappNumber).replace(/\D/g, "")}`) : wa.reason}>
                       <Badge fontSize="10px" textTransform="none" colorScheme={wa.ok ? "green" : "orange"}>{wa.ok ? "WhatsApp" : wa.reason}</Badge>
                     </Tooltip>
                   )}

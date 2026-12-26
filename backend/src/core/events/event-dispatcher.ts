@@ -14,6 +14,11 @@ export interface StoredEvent {
 }
 type Handler = { name: string; run: (ctx: Ctx, event: StoredEvent) => Promise<void> };
 
+/** Thrown by a handler that can't work yet (WhatsApp not connected): the same event is looked at again after ms, no attempt used up */
+export class Postpone extends Error {
+  constructor(message: string, readonly ms: number) { super(message); }
+}
+
 export const MAX_ATTEMPTS = 8;
 /** Wait before the next attempt: 5 s, 10 s, 20 s … up to 1 hour */
 export const backoffMs = (attempts: number): number => Math.min(5000 * 2 ** (attempts - 1), 3600000);
@@ -98,6 +103,10 @@ export class EventDispatcher implements OnApplicationBootstrap, OnApplicationShu
     } catch (error) {
       if (!event) throw error;
       const failed: StoredEvent = event;
+      if (error instanceof Postpone) {
+        await this.db.forTenant(tenantId, (tx) => tx.update(outboxEvents).set({ lastError: error.message, runAfter: new Date(Date.now() + error.ms) }).where(eq(outboxEvents.id, failed.id)));
+        return 'retried';
+      }
       const attempts = failed.attempts + 1;
       const final = attempts >= MAX_ATTEMPTS;
       const message = error instanceof Error ? error.message : String(error);

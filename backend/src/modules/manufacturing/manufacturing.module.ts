@@ -17,6 +17,7 @@ import { InProcessQcService } from './in-process-qc.service';
 import { CompletionService } from './completion.service';
 import { FloorMaterialService } from './floor-material.service';
 import { JobWorkService } from './job-work.service';
+import { OperatorLinkService } from './operator-link.service';
 import { ShopFloorService } from './shop-floor.service';
 import { WorkOrderService } from './work-order.service';
 import { NEXT_STARTS, RELEASE_LATE_RULES, TOOL_KINDS } from './domain/work-order-rules';
@@ -29,8 +30,8 @@ import { DOWNTIME, FG_RECEIPT, FINAL_QC, GLUE_RATES, JOB_PLAN, JOB_WORK, JOB_PLA
  */
 @Module({
   imports: [MastersModule, ProductionModule, ProcessStepsModule, StockModule],
-  providers: [JobPlanService, JobDetailsService, WorkOrderService, ScheduleService, ShopFloorService, InProcessQcService, JobWorkService, DowntimeService, FloorMaterialService, CompletionService],
-  exports: [JobPlanService, JobDetailsService, WorkOrderService, ScheduleService, ShopFloorService, InProcessQcService, JobWorkService, DowntimeService, FloorMaterialService, CompletionService],
+  providers: [JobPlanService, JobDetailsService, WorkOrderService, ScheduleService, ShopFloorService, InProcessQcService, JobWorkService, DowntimeService, FloorMaterialService, CompletionService, OperatorLinkService],
+  exports: [JobPlanService, JobDetailsService, WorkOrderService, ScheduleService, ShopFloorService, InProcessQcService, JobWorkService, DowntimeService, FloorMaterialService, CompletionService, OperatorLinkService],
 })
 export class ManufacturingModule implements OnModuleInit {
   constructor(

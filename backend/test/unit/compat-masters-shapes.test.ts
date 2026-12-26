@@ -18,7 +18,7 @@ const supplier = (over: Partial<SupplierRecord> = {}): SupplierRecord => ({
   id: SUP, tenantId: USER, code: 'SUP0001', name: 'Alpha Paper House', mailingName: 'Alpha', gstRegistrationType: 'registered', gstin: '24AAACA1234A1ZQ',
   pan: 'AAACA1234A', stateCode: '24', country: 'India', state: 'Gujarat', city: 'Ahmedabad', pincode: '380001', address: 'Ring Road', factoryAddress: null,
   phone: '9876543210', email: 'patelaryan2707+alpha@gmail.com', website: null, contactName: 'Ravi', contactPhone: '9876500000', contactEmail: null,
-  paymentTerms: '30 days', paymentTermsTemplateId: null, defaultPriceListId: null, whatsappNumber: null, whatsappConsent: null, itemTypes: ['paper'], roles: ['material'], status: 1, createdBy: USER,
+  paymentTerms: '30 days', paymentTermsTemplateId: null, defaultPriceListId: null, whatsappNumber: null, whatsappGroupId: null, whatsappConsent: null, itemTypes: ['paper'], roles: ['material'], status: 1, createdBy: USER,
   createdAt: AT, updatedAt: AT, ...over,
 });
 

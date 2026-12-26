@@ -202,6 +202,20 @@ export class FilesService {
     return f;
   }
 
+  /**
+   * A document's image named by its field ("files/<id>"), for a page opened by a link its caller checked: the operator's
+   * phone shows the Job Sheet's picture. A Job Sheet copied from another names that one's image. Null: none, not an image,
+   * or a file of another kind of document
+   */
+  async imageOf(ctx: Ctx, field: string | null): Promise<{ mimeType: string; content: Buffer } | null> {
+    const id = /^files\/([0-9a-f-]{36})$/i.exec(field ?? '')?.[1];
+    if (!id || this.store.kind === 'disabled') return null;
+    const [f] = await ctx.tx.select({ mimeType: storedFiles.mimeType, storageKey: storedFiles.storageKey }).from(storedFiles)
+      .innerJoin(documents, and(eq(documents.id, storedFiles.ownerId), eq(documents.docType, 'JS'))).where(and(eq(storedFiles.id, id), isNull(storedFiles.deletedAt))).limit(1);
+    if (!f || !['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(f.mimeType)) return null;
+    return { mimeType: f.mimeType, content: await this.store.get(f.storageKey) };
+  }
+
   /** The bytes, for a download */
   async content(ctx: Ctx, who: Principal, fileId: string): Promise<{ file: ReturnType<typeof view>; content: Buffer }> {
     const f = await this.readable(ctx, who, fileId);

@@ -15,7 +15,14 @@ export interface RunSummary {
   good: number; waste: number; input: number; entries: number;
   pause: { reasonLabel: string; note: string | null; since: Date } | null;
   shortReasonLabel: string | null; shortNote: string | null;
+  /** Stopped at once from the operator's phone: what was made since is still to be counted */
+  countDue: boolean;
+  /** The operator pressed Finish (phone): it is done once QC has accounted for its output */
+  operatorDoneAt: Date | null;
 }
+
+/** What an operation reads once its operator finished it on the phone and QC still checks its output */
+export const WITH_QC = 'With QC';
 
 export const runKey = (woId: string, seq: number) => `${woId}|${seq}`;
 
@@ -26,7 +33,7 @@ export const runsOf = async (ctx: Ctx, woIds: string[]): Promise<Map<string, Run
   const rows = await ctx.tx.select({
     id: workOrderRuns.id, woId: workOrderRuns.woId, seq: workOrderRuns.seq, status: workOrderRuns.status, way: workOrderRuns.way, machineId: workOrderRuns.machineId, machineName: machines.name,
     operatorId: workOrderRuns.operatorId, operatorName: floorPeople.name, shiftId: workOrderRuns.shiftId, shiftName: shifts.name, wayReason: workOrderRuns.wayReason,
-    startedAt: workOrderRuns.startedAt, finishedAt: workOrderRuns.finishedAt, shortNote: workOrderRuns.shortNote,
+    startedAt: workOrderRuns.startedAt, finishedAt: workOrderRuns.finishedAt, shortNote: workOrderRuns.shortNote, countDue: workOrderRuns.countDue, operatorDoneAt: workOrderRuns.operatorDoneAt,
     shortReasonLabel: sql<string | null>`(select r.label from reasons r where r.id = ${qualified(workOrderRuns.shortReasonId)})`,
   }).from(workOrderRuns).leftJoin(floorPeople, eq(floorPeople.id, workOrderRuns.operatorId)).leftJoin(machines, eq(machines.id, workOrderRuns.machineId)).leftJoin(shifts, eq(shifts.id, workOrderRuns.shiftId))
     .where(inArray(workOrderRuns.woId, woIds)).orderBy(asc(workOrderRuns.seq));
@@ -43,7 +50,7 @@ export const runsOf = async (ctx: Ctx, woIds: string[]): Promise<Map<string, Run
     const p = pauses.find((x) => x.runId === r.id);
     const status = r.status as RunStatus;
     out.set(runKey(r.woId, r.seq), {
-      ...r, status, word: r.way === 'job_work' && status !== 'done' ? 'At the job worker' : status === 'paused' && p ? `Paused: ${p.reasonLabel}` : RUN_WORDS[status],
+      ...r, status, word: r.way === 'job_work' && status !== 'done' ? 'At the job worker' : r.operatorDoneAt && status !== 'done' ? WITH_QC : status === 'paused' && p ? `Paused: ${p.reasonLabel}` : RUN_WORDS[status],
       good: s?.good ?? 0, waste: s?.waste ?? 0, input: roundTo(Number(s?.input ?? 0), 3), entries: s?.entries ?? 0,
       pause: p ? { reasonLabel: p.reasonLabel, note: p.note, since: p.since } : null,
     });

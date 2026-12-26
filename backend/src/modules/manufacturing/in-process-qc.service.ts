@@ -66,6 +66,12 @@ export class InProcessQcService {
     return { firstSheet: every || !!d.firstPieceCheck, lots: every || !!d.inProcessCheck, reworkAllowed: d.reworkAllowed !== false };
   }
 
+  /** Whether QC passes the first sheet the operator checked on the phone (Process Master), or their own check is enough */
+  async firstSheetByQc(ctx: Ctx, operation: string): Promise<boolean> {
+    const kinds = await this.opTypes.catalogue(ctx);
+    return kinds.has(operation) && kinds.def(operation).firstPieceByQc;
+  }
+
   /** The product category of a work order's order (the check list for that category comes first) */
   private async categoryOf(ctx: Ctx, woId: string): Promise<string | null> {
     const [r] = await ctx.tx.select({ categoryId: products.categoryId }).from(workOrders).innerJoin(ordersReceived, eq(ordersReceived.id, workOrders.orderId))
@@ -155,7 +161,7 @@ export class InProcessQcService {
    * good count split into accepted, held (with why), rework (if the process allows it) and rejected; or a recheck of
    * what a lot held or sent to rework. The inspector is an active floor person of the plant who did not run it
    */
-  async inspect(ctx: Ctx, wo: { id: string; number: string; plantId: string; status: string; operations: string[] }, op: { seq: number; operation: string; label: string }, qc: OpQc, input: InspectInput) {
+  async inspect(ctx: Ctx, wo: { id: string; number: string; plantId: string; status: string; operations: string[] }, op: { seq: number; operation: string; label: string }, qc: OpQc, input: InspectInput, opts: { selfCheck?: boolean } = {}) {
     const kind = (['first_sheet', 'lot', 'recheck'] as const).find((k) => k === input.kind) as QcKind | undefined;
     if (!kind) throw new DomainError('What is checked: the first sheet, a lot or a recheck?', 422);
     if (!['released', 'running'].includes(wo.status)) throw new DomainError(`${wo.number} is ${wo.status.replace(/_/g, ' ')}: QC is recorded while it runs`, 409);
@@ -177,13 +183,15 @@ export class InProcessQcService {
         if (!from) throw new DomainError('A recheck takes up what was held or what was reworked', 422);
       }
     }
-    // The inspector: not the one who ran it (PDF page 12 QC rule)
+    // The inspector: not the one who ran it (PDF page 12 QC rule); the first sheet alone may be the operator's own check on
+    // the phone (owner 2026-12-26: "that happen to the operator side"), the lots after it stay QC's
+    const self = opts.selfCheck === true && kind === 'first_sheet';
     if (!input.inspectorId) throw new DomainError('Who inspects it? Choose the inspector', 422);
     const [person] = await ctx.tx.select({ id: floorPeople.id, name: floorPeople.name, plantId: floorPeople.plantId, status: floorPeople.status }).from(floorPeople).where(eq(floorPeople.id, input.inspectorId)).limit(1);
     if (!person) throw new DomainError('Inspector not found', 404);
     if (person.plantId !== wo.plantId) throw new DomainError(`${person.name} works at another plant`, 422);
     if (person.status !== 1) throw new DomainError(`${person.name} is inactive (Master › Employees)`, 422);
-    if (person.id === run.operatorId || person.id === lot?.operatorId) throw new DomainError(`${person.name} ran ${op.label}: another person inspects it`, 422);
+    if (!self && (person.id === run.operatorId || person.id === lot?.operatorId)) throw new DomainError(`${person.name} ran ${op.label}: another person inspects it`, 422);
     const template = await this.templateFor(ctx, wo.id, op.operation, wo.operations);
     if (!template) throw new DomainError(`${op.label} has no QC template: set one on the Process Master or make an in-process check list for it (Master › QC Check Lists)`, 409);
     const { marks, missing, result } = markPoints(template.points, Array.isArray(input.points) ? input.points : []);

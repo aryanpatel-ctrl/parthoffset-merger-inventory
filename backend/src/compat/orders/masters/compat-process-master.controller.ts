@@ -104,13 +104,13 @@ export class CompatProcessMasterController {
       if (body?.jobWorkSends !== undefined) await this.types.setJobWorkSends(ctx, code, body.jobWorkSends, body?.reason as string | undefined);
       // ERPNext Operation › Is Corrective Operation
       if (body?.isCorrectiveOperation !== undefined) await this.types.setCorrective(ctx, code, body.isCorrectiveOperation, body?.reason as string | undefined);
-      if (['machineIds', 'jobWorkerIds', 'normallyAt', 'needsMaterials', 'needsTools', 'inProcessCheck', 'waitsForPrevious', 'isPress', 'defaultRework', 'qcTemplateId', 'reworkAllowed', 'execution', 'partialTransfer', 'firstPieceCheck', 'minTransfer'].some((k) => body?.[k] !== undefined)) {
+      if (['machineIds', 'jobWorkerIds', 'normallyAt', 'needsMaterials', 'needsTools', 'inProcessCheck', 'waitsForPrevious', 'isPress', 'defaultRework', 'qcTemplateId', 'reworkAllowed', 'execution', 'partialTransfer', 'firstPieceCheck', 'firstPieceByQc', 'minTransfer'].some((k) => body?.[k] !== undefined)) {
         const at = (body?.normallyAt ?? before.normallyAt ?? {}) as Row;
         await this.processes.set(ctx, code, {
           needsMaterials: body?.needsMaterials, needsTools: body?.needsTools, inProcessCheck: body?.inProcessCheck, waitsForPrevious: body?.waitsForPrevious, isPress: body?.isPress, defaultRework: body?.defaultRework,
           // Its QC (owner 2026-12-14): the template (blank: none), rework allowed, where it runs, part batches
           qcTemplateId: body?.qcTemplateId === undefined ? undefined : body.qcTemplateId ? await platformId(ctx.tx, qcCheckLists, body.qcTemplateId, 'QC template not found') : null,
-          reworkAllowed: body?.reworkAllowed, execution: body?.execution, partialTransfer: body?.partialTransfer, firstPieceCheck: body?.firstPieceCheck, minTransfer: body?.minTransfer,
+          reworkAllowed: body?.reworkAllowed, execution: body?.execution, partialTransfer: body?.partialTransfer, firstPieceCheck: body?.firstPieceCheck, firstPieceByQc: body?.firstPieceByQc, minTransfer: body?.minTransfer,
           machineIds: body?.machineIds === undefined ? before.machines.map((m) => m.id) : await platformIds(ctx.tx, machines, body.machineIds, 'Machine not found'),
           jobWorkerIds: body?.jobWorkerIds === undefined ? before.jobWorkers.map((v) => v.id) : await platformIds(ctx.tx, suppliers, body.jobWorkerIds, 'Job worker not found'),
           normallyAt: {

@@ -1571,6 +1571,100 @@ Reviewed in Chrome (list, tabs, decisions, reasons, bulk actions, Tab order) and
 
 ---
 
+## Top bar: WhatsApp (connect by QR, groups) (owner 2026-12-05)
+
+(Files: new `Admin/components/WhatsAppConnect.jsx`, `api/services/whatsappWeb.service.js`; `Admin/components/topbar/Breadcumb.jsx` shows it. The backend side: `backend/src/integration/whatsapp/web/` and `backend/src/compat/inventory/whatsapp/`. **Not committed.**)
+
+### 1. A WhatsApp icon next to the bell, with a popup
+
+- **Before:** nothing on the screens: the server could only send WhatsApp through Meta's official API (off on this server).
+- **After:** when the server is set to WhatsApp Web (`WHATSAPP_TRANSPORT=web`) and the user may change settings (`inventorySettings_update`; the Super Admin has it), a **WhatsApp icon** sits left of the bell, with a small dot: green connected, red not connected. Otherwise (Meta, off, or no right) **nothing shows**, and no error or toast either (checked on the demo server: no icon, no console error, bell unchanged).
+- The popup follows the connection while it is open:
+  - **Not connected:** text and a **Connect** button (a refusal, e.g. "Chrome is missing", stays red under the text until the next click).
+  - **Starting:** "Starting WhatsApp… this takes a few seconds".
+  - **Scan:** the **QR code** with "WhatsApp → Linked devices → Link a device"; it refreshes itself.
+  - **Connected:** "Connected as <name> (+<number>)" and the **groups** of that number, each with a **copy icon** (copies the group's id and says "Copied"), a search box, and a reload icon. The id is what goes in the supplier's / vendor's "WhatsApp group" (next step).
+  - **Disconnect** (red button): asks first ("WhatsApp is logged out of this number: messages stop … the linked device is removed from the phone"), then logs out; the next connection asks for a scan again.
+- **Why:** the owner wants to link and unlink WhatsApp from the ERP itself, and to pick a group from a list instead of typing ids.
+- **Safety check done:** real Chrome on the demo app with the server's WhatsApp replies mocked in turn: every state above, search, copy (clipboard holds the id), Cancel keeps it connected, Disconnect logs out, a refused Connect keeps its message. Specs smoke, home, mr-page-edit, fix-ui, own-rights and zz-screen-sweep (100 screens, 0 problems) pass. Not done yet: a real scan with a real phone through this popup.
+
+### 2. "WhatsApp Group" on the Supplier and Vendor masters (owner 2026-12-05)
+
+- **Before:** a supplier had a WhatsApp number and an agreement ("The supplier agreed to receive RFQs and POs on WhatsApp"); a vendor had neither, so nothing could go to a vendor on WhatsApp.
+- **After:**
+  - **Supplier form:** a new **WhatsApp Group** box under the WhatsApp Number ("Copy it from the WhatsApp icon at the top. With a group, RFQs and POs go to the group, not the number.").
+  - **Vendor form:** the same **WhatsApp Group** box and the **WhatsApp messages** agreement tick (the vendor form had none).
+  - **The id is checked** under the box: digits, then the group suffix, as the popup copies it ("Paste the group id copied from the WhatsApp icon at the top …"); spaces typed or pasted in it are dropped.
+  - **The agreement** can now be given with a group and no number ("Enter the WhatsApp number or group the supplier agreed to." when it has neither).
+  - **Sending:** a supplier / vendor with a group and its agreement gets its RFQ and PO **on the group** instead of the number (WhatsApp Web only; Meta's API refuses a group message plainly). Without a group nothing changes: the number, as before. The send dialogs count a group as "has WhatsApp" ("No WhatsApp number or group" otherwise).
+- **Backend (needs the migration `0158_supplier_whatsapp_group.sql`, one new column on `suppliers`):** the Supplier and Vendor masters are the same table, so both use one field; the group is in the RFQ's and PO's supplier data the dialogs read; the message log shows the group id as the recipient. A test server's allowed list (numbers) still refuses a group message, so a test server never reaches a real group by mistake.
+- **Safety check done:** real Chrome on the demo app: a bad id is refused under the box with nothing sent; spaces are dropped; a good id with the agreement saves on a supplier and on a vendor, and shows again after reopening with the tick on. Backend tests (new `whatsapp-group.test.ts`, vendor and supplier cases in `compat-masters.test.ts`) pass.
+- **Needs the owner:** the migration must be run on the real database before the backend is restarted with this code (`npm run build`, then `npm run db:migrate` with the owner's `MIGRATION_DATABASE_URL` and `APP_DB_ROLE`).
+
+### 3. The words of the WhatsApp Web messages: the approved templates (owner 2026-12-05)
+
+- **Before (earlier today):** WhatsApp Web messages used sentences written by the developer.
+- **After:** each of the 11 messages reads exactly as the approved Meta template of the same name, copied by the owner from the WhatsApp Manager (e.g. "Dear {{1}}, {{2}} requests your quotation for RFQ {{3}}. Items: {{4}} Please submit it before {{5}}. …"), with the values in place. WhatsApp Web has no button, so the link goes on a new line under the words for the five templates that have a button (RFQ request, reminder, deadline changed; PO order, revised); the two that say "using the button below" now say "using the link below". The others carry no link. The company is the value the ERP gives (the letterhead name), so the messages already name Parth Offset, not another company.
+- **Still the owner's:** the wording lives in `backend/src/integration/whatsapp/web/whatsapp-text.ts`; changing a sentence is a code change (an editable Settings text is a later option). Meta's own templates (the `_v2` names in the account) are untouched.
+
+### 3a. WhatsApp round of 2026-12-07 (owner)
+
+(Replaces the group box of section 2 and the group list of section 1.)
+
+- **Message layout:** the 11 WhatsApp Web messages are laid out as the owner's phone shows the approved templates: "Dear <name>," on its own line, short paragraphs, "Total:" / "Deliver by:" on their own lines, an italic **Purchase team** footer, and for the five with a button its label in bold ("Submit quotation", "View & confirm order") with the link under it. **Real buttons are not possible on WhatsApp Web** (the library marks them deprecated) and a link cannot be hidden behind words. The company's name is the company record's ("Parth Offset Pvt Ltd" in the real database): not written in the code.
+- **WhatsApp Group is a dropdown** (Supplier and Vendor forms; new `modules/master/components/WhatsAppGroupSelect.jsx`): **before**, the person pasted the group's id; **after**, they choose the group by name (searchable; two groups of one name show the end of their ids; the choose-nothing row clears it) and the id is saved with the form. A kept group still shows when WhatsApp is not connected ("Saved group (…2222)") with the reason under the box; opening the box then reads the list again.
+- **The top bar's WhatsApp popup** no longer lists groups: connect / QR, then "Connected as …" and **Disconnect** only.
+- **Rights:** the group list (`GET /compat/admin/whatsapp-web/groups`) is now also for who may make or change a supplier (`GROUP_READERS`), so they see the names of the linked number's groups; status, connect and disconnect stay with "change settings".
+- **Also:** `.wwebjs_cache/` is git-ignored; the "owner's emails only" test skips the connected login folder and that cache (it crashed on Chrome's socket there once WhatsApp was connected).
+- **Safety check done:** real Chrome on the demo app (WhatsApp replies mocked): choose, save, reopen on both forms; not connected; the popup shows only Disconnect. Backend 584 tests (one file, gst-parity, fails as before), then the 40 rights tests after the last change. Browser specs smoke, own-rights, list-filters, zz-screen-sweep (100 screens, 0 problems) pass.
+
+### 3b. "The browser is already running" (2026-12-07)
+
+- **Before:** a backend that was killed, crashed or restarted by `--watch` could leave its hidden Chrome running. It kept the login folder, so Connect failed with "WhatsApp Web could not start: The browser is already running for …/session-client-one" until someone found and killed the process by hand.
+- **After:** before connecting, the backend closes such a leftover itself (`backend/src/integration/whatsapp/web/leftover-browser.ts`) and keeps the saved login. Only a leftover: the browser named by the folder's own lock, on this machine, whose command line is on that folder, and that no running backend owns (`owner.pid`). A second backend that is still running is not touched: it is told "another running backend is using WhatsApp: stop it first".
+- **Safety check done:** `test/whatsapp-leftover.test.ts` (orphan closed; running owner, unrelated process, other machine untouched). Real Chrome in a temporary folder: a force-killed backend left one browser; the next connection closed it and reached the QR; none left after.
+
+### 3c. An RFQ reminder and a new deadline go to the supplier's current WhatsApp group (owner 2026-12-07)
+
+- **Before:** the reminder and the new-deadline notice went on WhatsApp to the address that got the first RFQ. A supplier's group changed in the master was ignored for RFQs already sent (seen: changed at 18:33, the 18:34 reminder still went to the old group).
+- **After:** both go to the supplier's group, else its number, **as the master has it now**, with the same quote link. A supplier whose agreement is unticked gets nothing on WhatsApp (logged as skipped: "The supplier no longer agrees to WhatsApp messages"; the existing email fallback applies).
+- **Unchanged:** email still goes where it went; the **withdrawal** notice and the PO's own notices (hold, cancel …) still go where the first message went.
+- **Note:** moving a supplier to another group sends that group the supplier's live quote link at the next reminder.
+- **Safety check done:** four new cases in `test/whatsapp-group.test.ts` (new group, group removed, agreement withdrawn, new deadline); mailer, deadline, PO reminder, allowed-list and webhook tests pass (one debit-note PDF test fails as it did before this work).
+
+### Found, not fixed: the supplier's PO link has no page (was so before this work)
+
+- The screens have a page for the **quote** link (`/vendor-quote/...`) but **none for the PO link**: `/vendor-po/<company>/<token>` (the WhatsApp button / WhatsApp Web) and `/public/purchase-order/<company>/<token>` (the email's link) both end on the **staff sign-in page**. The backend has the data (`GET /api/public/purchase-order/:company/:token` and `/pdf`). The spec `supplier-portal.spec.js:11` fails for this reason. Needs the owner's decision: build the page.
+
+### 3d. WhatsApp Web: messages and connection made reliable (owner 2026-12-11)
+
+**Messages**
+- **While disconnected.** Before: the message was skipped (or given up after about 10 minutes) and never sent. After: it waits, tries every minute and goes by itself on connect. After a whole day it is marked failed.
+- **"Sent" when nothing arrived.** Before: a group the connected number is not in was recorded as sent. After: failed, with the reason.
+- **A stuck message.** Before: it held every later message, email too. After: it is given up after 60 seconds and marked "check the chat before sending it again" (not repeated by itself, so nobody gets it twice).
+- **Email backup.** Before: only with Meta's API. After: an RFQ or PO that WhatsApp Web could not send is emailed once, when the supplier has an email and email is on.
+
+**Connection**
+- An internet drop or a dead browser is noticed (checked every 30 seconds) and it reconnects by itself. Logged out from the phone is not retried: scan again.
+- "Starting…" gives up after 2 minutes; Disconnect works while it is starting; a double click on Connect opens one browser.
+- A QR that was never scanned (or a first start that failed) leaves nothing behind: before, Connect could keep failing after a restart. A browser that closes while the QR shows is noticed.
+- An error thrown inside the WhatsApp library no longer stops the backend (a safeguard; the crash was never reproduced).
+- On the live server the login is kept in `shared/whatsapp-session`, so an update does not log it out (`deploy/run-api.sh`, `deploy/README.md`). **Not checked on the server yet.**
+
+**Screens**
+- RFQ and PO pages say "Waiting for WhatsApp to connect", "Not sent on WhatsApp: <reason>", "Not sent on WhatsApp: tick the agreement on the supplier" and "Not emailed: email is off on this server" (before: "No email address" even when the supplier had one).
+- A PO sent to a group says "Sent to the WhatsApp group". Send again on WhatsApp while disconnected says why instead of claiming it was sent.
+
+- **Safety check done:** `backend/test/whatsapp-reliability.test.ts` (16 cases, fake WhatsApp client); real Chrome with a throwaway folder: double click, Disconnect on the QR and while starting, browser killed, server stop, no browser left behind. Full backend run: 4 tests fail outside this work (debit-note PDF, pincode lookup, storage-policy sort order, one speed test that passes alone) and `gst-parity` needs the old app. A real send with the phone is the owner's to check.
+
+### 4. Still to do for WhatsApp Web
+
+- A Settings choice (radio) between Meta's API and WhatsApp Web; until then the choice is `WHATSAPP_TRANSPORT` in `.env`.
+- Replies from the group (Yes / No): paused by the owner.
+- A real send from the ERP to a real group, through the popup's connection (everything so far was tested with a fake client or mocked replies; one real "WhatsApp testing" message went through the earlier test bridge).
+
+---
+
 ## Open questions for the owner (kept here, not decided; 2026-11-23)
 
 These came up while working on the Inventory module. Nothing below is changed in the code yet.

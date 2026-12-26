@@ -65,7 +65,7 @@ export class DowntimeService {
     if (reason.needsNote && !fault) throw new DomainError(`"${reason.label}" needs a note: say what the fault is`, 422);
     // The operation it stops: the one running or paused on it now, else the one named
     const [live] = await ctx.tx.select({ id: workOrderRuns.id, woId: workOrderRuns.woId, seq: workOrderRuns.seq, status: workOrderRuns.status }).from(workOrderRuns)
-      .where(and(eq(workOrderRuns.machineId, m.id), sql`${workOrderRuns.status} <> 'done'`, eq(workOrderRuns.way, 'in_house'))).orderBy(sql`${workOrderRuns.status} = 'running' desc`).limit(1);
+      .where(and(eq(workOrderRuns.machineId, m.id), sql`${workOrderRuns.status} <> 'done' and ${workOrderRuns.operatorDoneAt} is null`, eq(workOrderRuns.way, 'in_house'))).orderBy(sql`${workOrderRuns.status} = 'running' desc`).limit(1);
     let woId = live?.woId ?? null;
     let seq = live?.seq ?? null;
     if (!live && input.woId) {

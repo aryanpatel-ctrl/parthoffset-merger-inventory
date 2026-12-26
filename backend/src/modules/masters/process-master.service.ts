@@ -32,6 +32,7 @@ export interface ProcessInput {
   partialTransfer?: unknown;
   /** First-piece QC before the run (owner 2026-12-20) */
   firstPieceCheck?: unknown;
+  firstPieceByQc?: unknown;
   minTransfer?: unknown;
   machineIds?: string[];
   jobWorkerIds?: string[];
@@ -126,7 +127,7 @@ export class ProcessMasterService {
       platformLabel: def.builtIn ? OPERATION_KINDS[op as keyof typeof OPERATION_KINDS].label : null,
       staysOn: def.builtIn ? (ALWAYS_ON as Record<string, string>)[op] ?? null : null,
       needsMaterials: [...def.materials], needsTools: [...def.tools], inProcessCheck: def.inProcessCheck, waitsForPrevious: def.waitsForPrevious, isPress: def.isPress, defaultRework: def.defaultRework,
-      qcTemplateId: def.qcTemplateId, reworkAllowed: def.reworkAllowed, execution: def.execution, partialTransfer: def.partialTransfer, firstPieceCheck: def.firstPieceCheck, minTransfer: def.minTransfer,
+      qcTemplateId: def.qcTemplateId, reworkAllowed: def.reworkAllowed, execution: def.execution, partialTransfer: def.partialTransfer, firstPieceCheck: def.firstPieceCheck, firstPieceByQc: def.firstPieceByQc, minTransfer: def.minTransfer,
       machines: own.map((m) => ({ id: m.id, name: m.name })),
       outsource: outside.length > 0,
       jobWorkers: outside.map((m) => ({ id: m.supplierId as string, name: workers.get(m.supplierId as string) ?? m.name })),
@@ -180,9 +181,9 @@ export class ProcessMasterService {
   async set(ctx: Ctx, code: string, input: ProcessInput) {
     const kinds = await this.opTypes.catalogue(ctx);
     const op = operationKindOf(code, kinds);
-    if ([input.needsMaterials, input.needsTools, input.inProcessCheck, input.waitsForPrevious, input.isPress, input.defaultRework, input.qcTemplateId, input.reworkAllowed, input.execution, input.partialTransfer, input.firstPieceCheck, input.minTransfer].some((v) => v !== undefined)) {
+    if ([input.needsMaterials, input.needsTools, input.inProcessCheck, input.waitsForPrevious, input.isPress, input.defaultRework, input.qcTemplateId, input.reworkAllowed, input.execution, input.partialTransfer, input.firstPieceCheck, input.firstPieceByQc, input.minTransfer].some((v) => v !== undefined)) {
       await this.opTypes.setNeeds(ctx, op, { materials: input.needsMaterials, tools: input.needsTools, inProcessCheck: input.inProcessCheck, waitsForPrevious: input.waitsForPrevious, isPress: input.isPress, defaultRework: input.defaultRework,
-        qcTemplateId: input.qcTemplateId, reworkAllowed: input.reworkAllowed, execution: input.execution, partialTransfer: input.partialTransfer, firstPieceCheck: input.firstPieceCheck, minTransfer: input.minTransfer });
+        qcTemplateId: input.qcTemplateId, reworkAllowed: input.reworkAllowed, execution: input.execution, partialTransfer: input.partialTransfer, firstPieceCheck: input.firstPieceCheck, firstPieceByQc: input.firstPieceByQc, minTransfer: input.minTransfer });
     }
     const plantId = await this.plantId(ctx);
     const { routingId, steps } = await this.routed(ctx, plantId);

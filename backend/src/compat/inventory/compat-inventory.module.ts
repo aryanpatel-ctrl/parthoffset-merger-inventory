@@ -4,6 +4,7 @@ import { CompatMrModule } from './mr/compat-mr.module';
 import { CompatPoModule } from './po/compat-po.module';
 import { CompatReceivingModule } from './receiving/compat-receiving.module';
 import { CompatRfqModule } from './rfq/compat-rfq.module';
+import { CompatWhatsAppModule } from './whatsapp/compat-whatsapp.module';
 import { CompatStockModule } from './stock/compat-stock.module';
 
 /**
@@ -19,6 +20,6 @@ import { CompatStockModule } from './stock/compat-stock.module';
  *   masters    suppliers, paper, ink & chemicals, vendors (the platform's one item master and supplier master)
  */
 @Module({
-  imports: [CompatMrModule, CompatRfqModule, CompatPoModule, CompatReceivingModule, CompatStockModule, CompatMastersModule],
+  imports: [CompatMrModule, CompatRfqModule, CompatWhatsAppModule, CompatPoModule, CompatReceivingModule, CompatStockModule, CompatMastersModule],
 })
 export class CompatInventoryModule {}

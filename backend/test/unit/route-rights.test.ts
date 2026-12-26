@@ -103,6 +103,7 @@ describe('who may call each route', () => {
       "Public() /admin/auth Post('first-time-change-password')", "Public() /admin/auth Post('forgot-password')", "Public() /admin/auth Post('login')",
       "Public() /admin/auth Post('refresh')", "Public() /admin/auth Post('reset-password')",
       "Public() /api/public/art-work Get(':company/:token')", "Public() /api/public/art-work Post(':company/:token/decision')",
+      "Public() /api/public/operator Get(':company/:token')", "Public() /api/public/operator Get(':company/:token/picture/:key')", "Public() /api/public/operator Post(':company/:token/:action')",
       "Public() /api/public/process-step Get(':company/:token')", "Public() /api/public/process-step Post(':company/:token/response')",
       "Public() /api/public/purchase-order Get(':company/:token')", "Public() /api/public/purchase-order Get(':company/:token/pdf')",
       "Public() /api/public/supplier-quote Get(':company/:token')", "Public() /api/public/supplier-quote Post(':company/:token/decline')",

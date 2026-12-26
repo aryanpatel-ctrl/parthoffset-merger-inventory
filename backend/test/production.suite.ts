@@ -57,6 +57,7 @@ import { ProcessStepsService } from '../src/modules/process-steps/process-steps.
 import { ScheduleService } from '../src/modules/manufacturing/schedule.service';
 import { ShopFloorService } from '../src/modules/manufacturing/shop-floor.service';
 import { JobWorkService } from '../src/modules/manufacturing/job-work.service';
+import { OperatorLinkService } from '../src/modules/manufacturing/operator-link.service';
 import { FloorMaterialService } from '../src/modules/manufacturing/floor-material.service';
 import { CompletionService } from '../src/modules/manufacturing/completion.service';
 import { DispatchService } from '../src/modules/dispatch/dispatch.service';
@@ -1819,6 +1820,177 @@ describe('the Work Order made once from an approved Job Plan, with its process o
     await inT((ctx) => floor().record(ctx, wo.id, op2.seq, { good: 10, run: 10 }));
     // A process asking no first sheet starts as before
     expect((await inT((ctx) => floor().console(ctx, wo.id, op1.seq))).qc.firstSheetAtStart).toBe(false);
+  });
+
+  test('the operator\'s phone (owner 2026-12-26): given by the supervisor, first sheet by the operator, pause and finish count good, waste and material, help stops it or asks; QC then finishes it', async () => {
+    const floor = () => app.get(ShopFloorService);
+    const phone = () => app.get(OperatorLinkService);
+    await inT((ctx) => app.get(OperationTypesService).setNeeds(ctx, 'printing', { inProcessCheck: true, firstPieceCheck: true }));
+    const job = await onTheFloor(1, 'PH1');
+    const { wo, ravi, mohan, plateTool, press } = job;
+    const [op1, op2] = job.ops;
+    await inT((ctx) => app.get(QcCheckListService).create(ctx, { name: 'Printing PH1', stage: 'in_process', operation: 'printing', parameters: [
+      { parameter: 'Registration', expected: 'Pass' }, { parameter: 'Carton length', numeric: true, min: 199.5, max: 200.5, unit: 'mm' },
+    ] }));
+    await inT((ctx) => app.get(ScheduleService).releaseOperation(ctx, wo.id, op2.seq));
+    await inT((ctx) => floor().start(ctx, wo.id, op1.seq, { operatorId: ravi.id }));
+    await inT((ctx) => floor().record(ctx, wo.id, op1.seq, { good: op1.outQty }));
+    await inT((ctx) => floor().finish(ctx, wo.id, op1.seq, {}));
+
+    // Given to Ravi (authorised), not to Mohan; not sent on WhatsApp here (no mobile), the link copied instead
+    const give = (personId: string, extra = {}) => inT((ctx) => phone().send(ctx, wo.id, op2.seq, { personId, ...extra }, 'off in this test'));
+    expect(await refusal(give(mohan.id))).toBeTruthy();
+    expect((await give(ravi.id)).message).toMatch(/^Not sent on WhatsApp \(no mobile number/);
+    const linkPath = async (personId: string) => (await inT((ctx) => (phone() as unknown as { linkOf: (c: Ctx, id: string) => Promise<{ path: string }> }).linkOf(ctx, personId))).path;
+    const path = await linkPath(ravi.id);
+    expect(await linkPath(ravi.id)).toBe(path);
+    const url = `/api/public${path}`;
+    const get = async () => (await http().get(url)).body.data;
+    const press1 = async (action: string, body: Record<string, unknown> = {}) => { const r = await http().post(`${url}/${action}`).send({ job: key, ...body }); return r.status === 200 ? r.body.data : r.body.errorCode ?? r.body.message; };
+    let page = await get();
+    expect([page.name, page.jobs.length, page.jobs[0].state, page.jobs[0].inQty]).toEqual([ravi.name, 1, 'ready', op2.inQty]);
+    const key = page.jobs[0].key as string;
+    // Nothing of the customer or a price on it; another link opens nothing
+    expect(JSON.stringify(page)).not.toMatch(/client|customer|price|rate"/i);
+    expect((await http().get(url.replace(/.{4}$/, '0000'))).status).toBe(404);
+
+    // Start waits for the first sheet; one point not OK: nothing runs, the supervisor sees it; all OK: it runs
+    expect(await press1('start')).toBe('first_sheet');
+    const pts = (length: number) => ({ points: [{ parameter: 'Registration', value: 'Pass' }, { parameter: 'Carton length', value: length }] });
+    expect(await press1('first-sheet', { points: pts(200).points.slice(0, 1) })).toBe('missing');
+    expect((await press1('first-sheet', pts(205))).firstSheetResult).toBe('rejected');
+    expect((await get()).jobs[0].state).toBe('ready');
+    page = await press1('first-sheet', pts(200));
+    expect([page.firstSheetResult, page.jobs[0].state]).toEqual(['approved', 'running']);
+    let c = await inT((ctx) => floor().console(ctx, wo.id, op2.seq));
+    expect([c.run?.operatorName, c.qc.firstSheet, c.qc.records.map((r) => r.inspectorName)]).toEqual([ravi.name, 'approved', [ravi.name]]);
+    expect((await inT((ctx) => phone().panel(ctx, wo.id, op2.seq))).reports.map((r) => [r.kind, r.result])).toEqual([['first_sheet', 'approved'], ['first_sheet', 'rejected']]);
+
+    // A tea break asks no count; day over asks it, once however often it is pressed
+    page = await press1('pause', { reason: 'BREAK' });
+    expect([page.jobs[0].state, page.jobs[0].good]).toEqual(['paused', 0]);
+    expect((await press1('resume')).jobs[0].state).toBe('running');
+    expect(await press1('pause', { reason: 'DAY_OVER', scanId: 'x', good: op2.inQty + 1, waste: 0 })).toBe('too_many');
+    const day = { reason: 'DAY_OVER', scanId: 'PH-1', good: 600, waste: 20 };
+    page = await press1('pause', day);
+    expect([page.jobs[0].state, page.jobs[0].good, page.jobs[0].waste, page.jobs[0].pause.code]).toEqual(['paused', 600, 20, 'DAY_OVER']);
+    expect((await press1('pause', day)).repeated).toBe(true);
+    c = await inT((ctx) => floor().console(ctx, wo.id, op2.seq));
+    expect([c.entries.length, c.entries[0].operatorName, c.inputUsed]).toEqual([1, ravi.name, 620]);
+    await press1('resume');
+
+    // More material asked: it waits for approval, the job runs on; not asked twice
+    const ink = page.jobs[0].materials[0];
+    expect((await press1('material', { material: ink.id, quantity: ink.planned / 10, reason: 'SHORT' })).jobs[0].asks[0]).toMatchObject({ status: 'asked', name: ink.name });
+    expect(await press1('material', { material: ink.id, quantity: 1, reason: 'SHORT' })).toBe('asked_already');
+
+    // The plate: it stops, its count owed; started again once the supervisor says it is ready
+    page = await press1('tool', { tool: plateTool });
+    expect([page.jobs[0].state, page.jobs[0].blocked]).toEqual(['count', 'tool']);
+    expect(await press1('resume')).toBe('count');
+    expect((await press1('count', { scanId: 'PH-2', good: 10, waste: 0 })).jobs[0]).toMatchObject({ state: 'paused', good: 610, blocked: 'tool' });
+    expect(await press1('resume')).toBe('tool');
+    const plate = (await inT((ctx) => phone().panel(ctx, wo.id, op2.seq))).reports[0];
+    expect([plate.kind, plate.status, plate.toolCode]).toEqual(['tool', 'open', 'PL-PH1']);
+    await inT((ctx) => phone().answer(ctx, wo.id, op2.seq, plate.id, 'damaged'));
+    expect((await owner.query('select condition from tools where id = $1', [plateTool])).rows[0].condition).toBe('damaged');
+    expect(await refusal(inT((ctx) => phone().answer(ctx, wo.id, op2.seq, plate.id, 'ready')))).toMatch(/make it Ready in Tooling first/);
+    await owner.query(`update tools set condition = 'ready' where id = $1`, [plateTool]);
+    await inT((ctx) => phone().answer(ctx, wo.id, op2.seq, plate.id, 'ready'));
+    expect((await press1('resume')).jobs[0].state).toBe('running');
+
+    // The machine: down at once, its count asked after (none made: nothing recorded); resumed once maintenance released it
+    page = await press1('machine');
+    expect([page.jobs[0].state, page.jobs[0].blocked]).toEqual(['count', 'machine']);
+    expect((await press1('count', { good: 0, waste: 0 })).jobs[0].state).toBe('paused');
+    expect(await press1('resume')).toBe('machine_down');
+    const [stop] = (await owner.query('select id, fault from machine_downtimes where machine_id = $1', [press.id])).rows;
+    expect(stop.fault).toBe(`Machine broken: ${ravi.name}, told from the phone`);
+    for (const [step, note] of [['repair', 'Fitter called'], ['test', '50 test sheets fine'], ['release', 'Back in service']]) await inT((ctx) => app.get(DowntimeService).step(ctx, stop.id, step, { note }));
+    // A repaired machine asks its first sheet again (step 11), on the phone too
+    page = await press1('resume');
+    expect(page.jobs[0].state).toBe('first_sheet');
+    expect((await press1('first-sheet', pts(200))).jobs[0].state).toBe('running');
+
+    // Finish with some not made: why is asked; then it waits for QC and leaves the phone, and QC's check finishes it
+    const last = { scanId: 'PH-3', good: 100, waste: 0 };
+    expect(await press1('finish', last)).toBe('why_less');
+    page = await press1('finish', { ...last, reason: (await get()).reasons.short[0].code });
+    expect([page.finished, page.jobs]).toEqual(['qc', []]);
+    c = await inT((ctx) => floor().console(ctx, wo.id, op2.seq));
+    expect([c.op.state, c.run?.good, c.run?.status]).toEqual(['With QC', 710, 'running']);
+    expect(await press1('pause', { reason: 'BREAK' })).toBe('not_yours');
+    const inspect = (entryNo: number, accepted: number) => inT((ctx) => floor().inspect(ctx, wo.id, op2.seq, { kind: 'lot', entryNo, inspectorId: mohan.id, points: pts(200).points, accepted }));
+    expect(await refusal(inT((ctx) => floor().inspect(ctx, wo.id, op2.seq, { kind: 'lot', entryNo: 1, inspectorId: ravi.id, points: pts(200).points, accepted: 600 })))).toMatch(/another person inspects it/);
+    await inspect(1, 600);
+    await inspect(2, 10);
+    expect((await inspect(3, 100)).run?.status).toBe('done');
+
+    // The link stopped: it opens nothing; the next one is another
+    await inT((ctx) => phone().stop(ctx, ravi.id));
+    expect((await http().get(url)).status).toBe(404);
+    expect(await linkPath(ravi.id)).not.toBe(path);
+  });
+
+  test('the operator\'s phone where QC must approve the first sheet, and a job given on to the next operator', async () => {
+    const floor = () => app.get(ShopFloorService);
+    const phone = () => app.get(OperatorLinkService);
+    await inT((ctx) => app.get(OperationTypesService).setNeeds(ctx, 'sheeting', { inProcessCheck: true, firstPieceCheck: true, firstPieceByQc: true }));
+    await inT((ctx) => app.get(QcCheckListService).create(ctx, { name: 'Sheeting PH2', stage: 'in_process', operation: 'sheeting', parameters: [{ parameter: 'Size', expected: 'Pass' }] }));
+    const job = await onTheFloor(1, 'PH2');
+    const { wo, ravi, mohan, admin } = job;
+    const [op1] = job.ops;
+    const linkPath = async (personId: string) => `/api/public${(await inT((ctx) => (phone() as unknown as { linkOf: (c: Ctx, id: string) => Promise<{ path: string }> }).linkOf(ctx, personId))).path}`;
+    const give = (personId: string) => inT((ctx) => phone().send(ctx, wo.id, op1.seq, { personId }, 'off'));
+    await give(ravi.id);
+    const url = await linkPath(ravi.id);
+    const key = `${wo.id}.${op1.seq}`;
+    const act = async (at: string, action: string, body: Record<string, unknown> = {}) => { const r = await http().post(`${at}/${action}`).send({ job: key, ...body }); return r.status === 200 ? r.body.data : r.body.errorCode ?? r.body.message; };
+    const points = [{ parameter: 'Size', value: 'Pass' }];
+    let page = await act(url, 'first-sheet', { points });
+    expect([page.firstSheetResult, page.jobs[0].state]).toEqual(['wait_qc', 'wait_qc']);
+    await inT((ctx) => floor().inspect(ctx, wo.id, op1.seq, { kind: 'first_sheet', inspectorId: mohan.id, points }));
+    page = (await http().get(url)).body.data;
+    expect(page.jobs[0].state).toBe('running');
+    expect((await inT((ctx) => phone().panel(ctx, wo.id, op1.seq))).reports[0].status).toBe('done');
+
+    const sita = await inT((ctx) => app.get(FloorPeopleService).create(ctx, admin, { code: 'PH2-S', name: 'Sita PH2', plantId: t.ahd, workCentreIds: job.press ? [job.press.id] : [], skills: [{ operation: 'sheeting' }] }));
+    expect(await refusal(give(sita.id))).toMatch(/they press Pause/);
+    await act(url, 'pause', { reason: 'SHIFT_OVER', scanId: 'S-1', good: 50, waste: 0 });
+    await give(sita.id);
+    expect((await http().get(url)).body.data.jobs).toEqual([]);
+    const next = await linkPath(sita.id);
+    expect((await http().get(next)).body.data.jobs[0]).toMatchObject({ state: 'paused', good: 50 });
+    expect((await act(next, 'resume')).jobs[0].state).toBe('running');
+    expect((await inT((ctx) => floor().console(ctx, wo.id, op1.seq))).run?.operatorName).toBe('Sita PH2');
+
+    // Finished with board left over: the store counts it back; the first sheet's photo is a file of the work order
+    const board = (await http().get(next)).body.data.jobs[0].materials.find((m: { store: boolean }) => m.store);
+    const jpg = `data:image/jpeg;base64,${Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64')}`;
+    const tool = await act(next, 'machine', { photo: jpg });
+    expect(typeof tool === 'string' ? tool : tool.jobs[0].blocked).toMatch(/supervisor|machine/);
+    const isDown = typeof tool !== 'string';
+    if (isDown) {
+      expect((await inT((ctx) => phone().panel(ctx, wo.id, op1.seq))).reports[0].photoFileId).toBeTruthy();
+      await act(next, 'count', { good: 0, waste: 0 });
+      const [stop] = (await owner.query('select id from machine_downtimes where wo_id = $1', [wo.id])).rows;
+      for (const [step, note] of [['repair', 'Fitter called'], ['test', '50 test sheets fine'], ['release', 'Back in service']]) await inT((ctx) => app.get(DowntimeService).step(ctx, stop.id, step, { note }));
+      await act(next, 'resume');
+      await act(next, 'first-sheet', { points });
+      await inT((ctx) => floor().inspect(ctx, wo.id, op1.seq, { kind: 'first_sheet', inspectorId: mohan.id, points }));
+    }
+    const reason = (await http().get(next)).body.data.reasons.short[0].code;
+    const left = await act(next, 'finish', { scanId: 'S-2', good: 10, waste: 0, reason, leftOver: [{ id: board.id, quantity: board.planned * 100 }] });
+    expect(left).toBe('left_too_many');
+    page = await act(next, 'finish', { scanId: 'S-2', good: 10, waste: 0, reason, leftOver: [{ id: board.id, quantity: 5 }] });
+    expect(page.finished).toBe('qc');
+    const back = (await inT((ctx) => phone().panel(ctx, wo.id, op1.seq))).reports.find((r) => r.kind === 'left_over')!;
+    expect([back.status, back.quantity, back.itemName]).toEqual(['open', 5, board.name]);
+    const there = async () => (await inT((ctx) => floor().console(ctx, wo.id, op1.seq))).materials.find((m) => m.mrLineId === board.id)!.there;
+    const was = await there();
+    await inT((ctx) => phone().answer(ctx, wo.id, op1.seq, back.id, 'returned'));
+    expect(await there()).toBe(roundTo(was - 5, 3));
+    expect(await refusal(inT((ctx) => phone().answer(ctx, wo.id, op1.seq, back.id, 'none')))).toBe('It is answered already');
   });
 
   test('in-process QC (PDF pages 11-12, 25, 32): a process asking QC needs its template to be released; the first sheet passes before output; each lot split, only accepted goes on; held and rework checked again; finished once all is accounted for', async () => {

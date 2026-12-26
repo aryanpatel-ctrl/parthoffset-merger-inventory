@@ -10,7 +10,7 @@ cd "$APP"
 echo "== $V: fingerprint"
 (cd "$R" && sha256sum --quiet -c MANIFEST.sha256)
 echo "== $V: packages"
-(cd "$R/backend" && npm ci --omit=dev --no-audit --no-fund --loglevel=error)
+(cd "$R/backend" && PUPPETEER_SKIP_DOWNLOAD=true npm ci --omit=dev --no-audit --no-fund --loglevel=error)
 echo "== $V: migrations"
 set -a; . "$APP/shared/.env"; set +a
 (cd "$R/backend" && MIGRATION_DATABASE_URL="$MIGRATION_DATABASE_URL" APP_DB_ROLE="$APP_DB_ROLE" node dist/db/migrate.js)

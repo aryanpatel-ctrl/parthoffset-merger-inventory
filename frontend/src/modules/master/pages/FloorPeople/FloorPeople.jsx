@@ -12,6 +12,8 @@ import { usePermission } from "../../../../hooks/usePermission";
 import { StatusBadge, StatusTabs } from "../../../../shared/list/StatusParts";
 import FloorPersonView from "./FloorPersonView";
 import { EMOJI } from "../../../../utils/partyValidation";
+import { CopyLinkDialog } from "../../../manufacturing/components/OperatorPhone";
+import { copied } from "../../../manufacturing/copyLink";
 import CustomAlertDialog from "../../../../Admin/components/CustomAlertDialog";
 
 const PATH = "/inventory/floor-people";
@@ -62,6 +64,9 @@ export default function FloorPeople() {
   const { hasPermission } = usePermission();
   const mayAdd = hasPermission("floorPerson_create");
   const mayChange = hasPermission("floorPerson_update");
+  // Their phone link (owner 2026-12-26): copied, or stopped for a lost phone
+  const mayLink = hasPermission("workOrder_floor");
+  const [link, setLink] = useState(null);
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useState([{ columnName: "", searchType: "", searchValue: "" }]);
   const [tab, setTab] = useState("active");
@@ -146,6 +151,14 @@ export default function FloorPeople() {
     if (!Object.keys(changes).length) return setForm(null);
     return send(() => apiClient.put(`${PATH}/${id}`, changes), (p) => `${p.name} (${p.code}) saved`);
   };
+  const copyLink = async (r) => {
+    setSaving(true);
+    try { setLink(await copied((await apiClient.post(`/shop-floor/operators/${r._id}/copy-link`, {})).data)); } catch (err) { showError("No link", err.message || "Could not make the link"); } finally { setSaving(false); }
+  };
+  const stopLink = async (r) => {
+    setSaving(true);
+    try { await apiClient.post(`/shop-floor/operators/${r._id}/stop-link`, {}); showSuccess("Link stopped", `${r.name}'s link opens nothing any more`); } catch (err) { showError("Not stopped", err.message || "Could not stop the link"); } finally { setSaving(false); }
+  };
   // Made inactive with a reason from Master › Reasons (record cancelled); made active again with none
   const setStatus = (r, status, reason) => send(() => apiClient.post(`${PATH}/${r._id}/status`, { status, ...(reason ? { reason } : {}) }), (p) => `${p.name} ${p.status ? "is active" : "is inactive"}`);
 
@@ -210,9 +223,11 @@ export default function FloorPeople() {
         deletePermission={false}
         viewPermission
         ViewComponent={FloorPersonView}
-        actionsWidth={mayChange ? "160px" : null}
-        renderExtraActions={mayChange ? (r) => (
-          r.status === 1 ? (
+        extraActionsInMenu
+        renderExtraActions={mayChange || mayLink ? (r) => (<>
+          {mayLink && r.status === 1 && <CustomButton variant="outline" style={small} isDisabled={saving} onClick={() => copyLink(r)}>Copy link</CustomButton>}
+          {mayLink && r.status === 1 && <CustomButton variant="outline" style={small} isDisabled={saving} onClick={() => stopLink(r)}>Stop link</CustomButton>}
+          {!mayChange ? null : r.status === 1 ? (
             <CustomAlertDialog
               button={<CustomButton variant="outline" style={small} isDisabled={saving}>Deactivate</CustomButton>}
               title={`Deactivate ${r.name}`}
@@ -224,11 +239,12 @@ export default function FloorPeople() {
               deactivating
               confirmColorScheme="blue"
             />
-          ) : <CustomButton variant="outline" style={small} isDisabled={saving} onClick={() => setStatus(r, 1)}>Activate</CustomButton>
-        ) : null}
+          ) : <CustomButton variant="outline" style={small} isDisabled={saving} onClick={() => setStatus(r, 1)}>Activate</CustomButton>}
+        </>) : null}
         moduleName="floorPeople"
       />
 
+      <CopyLinkDialog link={link} onClose={() => setLink(null)} />
       <Modal isOpen={!!form} onClose={() => setForm(null)}>
         <ModalOverlay />
         {form && (

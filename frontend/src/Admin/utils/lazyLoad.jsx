@@ -91,6 +91,7 @@ export const ArtWorkApprovalPage = lazyPage(() => import("../../modules/producti
 export const SupplierQuotePage = lazyPage(() => import("../../modules/public/SupplierQuotePage"));
 export const SupplierPoPage = lazyPage(() => import("../../modules/public/SupplierPoPage"));
 export const VendorStepPage = lazyPage(() => import("../../modules/public/VendorStepPage"));
+export const OperatorPage = lazyPage(() => import("../../modules/public/OperatorPage"));
 
 // ---------------- Admin pages ----------------
 // 404 / 403 screens (rarely needed: kept out of the app shell)

@@ -2255,6 +2255,20 @@
       "when": 1798277447170,
       "tag": "0352_job_plan_details",
       "breakpoints": true
+    },
+    {
+      "idx": 353,
+      "version": "7",
+      "when": 1798277507170,
+      "tag": "0353_supplier_whatsapp_group",
+      "breakpoints": true
+    },
+    {
+      "idx": 354,
+      "version": "7",
+      "when": 1798277508170,
+      "tag": "0354_operator_phone_link",
+      "breakpoints": true
     }
   ]
 }

@@ -11,7 +11,7 @@ import { SettingsService } from '../../core/settings/settings.service';
 import type { Ctx } from '../../db/db.service';
 import { qualified } from '../../db/sql-helpers';
 import {
-  documents, floorPeople, items, machines, reasons, scheduleSlots, shifts, stockBalances, storageLocations, toolReservations, tools, workOrderOutputMaterials, workOrderOutputs,
+  documents, floorPeople, items, machines, operatorReports, reasons, scheduleSlots, shifts, stockBalances, storageLocations, toolReservations, tools, workOrderOutputMaterials, workOrderOutputs,
   workOrderRunPauses, workOrderRuns, workOrders,
 } from '../../db/schema';
 import { FloorPeopleService } from '../masters/floor-people.service';
@@ -28,7 +28,7 @@ import { JobDetailsService } from './job-details.service';
 import { defaultUse, inputFor, inputReady, startWhy } from './domain/shop-floor-rules';
 import { DecideInput, InspectInput, InProcessQcService, OpQc, QueueRow } from './in-process-qc.service';
 import { FIRST_SHEET_AT_START, START_WAITS_FOR_FLOOR, WORK_ORDER } from './manufacturing-types';
-import { extrasOf, handoversOf, machineDownOf, openJobWorkOf, outsideOf, runKey, runsOf, RunSummary } from './shop-floor-reads';
+import { extrasOf, handoversOf, machineDownOf, openJobWorkOf, outsideOf, runKey, runsOf, RunSummary, WITH_QC } from './shop-floor-reads';
 import { stillToRun } from './domain/job-work-rules';
 import { ISSUING, WorkOrderService } from './work-order.service';
 
@@ -58,7 +58,7 @@ const noteOf = (v: unknown): string | null => {
 const TABS = { schedule: ['To place', 'Placed'], ready: ['Ready'], waiting: ['Waiting'], running: ['Running', 'Paused'], done: ['Done'] } as const;
 /** The work orders the Shop Floor shows (owner 2026-12-25: the Schedule Board is merged into it): to schedule, released, running */
 const ON_THE_BOARD = ['ready_to_schedule', ...ISSUING];
-const tabOf = (state: string) => (state === 'To place' || state === 'Placed' ? 'schedule' : state.startsWith('Waiting') || state === 'Not released' || state === 'Job work' ? 'waiting' : state.startsWith('Paused') ? 'running' : state === 'Running' || state === 'At the job worker' ? 'running' : state === 'Done' ? 'done' : 'ready');
+const tabOf = (state: string) => (state === 'To place' || state === 'Placed' ? 'schedule' : state.startsWith('Waiting') || state === 'Not released' || state === 'Job work' ? 'waiting' : state.startsWith('Paused') ? 'running' : state === 'Running' || state === 'At the job worker' || state === WITH_QC ? 'running' : state === 'Done' ? 'done' : 'ready');
 
 /**
  * The Shop Floor (manufacturing step 8; the 40-page PDF pages 10-11, tests 13-16). An operation of a released work order
@@ -147,7 +147,7 @@ export class ShopFloorService {
   private async busyWith(ctx: Ctx, machineId: string | null, woId: string, seq: number): Promise<string | null> {
     if (!machineId) return null;
     const [r] = await ctx.tx.select({ number: documents.number, seq: workOrderRuns.seq }).from(workOrderRuns).innerJoin(documents, eq(documents.id, workOrderRuns.woId))
-      .where(and(eq(workOrderRuns.machineId, machineId), eq(workOrderRuns.status, 'running'), sql`not (${workOrderRuns.woId} = ${woId} and ${workOrderRuns.seq} = ${seq})`)).limit(1);
+      .where(and(eq(workOrderRuns.machineId, machineId), eq(workOrderRuns.status, 'running'), isNull(workOrderRuns.operatorDoneAt), sql`not (${workOrderRuns.woId} = ${woId} and ${workOrderRuns.seq} = ${seq})`)).limit(1);
     return r ? `${this.docs.labelOf(WORK_ORDER, r.number)} operation ${r.seq}` : null;
   }
 
@@ -344,7 +344,7 @@ export class ShopFloorService {
       .map((p) => ({ ...p, why: refusals.get(p.id) ?? null })).sort((a, b) => Number(!!a.why) - Number(!!b.why));
     const plantShifts = await ctx.tx.select({ id: shifts.id, name: shifts.name }).from(shifts).where(and(eq(shifts.plantId, view.plantId), eq(shifts.status, 1))).orderBy(asc(shifts.startsAt));
     const entries = await this.entriesOf(ctx, woId, seq);
-    const pauses = run ? await ctx.tx.select({ id: workOrderRunPauses.id, reasonLabel: reasons.label, note: workOrderRunPauses.note, pausedAt: workOrderRunPauses.pausedAt, resumedAt: workOrderRunPauses.resumedAt })
+    const pauses = run ? await ctx.tx.select({ id: workOrderRunPauses.id, reasonCode: reasons.code, reasonLabel: reasons.label, note: workOrderRunPauses.note, pausedAt: workOrderRunPauses.pausedAt, resumedAt: workOrderRunPauses.resumedAt })
       .from(workOrderRunPauses).innerJoin(reasons, eq(reasons.id, workOrderRunPauses.reasonId)).where(eq(workOrderRunPauses.runId, run.id)).orderBy(asc(workOrderRunPauses.pausedAt)) : [];
     const materials = await this.materialsOf(ctx, view, op);
     const outside = (await outsideOf(ctx, woId)).get(seq) ?? 0;
@@ -383,7 +383,7 @@ export class ShopFloorService {
       materials, entries, pauses,
       tools: await this.toolBoard(ctx, view, op),
       reasons: { downtime: await activeReasonsOf(ctx, 'downtime'), waste: await activeReasonsOf(ctx, 'waste'), closeShort: await activeReasonsOf(ctx, 'close_short'), qcCause: await activeReasonsOf(ctx, 'qc_cause') },
-      recordWhy: !run ? 'Start it first' : atJobWorker ? `It runs at the job worker: receive what comes back on its job work order${jobWork.length ? ` (${jobWork.map((j) => j.number ?? 'a draft').join(', ')})` : ''}` : run.status === 'paused' ? 'It is paused: resume it first' : run.status === 'done' ? 'It is finished' : qcRecordWhy ?? (left <= 0 ? `No ${op.inUnit} ready for it now${op.after.length ? ` (the ones before it give more as they record${op.after.some((b) => qc.get(b)?.gate.lots) ? ' and QC accepts' : ''})` : ''}` : null),
+      recordWhy: !run ? 'Start it first' : atJobWorker ? `It runs at the job worker: receive what comes back on its job work order${jobWork.length ? ` (${jobWork.map((j) => j.number ?? 'a draft').join(', ')})` : ''}` : run.status === 'paused' && !run.countDue ? 'It is paused: resume it first' : run.status === 'done' ? 'It is finished' : (run.countDue ? null : qcRecordWhy) ?? (left <= 0 ? `No ${op.inUnit} ready for it now${op.after.length ? ` (the ones before it give more as they record${op.after.some((b) => qc.get(b)?.gate.lots) ? ' and QC accepts' : ''})` : ''}` : null),
       finishWhy: !run ? 'Start it first' : run.status === 'done' ? 'It is finished' : jobWork.length ? `${jobWork.map((j) => j.number ?? 'A draft job work order').join(', ')} ${jobWork.length === 1 ? 'is' : 'are'} still open: close ${jobWork.length === 1 ? 'it' : 'them'} (or cancel a draft) first` : beforeOpen.length ? `Finish ${beforeOpen.map((b) => `${b} ${this.opOf(view, b).label}`).join(', ')} first: more may still come from it` : !run.entries ? 'Record its output first' : qcFinishWhy,
       // In-process QC (step 9): what the process asks, its form, the first sheet, each lot and the records
       qc: {
@@ -617,7 +617,7 @@ export class ShopFloorService {
    * does the operation (with why), by an authorised operator, in a shift; refused naming every readiness check not met.
    * Its reserved tools are issued to it; the work order is Running from its first start
    */
-  async start(ctx: Ctx, woId: string, seq: number, input: StartInput) {
+  async start(ctx: Ctx, woId: string, seq: number, input: StartInput, phone: { selfCheck?: boolean; firstSheetLater?: boolean } = {}) {
     await this.lock(ctx, woId);
     const view = await this.workOrders.get(ctx, woId);
     const op = this.opOf(view, seq);
@@ -644,15 +644,16 @@ export class ShopFloorService {
     const gate = await this.qc.gateOf(ctx, op.operation);
     // Its first sheet checked at Start (owner 2026-12-25; a setting): it starts, its start time now, once a first sheet passes
     const atStart = gate.firstSheet && await this.firstSheetAtStart(ctx, view.plantId);
-    if (atStart && !input.firstSheet) throw new DomainError(`${op.label} asks first-sheet QC: give its result at Start (the inspector and every check point); it starts once a first sheet passes`, 422);
+    // From the operator's phone, a process whose first sheet QC passes itself: started, its first sheet waits for QC
+    if (atStart && !input.firstSheet && !phone.firstSheetLater) throw new DomainError(`${op.label} asks first-sheet QC: give its result at Start (the inspector and every check point); it starts once a first sheet passes`, 422);
     await ctx.tx.insert(workOrderRuns).values({
       tenantId: ctx.tenantId, woId, seq, way: 'in_house', wayReason: differs ? wayReason : (wayReason || null), machineId, operatorId, shiftId, startedBy: ctx.userId,
       qcFirstSheet: gate.firstSheet, qcLots: gate.lots, qcRework: gate.reworkAllowed,
     });
-    if (atStart) {
+    if (atStart && !phone.firstSheetLater) {
       const qc = (await this.qcOf(ctx, view, await runsOf(ctx, [woId]))).get(seq) as OpQc;
       const checked = await this.qc.inspect(ctx, { id: view.id, number: view.number, plantId: view.plantId, status: view.status, operations: view.operations.map((o) => o.operation) }, op, qc,
-        { kind: 'first_sheet', inspectorId: input.firstSheet?.inspectorId ?? null, points: input.firstSheet?.points ?? [], note: input.firstSheet?.note });
+        { kind: 'first_sheet', inspectorId: input.firstSheet?.inspectorId ?? null, points: input.firstSheet?.points ?? [], note: input.firstSheet?.note }, { selfCheck: phone.selfCheck });
       // Not started on a failed first sheet: the setup is adjusted and a new first sheet checked
       if (checked.result !== 'approved') throw new DomainError(`The first sheet failed QC: adjust the setup and check a new first sheet; ${op.label} starts once one passes`, 422);
     }
@@ -730,6 +731,9 @@ export class ShopFloorService {
     if (busy) throw new DomainError(`Its machine is running ${busy}: pause or finish that first`, 409);
     await ctx.tx.update(workOrderRunPauses).set({ resumedAt: new Date(), resumedBy: ctx.userId }).where(and(eq(workOrderRunPauses.runId, run.id), isNull(workOrderRunPauses.resumedAt)));
     await ctx.tx.update(workOrderRuns).set({ status: 'running' }).where(eq(workOrderRuns.id, run.id));
+    // Running again answers a plate / die problem told from the phone
+    await ctx.tx.update(operatorReports).set({ status: 'done', answeredBy: ctx.userId, answeredAt: new Date() })
+      .where(and(eq(operatorReports.woId, woId), eq(operatorReports.seq, seq), eq(operatorReports.kind, 'tool'), sql`${operatorReports.status} <> 'done'`));
     await this.audit.record(ctx, { docType: WORK_ORDER, docId: woId, action: 'update', changes: [{ field: `operation ${seq}`, from: 'Paused', to: 'Running' }], reason: `Operation ${seq} ${op.label} resumed` });
     return this.console(ctx, woId, seq);
   }
@@ -796,13 +800,14 @@ export class ShopFloorService {
         return { ...(await this.console(ctx, woId, seq)), repeated: was.entryNo };
       }
     }
-    if (run.status === 'paused') throw new DomainError(`${op.label} is paused: resume it first`, 409);
+    // What was made before a sudden stop (machine broken, plate problem) is counted while it stands
+    if (run.status === 'paused' && !run.countDue) throw new DomainError(`${op.label} is paused: resume it first`, 409);
     const wasteReason = worked.reason;
     const used = worked.used;
     const runs = await runsOf(ctx, [woId]);
     const qc = await this.qcOf(ctx, view, runs);
     // The first sheet passes QC before any output is recorded (PDF page 25 First sheet)
-    const firstSheet = this.qc.recordWhy(qc.get(seq));
+    const firstSheet = run.countDue ? null : this.qc.recordWhy(qc.get(seq));
     if (firstSheet) throw new DomainError(`${op.label}: ${firstSheet}`, 409);
     const outside = (await outsideOf(ctx, woId)).get(seq) ?? 0;
     const left = this.ready(view, op, runs, qc, outside);
@@ -865,6 +870,7 @@ export class ShopFloorService {
         }
       }
     }
+    if (run.countDue) await ctx.tx.update(workOrderRuns).set({ countDue: false }).where(eq(workOrderRuns.id, run.id));
     await this.audit.record(ctx, { docType: WORK_ORDER, docId: woId, action: 'update', changes: [{ field: `operation ${seq} entry ${entryNo}`, from: null, to: `${good} good, ${waste} waste ${op.outUnit}` }], reason });
     return { ...(await this.console(ctx, woId, seq)), repeated: null as number | null };
   }
@@ -955,19 +961,73 @@ export class ShopFloorService {
     return this.console(ctx, woId, seq);
   }
 
+  /**
+   * The operator's own Finish, from the phone (owner 2026-12-26: "click on the finish then goes to QC"): the ones before
+   * it done, its output counted, what is left unused with a close-short reason. Finished at once when nothing waits for
+   * QC; else it reads With QC, its machine free for the next job, and is finished once QC has accounted for its output
+   */
+  async operatorDone(ctx: Ctx, woId: string, seq: number, input: FinishInput) {
+    await this.lock(ctx, woId);
+    const view = await this.workOrders.get(ctx, woId);
+    const op = this.opOf(view, seq);
+    const run = await this.liveRun(ctx, woId, seq, op.label);
+    if (run.way === 'job_work') throw new DomainError(`${op.label} runs at the job worker`, 409);
+    if (run.countDue) throw new DomainError('Count what was made first', 409);
+    const runs = await runsOf(ctx, [woId]);
+    const qc = await this.qcOf(ctx, view, runs);
+    if (!this.qc.finishWhy(qc.get(seq))) return this.finish(ctx, woId, seq, input);
+    const open = op.after.filter((b) => runs.get(runKey(woId, b))?.status !== 'done');
+    if (open.length) throw new DomainError(`Finish ${open.map((b) => `${b} ${this.opOf(view, b).label}`).join(', ')} first: more may still come from it`, 409);
+    if ((await openJobWorkOf(ctx, woId, seq)).length) throw new DomainError(`${op.label} has a job work order open: close it first`, 409);
+    const left = this.ready(view, op, runs, qc);
+    const short = left > 0 ? await this.reasonOf(ctx, 'close_short', input.reason, input.note, `${left} ${op.inUnit} ready for it are not used: why?`) : null;
+    await ctx.tx.update(workOrderRunPauses).set({ resumedAt: new Date(), resumedBy: ctx.userId }).where(and(eq(workOrderRunPauses.runId, run.id), isNull(workOrderRunPauses.resumedAt)));
+    await ctx.tx.update(workOrderRuns).set({ status: 'running', operatorDoneAt: new Date(), operatorDoneReason: short ? String(input.reason) : null, operatorDoneNote: short ? noteOf(input.note) : null }).where(eq(workOrderRuns.id, run.id));
+    await this.audit.record(ctx, { docType: WORK_ORDER, docId: woId, action: 'update', changes: [{ field: `operation ${seq}`, from: run.status === 'paused' ? 'Paused' : 'Running', to: WITH_QC }],
+      reason: short ? `${left} ${op.inUnit} not used: ${short.label}` : `Operation ${seq} ${op.label}: the operator finished, QC checks its output` });
+    return this.console(ctx, woId, seq);
+  }
+
+  /** Back to the operator (a Finish pressed too early): it runs again on their phone */
+  async operatorNotDone(ctx: Ctx, woId: string, seq: number) {
+    await this.lock(ctx, woId);
+    const view = await this.workOrders.get(ctx, woId);
+    const op = this.opOf(view, seq);
+    const run = await this.liveRun(ctx, woId, seq, op.label);
+    if (!run.operatorDoneAt) throw new DomainError(`${op.label} is not finished by its operator`, 409);
+    if (run.machineId) await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`run-machine:${run.machineId}`}))`);
+    const busy = await this.busyWith(ctx, run.machineId, woId, seq);
+    if (busy) throw new DomainError(`Its machine is running ${busy}: pause or finish that first`, 409);
+    await ctx.tx.update(workOrderRuns).set({ operatorDoneAt: null, operatorDoneReason: null, operatorDoneNote: null }).where(eq(workOrderRuns.id, run.id));
+    await this.audit.record(ctx, { docType: WORK_ORDER, docId: woId, action: 'update', changes: [{ field: `operation ${seq}`, from: WITH_QC, to: 'Running' }], reason: 'Given back to the operator' });
+    return this.console(ctx, woId, seq);
+  }
+
+  /** The operator finished it already: once QC has accounted for all of its output it is finished, as they asked */
+  private async finishDone(ctx: Ctx, woId: string, seq: number) {
+    const [run] = await ctx.tx.select().from(workOrderRuns).where(and(eq(workOrderRuns.woId, woId), eq(workOrderRuns.seq, seq))).limit(1);
+    if (!run?.operatorDoneAt || run.status === 'done') return;
+    const c = await this.console(ctx, woId, seq);
+    // Input came free since (an entry cancelled): the supervisor finishes it, saying why it is not used
+    if (c.finishWhy || (c.inputLeft > 0 && !run.operatorDoneReason)) return;
+    await this.finish(ctx, woId, seq, { reason: run.operatorDoneReason, note: run.operatorDoneNote });
+  }
+
   // ------------------------------------------------------------------ in-process QC
 
   /**
    * A QC record on an operation (step 9; PDF pages 12 and 32): its first sheet, a lot (an output entry) split into
    * accepted, held, rework and rejected, or the recheck of what was held or reworked
    */
-  async inspect(ctx: Ctx, woId: string, seq: number, input: InspectInput) {
+  async inspect(ctx: Ctx, woId: string, seq: number, input: InspectInput, phone: { selfCheck?: boolean } = {}) {
     await this.lock(ctx, woId);
     const view = await this.workOrders.get(ctx, woId);
     const op = this.opOf(view, seq);
     const runs = await runsOf(ctx, [woId]);
     const qc = (await this.qcOf(ctx, view, runs)).get(seq) as OpQc;
-    const made = await this.qc.inspect(ctx, { id: view.id, number: view.number, plantId: view.plantId, status: view.status, operations: view.operations.map((o) => o.operation) }, op, qc, input);
+    const made = await this.qc.inspect(ctx, { id: view.id, number: view.number, plantId: view.plantId, status: view.status, operations: view.operations.map((o) => o.operation) }, op, qc, input, phone);
+    if (made.kind === 'first_sheet') await ctx.tx.update(operatorReports).set({ status: 'done', answeredBy: ctx.userId, answeredAt: new Date() }).where(and(eq(operatorReports.woId, woId), eq(operatorReports.seq, seq), eq(operatorReports.kind, 'first_sheet'), eq(operatorReports.status, 'open')));
+    await this.finishDone(ctx, woId, seq);
     return { ...(await this.console(ctx, woId, seq)), inspected: made };
   }
 
@@ -983,6 +1043,7 @@ export class ShopFloorService {
     const qc = (await this.qcOf(ctx, view, runs)).get(seq) as OpQc;
     const cause = await this.reasonOf(ctx, 'qc_cause', input.cause, input.note, 'Whose are the rejected sheets?');
     const made = await this.qc.decide(ctx, { id: view.id, number: view.number, status: view.status }, op, qc, input, cause);
+    await this.finishDone(ctx, woId, seq);
     return { ...(await this.console(ctx, woId, seq)), decided: made };
   }
 

@@ -11,13 +11,17 @@ export interface OutgoingWhatsApp extends TemplateMessage {
   /** Digits with the country code (919825012345) */
   to: string;
   language: string;
+  /** web only: a WhatsApp group id (digits, then "g.us" after an at sign) that takes the message instead of the number */
+  groupId?: string;
   document?: { content: Buffer; fileName: string; mimeType: string };
 }
 
 export interface WhatsAppTransport {
-  readonly kind: 'disabled' | 'meta' | 'memory';
+  readonly kind: 'disabled' | 'meta' | 'web' | 'memory';
   /** Why nothing can be sent (disabled only): recorded on every message not sent */
   readonly offReason?: string;
+  /** web only: why nothing can be sent right now although it is set up (not connected), or null when it can */
+  unavailable?(): string | null;
   send(message: OutgoingWhatsApp): Promise<{ messageId: string | null }>;
 }
 
@@ -97,6 +101,8 @@ export class MetaCloudWhatsApp implements WhatsAppTransport {
   }
 
   async send(m: OutgoingWhatsApp): Promise<{ messageId: string | null }> {
+    // Meta's API cannot send to a group a business did not create through its Groups API: WhatsApp Web does
+    if (m.groupId) throw new SendError('This supplier has a WhatsApp group, which needs WhatsApp Web (WHATSAPP_TRANSPORT=web); Meta\'s API sends to numbers only', false);
     const components: Record<string, unknown>[] = [];
     if (m.document) {
       const form = new FormData();
@@ -148,15 +154,16 @@ export class InMemoryWhatsApp implements WhatsAppTransport {
 export const notAllowedReason = (to: string) => `Not sent: ${to} is not on this server's allowed list (WHATSAPP_ALLOWED_RECIPIENTS)`;
 
 /**
- * Test servers only (as MAIL_ALLOWED_RECIPIENTS for email): a message goes out only to a number on the list; any other
+ * Test servers only (as MAIL_ALLOWED_RECIPIENTS for email): a message goes out only to a number or a group on the list; any other
  * is refused before Meta, never retried, and recorded as not sent with the reason. An empty list lets everyone through
  */
 export class GuardedWhatsApp implements WhatsAppTransport {
   constructor(private readonly inner: WhatsAppTransport, private readonly allowed: readonly string[]) {}
   get kind() { return this.inner.kind; }
   get offReason() { return this.inner.offReason; }
+  unavailable() { return this.inner.unavailable?.() ?? null; }
   async send(message: OutgoingWhatsApp): Promise<{ messageId: string | null }> {
-    const to = normalizePhone(message.to);
+    const to = message.groupId ?? normalizePhone(message.to);
     if (!this.allowed.includes(to)) throw new SendError(notAllowedReason(to || String(message.to)), false);
     return this.inner.send(message);
   }

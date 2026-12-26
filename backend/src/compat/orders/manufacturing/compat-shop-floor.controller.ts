@@ -1,11 +1,15 @@
 import { Body, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
-import { Principal } from '../../../core/authz/authz';
+import { eq } from 'drizzle-orm';
+import { assertCan, Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
-import { DbService } from '../../../db/db.service';
-import { floorPeople, machines, mrLines, shifts, workOrderExtras, workOrderHandovers, workOrderQcDecisions } from '../../../db/schema';
+import { DomainError } from '../../../core/domain-error';
+import { Ctx, DbService } from '../../../db/db.service';
+import { floorPeople, machines, mrLines, operatorReports, plants, shifts, workOrderExtras, workOrderHandovers, workOrderQcDecisions } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { EXTRA_RIGHT, FLOOR_RIGHT, QC_RIGHT, WORK_ORDER } from '../../../modules/manufacturing/manufacturing-types';
 import { FloorMaterialService } from '../../../modules/manufacturing/floor-material.service';
+import { OperatorLinkService } from '../../../modules/manufacturing/operator-link.service';
+import { OutboundService } from '../../../integration/messaging/outbound.service';
 import { ShopFloorService } from '../../../modules/manufacturing/shop-floor.service';
 import { platformId } from '../../compat-ids';
 import { CompatController, oldOk } from '../../compat-http';
@@ -27,7 +31,8 @@ const idOr = async (tx: Parameters<typeof platformId>[0], table: Parameters<type
  */
 @CompatController('shop-floor')
 export class CompatShopFloorController {
-  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly floor: ShopFloorService, private readonly material: FloorMaterialService) {}
+  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly floor: ShopFloorService, private readonly material: FloorMaterialService,
+    private readonly phone: OperatorLinkService, private readonly outbound: OutboundService) {}
 
   @Get()
   @RequirePermission(READ)
@@ -62,7 +67,13 @@ export class CompatShopFloorController {
   @Get('board/:id')
   @RequirePermission(READ)
   async board(@Auth() who: Principal, @Param('id') id: string) {
-    return oldOk('Shop Floor board', mongoIds(await readAs(this.db, who, async (ctx) => this.floor.board(ctx, await docOfType(ctx, id, WORK_ORDER, NOT_FOUND)))));
+    return oldOk('Shop Floor board', mongoIds(await readAs(this.db, who, async (ctx) => {
+      const woId = await docOfType(ctx, id, WORK_ORDER, NOT_FOUND);
+      const out = await this.floor.board(ctx, woId);
+      // Who each operation was given to on the phone (owner 2026-12-26), before it starts
+      const given = await this.phone.givenOf(ctx, woId);
+      return { ...out, cards: out.cards.map((c) => ({ ...c, givenTo: given.get(c.seq) ?? null })) };
+    })));
   }
 
   /** In-process QC's queue (the In-process QC page): ?tab= waiting / held / rework / done, ?q= */
@@ -74,10 +85,99 @@ export class CompatShopFloorController {
     return oldOk('In-process QC', mongoIds(await readAs(this.db, who, (ctx) => this.floor.qcQueue(ctx, { tab: statuses[0] ?? textOf(query.tab) ?? null, q, page, limit }))));
   }
 
+  /** An employee's own link, wherever their job stands (Master › Employees): copied, or stopped for a lost phone */
+  @Post('operators/:personId/copy-link')
+  @HttpCode(200)
+  @RequirePermission(FLOOR)
+  async copyLink(@Auth() who: Principal, @Param('personId') personId: string) {
+    return oldOk('Link', await runAs(this.db, who, async (ctx) => this.phone.copy(ctx, await this.personOf(ctx, who, personId))));
+  }
+
+  @Post('operators/:personId/stop-link')
+  @HttpCode(200)
+  @RequirePermission(FLOOR)
+  async stopLink(@Auth() who: Principal, @Param('personId') personId: string) {
+    await runAs(this.db, who, async (ctx) => this.phone.stop(ctx, await this.personOf(ctx, who, personId)));
+    return oldOk('Link stopped', null);
+  }
+
+  private async personOf(ctx: Ctx, who: Principal, personId: string) {
+    const id = await platformId(ctx.tx, floorPeople, personId, 'Employee not found');
+    const [p] = await ctx.tx.select({ plantId: floorPeople.plantId, companyId: plants.companyId }).from(floorPeople).innerJoin(plants, eq(plants.id, floorPeople.plantId)).where(eq(floorPeople.id, id)).limit(1);
+    if (!p) throw new DomainError('Employee not found', 404);
+    assertCan(who, FLOOR, p, 'work with their phone link');
+    return id;
+  }
+
   @Get(':id/:seq')
   @RequirePermission(READ)
   async console(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string) {
     return oldOk('Operation', mongoIds(await readAs(this.db, who, async (ctx) => this.floor.console(ctx, await docOfType(ctx, id, WORK_ORDER, NOT_FOUND), Number(seq)))));
+  }
+
+  /** The operator's phone (owner 2026-12-26): who has it, their link, what they told */
+  @Get(':id/:seq/operator')
+  @RequirePermission(READ)
+  async operator(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string) {
+    return oldOk('Operator', mongoIds(await readAs(this.db, who, async (ctx) => this.phone.panel(ctx, await docOfType(ctx, id, WORK_ORDER, NOT_FOUND), Number(seq)))));
+  }
+
+  /** Send to operator { personId, resend? }: the job shows on their link; the link goes on WhatsApp the first time */
+  @Post(':id/:seq/operator/send')
+  @HttpCode(200)
+  @RequirePermission(FLOOR)
+  async sendOperator(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string, @Body() body: Body) {
+    const out = await runAs(this.db, who, async (ctx) => {
+      const woId = await ownedDoc(this.docs, ctx, who, id, WORK_ORDER, FLOOR, NOT_FOUND);
+      const sent = await this.phone.send(ctx, woId, Number(seq), { personId: await idOr(ctx.tx, floorPeople, body?.personId, 'Operator not found'), resend: body?.resend }, await this.outbound.whatsappOff(ctx));
+      return { sent, panel: await this.phone.panel(ctx, woId, Number(seq)) };
+    });
+    return oldOk(out.sent.message, mongoIds(out.panel));
+  }
+
+  /** The holder's link, to copy (Send to operator first) */
+  @Post(':id/:seq/operator/copy')
+  @HttpCode(200)
+  @RequirePermission(FLOOR)
+  async copyOperator(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string) {
+    return oldOk('Link', await runAs(this.db, who, async (ctx) => this.phone.copy(ctx, await this.holderOf(ctx, who, id, seq))));
+  }
+
+  /** The holder's link stopped (a lost phone): it opens nothing any more */
+  @Post(':id/:seq/operator/stop')
+  @HttpCode(200)
+  @RequirePermission(FLOOR)
+  async stopOperator(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string) {
+    await runAs(this.db, who, async (ctx) => this.phone.stop(ctx, await this.holderOf(ctx, who, id, seq)));
+    return oldOk('Link stopped', null);
+  }
+
+  private async holderOf(ctx: Ctx, who: Principal, id: string, seq: string) {
+    const { holder } = await this.phone.panel(ctx, await ownedDoc(this.docs, ctx, who, id, WORK_ORDER, FLOOR, NOT_FOUND), Number(seq));
+    if (!holder) throw new DomainError('Send it to an operator first', 409);
+    return holder.id;
+  }
+
+  /** What the operator told, answered { answer: damaged | ready (a tool), returned | none (material left) } */
+  @Post(':id/:seq/operator/reports/:reportId')
+  @HttpCode(200)
+  @RequirePermission(FLOOR)
+  async answerOperator(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string, @Param('reportId') reportId: string, @Body() body: Body) {
+    const out = await runAs(this.db, who, async (ctx) => {
+      const woId = await ownedDoc(this.docs, ctx, who, id, WORK_ORDER, FLOOR, NOT_FOUND);
+      await this.phone.answer(ctx, woId, Number(seq), await platformId(ctx.tx, operatorReports, reportId, 'Report not found'), body?.answer);
+      return this.floor.console(ctx, woId, Number(seq));
+    });
+    return oldOk('Saved', mongoIds(out));
+  }
+
+  /** Finished on the phone by mistake: back to the operator, who counts or finishes it again */
+  @Post(':id/:seq/operator/back')
+  @HttpCode(200)
+  @RequirePermission(FLOOR)
+  async backOperator(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string) {
+    const out = await runAs(this.db, who, async (ctx) => this.floor.operatorNotDone(ctx, await ownedDoc(this.docs, ctx, who, id, WORK_ORDER, FLOOR, NOT_FOUND), Number(seq)));
+    return oldOk('Back to the operator', mongoIds(out));
   }
 
   /**

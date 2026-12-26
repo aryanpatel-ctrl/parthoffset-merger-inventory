@@ -177,7 +177,7 @@ export default function ShopFloorBoard() {
               // Not placed, placed, then (released) where it stands on the shop floor
               const state = !op.slot ? "To place" : !op.released ? "Placed" : c.state || w.state || "Released";
               const colour = floorStateColour(state);
-              const who = c.way === "job_work" ? "At the job worker" : c.operatorName;
+              const who = c.way === "job_work" ? "At the job worker" : c.operatorName || (c.givenTo ? `Sent to ${c.givenTo}` : "");
               const qc = qcWords(c.qc, c.outUnit, !!c.startedAt);
               const slips = w.issueRequests || [];
               // Taken off / back only from the end of the route (what comes after it goes first, as the server says)

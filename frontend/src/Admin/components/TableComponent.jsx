@@ -1396,6 +1396,8 @@ const ActionsRow = ({
           onClose={onClose}
           placement="left"
           isLazy
+          // An action's own dialog lives in the menu: it stays when the menu closes behind it
+          lazyBehavior="keepMounted"
           closeOnBlur={true}
         >
           <PopoverTrigger>
@@ -1418,6 +1420,7 @@ const ActionsRow = ({
             <PopoverContent
               width="max-content"
               minW="auto"
+              maxW="none"
               boxShadow="0 4px 12px rgba(0, 0, 0, 0.15)"
               borderRadius="md"
               borderColor="#E2E8F0"
@@ -1428,7 +1431,7 @@ const ActionsRow = ({
               <PopoverArrow bg="white" />
               <PopoverBody p={1.5} bg="white" borderRadius="md">
                 {/* Its buttons keep their width: a worded one (Raise request) is never squeezed and cut */}
-                <HStack spacing={1.5} sx={{ "& > *": { flexShrink: 0 } }}>
+                <HStack spacing={1.5} sx={{ "& > *": { flexShrink: 0, width: "auto !important" } }}>
                   {hasStandard && renderButtons()}
                   {extraActionsInMenu && extras}
                 </HStack>

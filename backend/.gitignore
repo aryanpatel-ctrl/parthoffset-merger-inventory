@@ -2,3 +2,5 @@ node_modules/
 dist/
 .env
 node_modules
+storage/whatsapp-session/
+.wwebjs_cache/

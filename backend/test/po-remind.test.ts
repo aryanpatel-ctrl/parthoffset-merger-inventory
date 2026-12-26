@@ -192,18 +192,20 @@ describe('WhatsApp switched off (WHATSAPP_ENABLED not set)', () => {
   });
   afterAll(async () => { await off.close(); });
 
-  test('a PO that reached the supplier on WhatsApp: the reminder is recorded as not sent, with the reason; nothing reaches Meta', async () => {
+  test('a PO that reached the supplier on WhatsApp: the reminder is recorded as not sent there, with the reason, and emailed; nothing reaches Meta', async () => {
     const t = await prepare(off, offHttp);
     // The PO's WhatsApp message went out earlier (while WhatsApp was on)
     const { po } = await t.sentPo('local');
     await owner.query(`update purchase_orders set sent_via = 'whatsapp' where id = $1`, [po.id]);
     await owner.query(`insert into outbound_messages (tenant_id, company_id, channel, event_id, event_type, doc_type, doc_id, purpose, recipient, recipient_kind, party_id, subject, status, sent_at)
       values ($1, $2, 'whatsapp', gen_random_uuid(), 'PO.send', 'PO', $3, 'po_order', '919825012345', 'supplier', $4, 'po_order', 'sent', now())`, [t.t.tenantId, t.t.companyId, po.id, t.t.local]);
+    await owner.query(`update suppliers set whatsapp_number = '919825012345', whatsapp_consent = '{"given": true}' where id = $1`, [t.t.local]);
     await dueOn(po.id, inDays(-2));
     expect((await remind(po.id, {}, 'nita', offHttp, t)).status).toBe(200);
     await drain(off);
-    expect((off.get(MAIL_TRANSPORT) as InMemoryMailTransport).sent).toEqual([]);
+    // The email instead, as the PO itself (2026-12-26): the reminder is never left unsaid
+    expect((off.get(MAIL_TRANSPORT) as InMemoryMailTransport).sent).toHaveLength(1);
     expect((off.get(WHATSAPP_TRANSPORT) as { kind: string }).kind).toBe('disabled');
-    expect(await reminders()).toEqual([expect.objectContaining({ channel: 'whatsapp', recipient: '919825012345', status: 'skipped', last_error: WHATSAPP_OFF })]);
+    expect((await reminders()).filter((r) => r.channel === 'whatsapp')).toEqual([expect.objectContaining({ recipient: '919825012345', status: 'skipped', last_error: WHATSAPP_OFF })]);
   });
 });

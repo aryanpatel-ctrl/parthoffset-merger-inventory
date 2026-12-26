@@ -10,7 +10,7 @@ import { Ctx, DbService } from '../../../db/db.service';
 import {
   changeLog, companies, documents, grns, items, storedFiles, materialRequisitions, mrLines, outboundMessages, poLines, purchaseOrders, quotes, suppliers,
 } from '../../../db/schema';
-import { PO_ORDER } from '../../../integration/messaging/outbound.service';
+import { OutboundService, PO_ORDER, whatsappAddressOf } from '../../../integration/messaging/outbound.service';
 import { PoResendService } from '../../../integration/messaging/po-resend.service';
 import { PoViewLinkService } from '../../../integration/po-view-links.service';
 import { DocumentPdfService } from '../../../integration/pdf/document-pdf.service';
@@ -84,6 +84,7 @@ export class CompatPoController {
     private readonly resends: PoResendService,
     private readonly links: PoViewLinkService,
     private readonly pdfs: DocumentPdfService,
+    private readonly outbound: OutboundService,
   ) {}
 
   private async owned(ctx: Ctx, who: Principal, id: unknown, permission: string) {
@@ -493,19 +494,29 @@ export class CompatPoController {
   @HttpCode(200)
   @RequirePermission('purchaseOrder_send')
   async resendWhatsApp(@Auth() who: Principal, @Param('id') id: string) {
+    // Pressed by hand while WhatsApp can't be used (not connected, the limit reached): said so, not "sent"
+    const off = await read(this.db, who, (ctx) => this.outbound.whatsappOff(ctx));
+    if (off) throw new CompatError(400, off);
     const out = await this.resend(who, id, 'whatsapp', undefined);
+    if (out.group) return oldOk('Purchase order is going to the supplier\'s WhatsApp group', { number: '' });
     const number = String(out.to || '').replace(/\D/g, '');
-    return oldOk(`Purchase order sent on WhatsApp to +${number}`, { number });
+    return oldOk(`Purchase order is going on WhatsApp to +${number}`, { number });
   }
 
   private resend(who: Principal, id: string, via: 'email' | 'whatsapp', cc: unknown) {
     return run(this.db, who, async (ctx) => {
       const current = await this.owned(ctx, who, id, 'purchaseOrder_read');
+      if (via === 'whatsapp') {
+        const [to] = await ctx.tx.select().from(suppliers).where(eq(suppliers.id, current.supplierId));
+        const at = whatsappAddressOf(to);
+        if (!at) throw new CompatError(400, `${to.name} has not agreed to WhatsApp messages`);
+        if (!at.to) throw new CompatError(400, `${to.name} has no WhatsApp group or number`);
+      }
       const sent = await inOldWords(current, () => this.resends.resend(ctx, who, current.id, { via, cc: cc ?? undefined }));
-      const [s] = await ctx.tx.select({ email: suppliers.email, contactEmail: suppliers.contactEmail, whatsapp: suppliers.whatsappNumber, phone: suppliers.phone }).from(suppliers).where(eq(suppliers.id, current.supplierId));
+      const [s] = await ctx.tx.select({ email: suppliers.email, contactEmail: suppliers.contactEmail, whatsapp: suppliers.whatsappNumber, group: suppliers.whatsappGroupId, phone: suppliers.phone }).from(suppliers).where(eq(suppliers.id, current.supplierId));
       // By email: its first purchase contact (report 2026-12-01 item 13), else the address the PO was frozen with
       const to = via === 'email' ? (await supplierMailOf(ctx, current.supplierId, (current.supplierSnapshot?.email as string | undefined) ?? s?.email)).to ?? '' : s?.whatsapp ?? s?.phone ?? '';
-      return { to, cc: sent.cc };
+      return { to, cc: sent.cc, group: via === 'whatsapp' && !!s?.group };
     });
   }
 

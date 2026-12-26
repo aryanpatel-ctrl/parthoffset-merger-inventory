@@ -127,6 +127,8 @@ export interface OperationDef extends KindDef {
   partialTransfer: boolean;
   /** First-piece QC (owner 2026-12-20): its good output waits until QC passed a first piece of the step */
   firstPieceCheck: boolean;
+  /** Its first sheet, checked by the operator on the phone, waits for QC to pass it */
+  firstPieceByQc: boolean;
   /** Minimum transfer quantity (owner 2026-12-21): a part batch sends at least this, in the step's unit out; null: any */
   minTransfer: number | null;
 }
@@ -135,7 +137,7 @@ export const EXECUTIONS = ['ask', 'internal', 'external'] as const;
 export type Execution = (typeof EXECUTIONS)[number];
 export const EXECUTION_LABELS: Record<Execution, string> = { ask: 'Ask on each job', internal: 'In house', external: 'At a job worker' };
 /** The process's QC defaults until the Process Master sets them */
-const QC_DEFAULTS = { qcTemplateId: null, reworkAllowed: true, execution: 'ask' as Execution, partialTransfer: true, firstPieceCheck: false, minTransfer: null };
+const QC_DEFAULTS = { qcTemplateId: null, reworkAllowed: true, execution: 'ask' as Execution, partialTransfer: true, firstPieceCheck: false, firstPieceByQc: false, minTransfer: null };
 
 /** The built-in processes the two Process Master flags are on for until the factory changes them */
 const PRESS_DEFAULT = 'printing';
@@ -152,7 +154,7 @@ export interface CustomOperationType { code: string; label: string; stage: Custo
  */
 export interface OperationNeeds {
   code: string; materials: readonly string[]; tools: readonly string[]; inProcessCheck?: boolean; waitsForPrevious?: boolean; label?: string | null; active?: boolean | null; isPress?: boolean | null; defaultRework?: boolean | null;
-  qcTemplateId?: string | null; reworkAllowed?: boolean; execution?: Execution; partialTransfer?: boolean; firstPieceCheck?: boolean; minTransfer?: number | null;
+  qcTemplateId?: string | null; reworkAllowed?: boolean; execution?: Execution; partialTransfer?: boolean; firstPieceCheck?: boolean; firstPieceByQc?: boolean; minTransfer?: number | null;
 }
 
 /**
@@ -193,7 +195,7 @@ export class OperationCatalogue {
         ...d, ...named, materials, inProcessCheck: !!n.inProcessCheck, waitsForPrevious: !!n.waitsForPrevious, tools: (Object.keys(NEEDED_TOOLS) as NeededTool[]).filter((t) => n.tools.includes(t)), usesMaterial: typesMaterial(d.code, materials),
         // The two flags as the Process Master set them (none: the default)
         isPress: n.isPress ?? d.isPress, defaultRework: n.defaultRework ?? d.defaultRework,
-        qcTemplateId: n.qcTemplateId ?? null, reworkAllowed: n.reworkAllowed ?? true, execution: n.execution ?? 'ask', partialTransfer: n.partialTransfer ?? true, firstPieceCheck: !!n.firstPieceCheck, minTransfer: n.minTransfer ?? null,
+        qcTemplateId: n.qcTemplateId ?? null, reworkAllowed: n.reworkAllowed ?? true, execution: n.execution ?? 'ask', partialTransfer: n.partialTransfer ?? true, firstPieceCheck: !!n.firstPieceCheck, firstPieceByQc: !!n.firstPieceByQc, minTransfer: n.minTransfer ?? null,
       };
     };
     for (const k of OPERATION_KIND_LIST) {

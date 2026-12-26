@@ -335,7 +335,14 @@ export const workOrderRuns = pgTable('work_order_runs', {
   qcRework: boolean('qc_rework').notNull().default(true),
   /** A machine released after a breakdown (step 11, migration 0339): its first sheet is asked again, a sheet from then on */
   firstSheetSince: timestamp('first_sheet_since', { withTimezone: true }),
+  /** Stopped at once (machine broken, plate problem) from the operator's phone: what was made since is still to be counted */
+  countDue: boolean('count_due').notNull().default(false),
+  /** The operator's own Finish, while QC still checks its output (owner 2026-12-26): it finishes once QC has accounted for it, with this close-short reason */
+  operatorDoneAt: timestamp('operator_done_at', { withTimezone: true }),
+  operatorDoneReason: text('operator_done_reason'),
+  operatorDoneNote: text('operator_done_note'),
 }, (t) => [
+  check('work_order_runs_operator_done', sql`(${t.operatorDoneAt} is not null or (${t.operatorDoneReason} is null and ${t.operatorDoneNote} is null)) and (${t.operatorDoneNote} is null or length(${t.operatorDoneNote}) <= 500)`),
   unique('work_order_runs_tenant_id').on(t.tenantId, t.id),
   check('work_order_runs_state', sql`${t.seq} > 0 and ${t.way} in ('in_house', 'job_work') and ${t.status} in ('running', 'paused', 'done')
 		and (${t.status} = 'done') = (${t.finishedAt} is not null) and (${t.way} = 'job_work' or ${t.operatorId} is not null)`),
@@ -967,4 +974,88 @@ export const jobWorkOrderItems = pgTable('job_work_order_items', {
   check('job_work_order_items_figures', sql`${t.quantity} > 0 and ${t.backQty} >= 0 and ${t.backQty} <= ${t.quantity}`),
   foreignKey({ name: 'job_work_order_items_jwo_fk', columns: [t.tenantId, t.jwoId], foreignColumns: [jobWorkOrders.tenantId, jobWorkOrders.id] }).onDelete('cascade'),
   index('job_work_order_items_jwo_fk_idx').on(t.tenantId, t.jwoId),
+]);
+
+/**
+ * An operator's personal phone link (owner 2026-12-26): one live link an employee, always showing the job given to them.
+ * Only its SHA-256 is kept (the link itself is made again from its id and the server's secret); stopped for a lost phone
+ */
+export const operatorLinks = pgTable('operator_links', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  personId: uuid('person_id').notNull(),
+  tokenHash: text('token_hash').notNull(),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  /** When it was sent on WhatsApp (asked to be): the next job needs no new message */
+  sentAt: timestamp('sent_at', { withTimezone: true }),
+  openedAt: timestamp('opened_at', { withTimezone: true }),
+  revokedAt: timestamp('revoked_at', { withTimezone: true }),
+  revokedBy: uuid('revoked_by'),
+}, (t) => [
+  unique('operator_links_tenant_id').on(t.tenantId, t.id),
+  foreignKey({ name: 'operator_links_person_fk', columns: [t.tenantId, t.personId], foreignColumns: [floorPeople.tenantId, floorPeople.id] }),
+  uniqueIndex('operator_links_token').on(t.tokenHash),
+  uniqueIndex('operator_links_one_live').on(t.tenantId, t.personId).where(sql`${t.revokedAt} is null`),
+  index('operator_links_person_fk_idx').on(t.tenantId, t.personId),
+]);
+
+/** An operation given to an operator before it starts (Send to operator); once it runs, its run names who runs it */
+export const operatorJobs = pgTable('operator_jobs', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  woId: uuid('wo_id').notNull(),
+  seq: integer('seq').notNull(),
+  personId: uuid('person_id').notNull(),
+  assignedBy: uuid('assigned_by'),
+  assignedAt: timestamp('assigned_at', { withTimezone: true }).notNull().defaultNow(),
+  endedAt: timestamp('ended_at', { withTimezone: true }),
+}, (t) => [
+  unique('operator_jobs_tenant_id').on(t.tenantId, t.id),
+  check('operator_jobs_seq', sql`${t.seq} > 0`),
+  foreignKey({ name: 'operator_jobs_wo_fk', columns: [t.tenantId, t.woId], foreignColumns: [workOrders.tenantId, workOrders.id] }).onDelete('cascade'),
+  foreignKey({ name: 'operator_jobs_person_fk', columns: [t.tenantId, t.personId], foreignColumns: [floorPeople.tenantId, floorPeople.id] }),
+  uniqueIndex('operator_jobs_one_live').on(t.woId, t.seq).where(sql`${t.endedAt} is null`),
+  index('operator_jobs_wo_fk_idx').on(t.tenantId, t.woId),
+  index('operator_jobs_person_fk_idx').on(t.tenantId, t.personId),
+]);
+
+/**
+ * What an operator told from the phone that the supervisor (or QC) sees and answers: the first sheet as they checked it,
+ * the machine broken, a plate / die / block problem, material left over at the finish; each with its photo when taken
+ */
+export const operatorReports = pgTable('operator_reports', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  woId: uuid('wo_id').notNull(),
+  seq: integer('seq').notNull(),
+  personId: uuid('person_id').notNull(),
+  kind: text('kind').notNull(),
+  /** open; new_needed: the tool is damaged, a new one is being made; done: answered */
+  status: text('status').notNull().default('open'),
+  result: text('result'),
+  points: jsonb('points').notNull().default(sql`'[]'::jsonb`),
+  photoFileId: uuid('photo_file_id'),
+  toolId: uuid('tool_id'),
+  mrLineId: uuid('mr_line_id'),
+  quantity: numeric('quantity', { precision: 18, scale: 3 }),
+  note: text('note'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  answeredBy: uuid('answered_by'),
+  answeredAt: timestamp('answered_at', { withTimezone: true }),
+}, (t) => [
+  unique('operator_reports_tenant_id').on(t.tenantId, t.id),
+  check('operator_reports_kind', sql`${t.kind} in ('first_sheet', 'machine', 'tool', 'left_over') and ${t.seq} > 0`),
+  check('operator_reports_status', sql`${t.status} in ('open', 'new_needed', 'done')`),
+  check('operator_reports_result', sql`(${t.kind} = 'first_sheet') = (${t.result} is not null) and (${t.result} is null or ${t.result} in ('approved', 'rejected'))`),
+  check('operator_reports_left', sql`(${t.kind} = 'left_over') = (${t.mrLineId} is not null and ${t.quantity} is not null) and (${t.quantity} is null or ${t.quantity} > 0)`),
+  check('operator_reports_note', sql`${t.note} is null or length(${t.note}) <= 500`),
+  foreignKey({ name: 'operator_reports_wo_fk', columns: [t.tenantId, t.woId], foreignColumns: [workOrders.tenantId, workOrders.id] }).onDelete('cascade'),
+  foreignKey({ name: 'operator_reports_person_fk', columns: [t.tenantId, t.personId], foreignColumns: [floorPeople.tenantId, floorPeople.id] }),
+  foreignKey({ name: 'operator_reports_tool_fk', columns: [t.tenantId, t.toolId], foreignColumns: [tools.tenantId, tools.id] }),
+  foreignKey({ name: 'operator_reports_mr_line_fk', columns: [t.tenantId, t.mrLineId], foreignColumns: [mrLines.tenantId, mrLines.id] }),
+  index('operator_reports_wo_fk_idx').on(t.tenantId, t.woId),
+  index('operator_reports_person_fk_idx').on(t.tenantId, t.personId),
+  index('operator_reports_tool_fk_idx').on(t.tenantId, t.toolId),
+  index('operator_reports_mr_line_fk_idx').on(t.tenantId, t.mrLineId),
 ]);

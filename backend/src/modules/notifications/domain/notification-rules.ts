@@ -52,6 +52,12 @@ export const RULES: NotificationRule[] = [
     event: 'FirstPiece.requested', to: 'right_holders',
     build: (p) => ({ kind: 'System Notification', message: text(p.message) ?? 'A first piece waits for QC', actor: null }),
   },
+  // The operator's phone (owner 2026-12-26): machine broken, plate problem, more material, a first sheet not OK → the
+  // supervisors; a first sheet or a finished operation waiting for QC → QC (payload.right, at the job's plant)
+  {
+    event: 'OPERATOR.told', to: 'right_holders',
+    build: (p) => ({ kind: 'System Notification', message: text(p.message) ?? 'An operator told something from the phone', actor: null }),
+  },
   {
     event: 'WTR.sent', to: 'right_holders',
     build: (p) => ({ kind: 'System Notification', message: text(p.message) ?? 'A WIP Transfer waits to be received', actor: null }),

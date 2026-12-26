@@ -15,7 +15,7 @@ import { INTEGRATION_SETTINGS } from './integration-settings';
 import { MAIL_TRANSPORT, mailTransportFor } from './mail/mail-transport';
 import { MessagesController, PoSupplierLinkController, PublicPoController } from './messaging/messages.controller';
 import { NotificationPlanner } from './messaging/notification-planner';
-import { MESSAGE_DELIVER, OutboundService } from './messaging/outbound.service';
+import { MESSAGE_DELIVER, OutboundService, WHATSAPP_SEND_FAILED } from './messaging/outbound.service';
 import { PoResendService } from './messaging/po-resend.service';
 import { ArtworkFileHooks } from '../modules/artwork/artwork-file-hooks';
 import { RfqReminderService } from './messaging/rfq-reminders.service';
@@ -25,6 +25,8 @@ import { SchedulerService } from './scheduler/scheduler.service';
 import { WhatsAppWebhookController } from './whatsapp/whatsapp-webhook.controller';
 import { WhatsAppWebhookService } from './whatsapp/whatsapp-webhook.service';
 import { WHATSAPP_TRANSPORT, whatsAppTransportFor } from './whatsapp/whatsapp-transport';
+import { WhatsAppWebService } from './whatsapp/web/whatsapp-web.service';
+import { whatsAppWebTransportFor } from './whatsapp/web/whatsapp-web.transport';
 
 /**
  * The outside world (the integration layer): the mailer and WhatsApp from business events, Meta's WhatsApp webhook
@@ -36,7 +38,9 @@ import { WHATSAPP_TRANSPORT, whatsAppTransportFor } from './whatsapp/whatsapp-tr
   controllers: [MessagesController, PublicPoController, PoSupplierLinkController, FilesController, WhatsAppWebhookController],
   providers: [
     { provide: MAIL_TRANSPORT, inject: [ENV], useFactory: (env: Env) => mailTransportFor(env) },
-    { provide: WHATSAPP_TRANSPORT, inject: [ENV], useFactory: (env: Env) => whatsAppTransportFor(env) },
+    WhatsAppWebService,
+    // Off unless WHATSAPP_ENABLED=true; then Meta's API, WhatsApp Web (linked by QR code) or nothing: WHATSAPP_TRANSPORT
+    { provide: WHATSAPP_TRANSPORT, inject: [ENV, WhatsAppWebService], useFactory: (env: Env, web: WhatsAppWebService) => (env.WHATSAPP_ENABLED === 'true' && env.WHATSAPP_TRANSPORT === 'web' ? whatsAppWebTransportFor(env, web) : whatsAppTransportFor(env)) },
     { provide: FILE_STORE, inject: [ENV], useFactory: (env: Env) => fileStoreFor(env) },
     // Upload routes read at most FILE_MAX_MB (+1 byte) of a file: a route sets only its file count
     { provide: MULTER_MODULE_OPTIONS, inject: [ENV], useFactory: (env: Env) => uploadOptions(env) },
@@ -44,7 +48,7 @@ import { WHATSAPP_TRANSPORT, whatsAppTransportFor } from './whatsapp/whatsapp-tr
     WhatsAppWebhookService,
   ],
   // FilesService and PoResendService: also for the compatibility layer (src/compat: the current screens' attachments and "send again")
-  exports: [MAIL_TRANSPORT, WHATSAPP_TRANSPORT, FILE_STORE, MULTER_MODULE_OPTIONS, OutboundService, DocumentPdfService, CompanyProfileService, SchedulerService, FilesService, PoResendService, PoViewLinkService],
+  exports: [MAIL_TRANSPORT, WHATSAPP_TRANSPORT, WhatsAppWebService, FILE_STORE, MULTER_MODULE_OPTIONS, OutboundService, DocumentPdfService, CompanyProfileService, SchedulerService, FilesService, PoResendService, PoViewLinkService],
 })
 export class IntegrationModule implements OnModuleInit {
   constructor(
@@ -54,6 +58,7 @@ export class IntegrationModule implements OnModuleInit {
     private readonly outbound: OutboundService,
     private readonly artworkFiles: ArtworkFileHooks,
     private readonly files: FilesService,
+    private readonly whatsappReports: WhatsAppWebhookService,
   ) {}
 
   onModuleInit(): void {
@@ -63,5 +68,6 @@ export class IntegrationModule implements OnModuleInit {
     this.events.on(MESSAGE_DELIVER, 'outbound.deliver', (ctx, e) => this.outbound.deliver(ctx, e));
     // An ArtWork's marked pages from the client's link: kept as its files
     this.artworkFiles.provide(async (ctx, artworkId, pages) => (await this.files.keepFromLink(ctx, artworkId, pages)).map((f) => f.id));
+    this.events.on(WHATSAPP_SEND_FAILED, 'whatsapp.email_instead', (ctx, e) => this.whatsappReports.sendFailed(ctx, e));
   }
 }

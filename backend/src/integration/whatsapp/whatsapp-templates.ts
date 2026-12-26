@@ -19,6 +19,8 @@ export const TEMPLATE_NAMES = {
   poHoldReminder: 'po_hold_reminder',
   poResumed: 'po_resumed',
   poDeliveryReminder: 'po_delivery_reminder',
+  // Ours (owner 2026-12-26), for WhatsApp Web: with Meta's own API it needs Meta's approval first
+  operatorLink: 'operator_link',
 } as const;
 
 export type TemplateName = (typeof TEMPLATE_NAMES)[keyof typeof TEMPLATE_NAMES];
@@ -36,6 +38,7 @@ export const TEMPLATE_SHAPES: Record<TemplateName, { params: number; button: boo
   po_hold_reminder: { params: 4, button: false, document: false },
   po_resumed: { params: 3, button: false, document: false },
   po_delivery_reminder: { params: 4, button: false, document: false },
+  operator_link: { params: 1, button: true, document: false },
 };
 
 export interface TemplateMessage { template: TemplateName; bodyParams: string[]; buttonParam?: string }
@@ -99,6 +102,9 @@ export const poDeliveryReminder = ({ supplierName, number, companyName, dueDate,
   template: TEMPLATE_NAMES.poDeliveryReminder,
   bodyParams: [supplierName, number, companyName, day(dueDate, timeZone)],
 });
+
+/** The operator's personal link to their job (one message; every next job shows on the same link) */
+export const operatorLink = ({ name, linkPath }: { name: string; linkPath: string }): TemplateMessage => ({ template: TEMPLATE_NAMES.operatorLink, bodyParams: [name], buttonParam: buttonParamOf(linkPath) });
 
 /** Refuses a message that does not fit its approved template (a programming error, never sent to Meta) */
 export const checkShape = (m: TemplateMessage, withDocument: boolean): void => {

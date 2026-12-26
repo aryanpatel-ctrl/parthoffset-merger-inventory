@@ -1,3 +1,4 @@
+import { WAITING_FOR_WHATSAPP } from '../../../integration/messaging/outbound.service';
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { qualified } from '../../../db/sql-helpers';
@@ -128,11 +129,11 @@ export class CompatRfqReader {
     const refs = await supplierRefs(ctx, rfq.suppliers.map((s) => s.supplierId));
     // As the current app populates suppliers.supplier: its GST registration, contact and WhatsApp too (the quote form prices by them)
     if (refs.size) {
-      const more = await ctx.tx.select({ id: suppliers.id, gstRegistrationType: suppliers.gstRegistrationType, contactName: suppliers.contactName, contactPhone: suppliers.contactPhone, contactEmail: suppliers.contactEmail, paymentTerms: suppliers.paymentTerms, whatsappNumber: suppliers.whatsappNumber, whatsappConsent: suppliers.whatsappConsent, stateCode: suppliers.stateCode })
+      const more = await ctx.tx.select({ id: suppliers.id, gstRegistrationType: suppliers.gstRegistrationType, contactName: suppliers.contactName, contactPhone: suppliers.contactPhone, contactEmail: suppliers.contactEmail, paymentTerms: suppliers.paymentTerms, whatsappNumber: suppliers.whatsappNumber, whatsappGroupId: suppliers.whatsappGroupId, whatsappConsent: suppliers.whatsappConsent, stateCode: suppliers.stateCode })
         .from(suppliers).where(inArray(suppliers.id, [...refs.keys()]));
       for (const m of more) {
         const ref = refs.get(m.id) as unknown as Row;
-        Object.assign(ref, { gstRegistrationType: m.gstRegistrationType, concernPersonName: m.contactName, concernPersonPhoneNo: m.contactPhone, concernPersonEmail: m.contactEmail, paymentTerms: m.paymentTerms, whatsappNumber: m.whatsappNumber, whatsappConsent: m.whatsappConsent, stateCode: m.stateCode });
+        Object.assign(ref, { gstRegistrationType: m.gstRegistrationType, concernPersonName: m.contactName, concernPersonPhoneNo: m.contactPhone, concernPersonEmail: m.contactEmail, paymentTerms: m.paymentTerms, whatsappNumber: m.whatsappNumber, whatsappGroupId: m.whatsappGroupId, whatsappConsent: m.whatsappConsent, stateCode: m.stateCode });
       }
     }
     const invited = new Map((await ctx.tx.select({ supplierId: rfqSuppliers.supplierId, invitedAt: rfqSuppliers.invitedAt }).from(rfqSuppliers).where(eq(rfqSuppliers.rfqId, rfq.id))).map((r) => [r.supplierId, r.invitedAt]));
@@ -160,8 +161,10 @@ export class CompatRfqReader {
       const added = !!(rfq.sentAt && at && new Date(at).getTime() > new Date(rfq.sentAt).getTime());
       const email = msgs.get(`email:${s.supplierId}`);
       const wa = msgs.get(`whatsapp:${s.supplierId}`);
-      const emailStatus = !email ? 'not_sent' : email.status === 'queued' ? 'sending' : email.status === 'sent' ? 'sent' : email.status === 'failed' ? 'failed' : /address|email/i.test(email.lastError ?? '') ? 'no_email' : 'not_sent';
-      const waStatus = !wa ? 'not_sent' : wa.status === 'queued' ? 'sending' : wa.status === 'failed' ? 'failed' : wa.status === 'skipped' ? (/number|whatsapp/i.test(wa.lastError ?? '') && !/off|turned/i.test(wa.lastError ?? '') ? 'no_whatsapp' : 'not_sent')
+      const emailStatus = !email ? 'not_sent' : email.status === 'queued' ? 'sending' : email.status === 'sent' ? 'sent' : email.status === 'failed' ? 'failed' : /turned off|MAIL_TRANSPORT/i.test(email.lastError ?? '') ? 'email_off' : /address/i.test(email.lastError ?? '') ? 'no_email' : 'not_sent';
+      // Queued while WhatsApp Web is not connected: it waits (not 'sending', which the page keeps asking about)
+      const waWaits = wa?.status === 'queued' && wa.lastError === WAITING_FOR_WHATSAPP;
+      const waStatus = !wa ? 'not_sent' : waWaits ? 'waiting' : wa.status === 'queued' ? 'sending' : wa.status === 'failed' ? 'failed' : wa.status === 'skipped' ? (/number|whatsapp/i.test(wa.lastError ?? '') && !/off|turned/i.test(wa.lastError ?? '') ? 'no_whatsapp' : 'not_sent')
         : wa.deliveryStatus === 'read' ? 'read' : wa.deliveryStatus === 'delivered' ? 'delivered' : 'sent';
       return {
         _id: L(s.supplierId), id: L(s.supplierId), supplier: supplierOf(s.supplierId, s.name), supplierName: s.name, supplierSnapshot: { name: s.name },

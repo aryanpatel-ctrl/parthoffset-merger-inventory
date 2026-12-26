@@ -62,11 +62,11 @@ beforeEach(async () => {
 describe('reasons', () => {
   const R = '/inventory/reasons';
 
-  test('the kinds to choose from are the service\'s five', async () => {
+  test('the kinds to choose from are the service\'s own', async () => {
     const res = await admin().get(`${R}/options`);
     expect(res.status).toBe(200);
     expect(res.body.data.kinds).toContainEqual({ code: 'qc_reject', label: 'QC reject' });
-    expect(res.body.data.kinds.map((k: { code: string }) => k.code)).toEqual(['waste', 'downtime', 'qc_reject', 'qc_cause', 'close_short', 'reprint', 'grn_reject', 'rate_change', 'gsm_change', 'stock_adjustment', 'grn_variance', 'mr_purpose', 'mr_supplementary', 'order_close', 'quantity_change', 'process_change', 'artwork_change', 'approval_cancel', 'step_edit', 'die_drawing_change', 'extra_plate', 'record_cancel', 'fg_write_off', 'customer_return', 'mr_cut', 'paper_alternative', 'supply_reassign', 'floor_role', 'plate_type', 'die_type', 'transport_mode', 'return_decision', 'return_disposition', 'issue_return_target', 'qc_status', 'issue_type', 'return_type', 'debit_note_type']);
+    expect(res.body.data.kinds.map((k: { code: string }) => k.code)).toEqual(['waste', 'downtime', 'qc_reject', 'qc_cause', 'extra_material', 'close_short', 'reprint', 'grn_reject', 'rate_change', 'gsm_change', 'stock_adjustment', 'grn_variance', 'mr_purpose', 'mr_supplementary', 'order_close', 'quantity_change', 'process_change', 'artwork_change', 'approval_cancel', 'step_edit', 'die_drawing_change', 'extra_plate', 'record_cancel', 'fg_write_off', 'customer_return', 'mr_cut', 'paper_alternative', 'supply_reassign', 'floor_role', 'plate_type', 'die_type', 'transport_mode', 'return_decision', 'return_disposition', 'issue_return_target', 'qc_status', 'issue_type', 'return_type', 'debit_note_type']);
     // The documents a reason can be limited to (a cancel reason: an order's, a PO's …)
     expect(res.body.data.documents).toContainEqual({ value: 'purchaseOrder', label: 'Purchase Order' });
   });

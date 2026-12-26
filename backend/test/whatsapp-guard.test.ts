@@ -29,6 +29,16 @@ describe('WhatsApp allowed list', () => {
     expect(inner.sent).toHaveLength(1);
   });
 
+  test('a WhatsApp group goes out only when the group itself is on the list, never by its digits', async () => {
+    const group = `120363000000000077${'@g'}.us`;
+    expect(loadEnv({ ...base, WHATSAPP_ALLOWED_RECIPIENTS: `9825012345, ${group}` }).WHATSAPP_ALLOWED_RECIPIENTS).toEqual(['919825012345', group]);
+    const inner = new InMemoryWhatsApp();
+    const toGroup = { to: group, groupId: group, template: 'rfq_request', bodyParams: ['A'], language: 'en' } as never;
+    expect((await new GuardedWhatsApp(inner, ['919825012345']).send(toGroup).catch((e) => e)).message).toBe(notAllowedReason(group));
+    await new GuardedWhatsApp(inner, [group]).send(toGroup);
+    expect(inner.sent).toHaveLength(1);
+  });
+
   test('the server wraps its transport only when a list is given', () => {
     const on = { ...base, WHATSAPP_ENABLED: 'true', WHATSAPP_TRANSPORT: 'memory' };
     expect(whatsAppTransportFor(loadEnv(on))).toBeInstanceOf(InMemoryWhatsApp);

@@ -1,3 +1,4 @@
+import type { StoredEvent } from '../../core/events/event-dispatcher';
 import { Injectable, Logger } from '@nestjs/common';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { OutboxService } from '../../core/events/outbox.service';
@@ -5,7 +6,7 @@ import { Ctx, DbService } from '../../db/db.service';
 import { outboundMessages, outboxEvents, tenants } from '../../db/schema';
 import { PO, PoService } from '../../modules/purchasing/po.service';
 import { RFQ, RfqService } from '../../modules/purchasing/rfq.service';
-import { PO_ORDER, RFQ_DEADLINE_PURPOSE, RFQ_INVITATION } from '../messaging/outbound.service';
+import { NOTICE_WHATSAPP_FAILED, PO_ORDER, RFQ_DEADLINE_PURPOSE, RFQ_INVITATION } from '../messaging/outbound.service';
 import { RFQ_REMINDER_PURPOSE, RfqReminderService } from '../messaging/rfq-reminders.service';
 import {
   deliveryPatch, IncomingMessage, incomingText, PO_WHATSAPP_FAILED, PO_WHATSAPP_REPLY, RFQ_WHATSAPP_FAILED, RFQ_WHATSAPP_REPLY, StatusReport, webhookItems,
@@ -14,6 +15,7 @@ import { normalizePhone } from './whatsapp-transport';
 
 type Row = typeof outboundMessages.$inferSelect;
 /** The RFQ messages whose failed WhatsApp sends the email instead (the current app: invitation, reminder, deadline) */
+const NOTICES = ['po_hold_notice', 'po_resume_notice', 'po_hold_reminder', 'po_cancel_notice', 'po_delivery_reminder', 'rfq_withdrawn'];
 const RFQ_FALLBACK = [RFQ_INVITATION, RFQ_REMINDER_PURPOSE, RFQ_DEADLINE_PURPOSE];
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
 
@@ -87,6 +89,14 @@ export class WhatsAppWebhookService {
     return false;
   }
 
+  /** A WhatsApp Web message that failed for good: the email instead, by the same rules as a Meta failure */
+  async sendFailed(ctx: Ctx, event: StoredEvent): Promise<void> {
+    const id = str((event.payload as { messageId?: unknown }).messageId);
+    if (!id) return;
+    const [row] = await ctx.tx.select().from(outboundMessages).where(eq(outboundMessages.id, id)).limit(1);
+    if (row?.status === 'failed' && row.channel === 'whatsapp') await this.emailInstead(ctx, row);
+  }
+
   /**
    * A WhatsApp message Meta could not deliver, sent only there: the email instead, once (this runs only when the
    * message turns failed). RFQ: its RFQ, reminder or new deadline to a supplier still asked that has not answered,
@@ -105,6 +115,13 @@ export class WhatsAppWebhookService {
       const linkPath = await this.rfqReminders.liveLink(ctx, rfq.id, s.supplierId);
       if (!linkPath) return;
       await this.outbox.publish(ctx, { type: RFQ_WHATSAPP_FAILED, docType: RFQ, docId: rfq.id, payload: { number: rfq.number, supplierId: s.supplierId, linkPath, failedMessageId: row.id } });
+    }
+    // A hold, resume, reminder, cancel or withdrawal: the same notice by email, unless it went by email too
+    if (NOTICES.includes(row.purpose) && row.eventId) {
+      const [mailed] = await ctx.tx.select({ id: outboundMessages.id }).from(outboundMessages)
+        .where(and(eq(outboundMessages.eventId, row.eventId), eq(outboundMessages.partyId, row.partyId), eq(outboundMessages.channel, 'email'), eq(outboundMessages.purpose, row.purpose), inArray(outboundMessages.status, ['sent', 'queued']))).limit(1);
+      if (!mailed) await this.outbox.publish(ctx, { type: NOTICE_WHATSAPP_FAILED, docType: row.docType ?? undefined, docId: row.docId, payload: { eventId: row.eventId, failedMessageId: row.id } });
+      return;
     }
     if (row.docType === PO && row.purpose === PO_ORDER) {
       const po = await this.pos.get(ctx, row.docId);

@@ -255,6 +255,8 @@ export const suppliers = pgTable('suppliers', {
   whatsappNumber: text('whatsapp_number'),
   // { given, at, by }: messages on WhatsApp only with the supplier's consent
   whatsappConsent: jsonb('whatsapp_consent'),
+  // WhatsApp Web only: a group (its id, ending in the group suffix) that takes the supplier's messages instead of its number
+  whatsappGroupId: text('whatsapp_group_id'),
   // What they supply (item types), for choosing whom to ask in an RFQ
   itemTypes: text('item_types').array().notNull().default(sql`'{}'::text[]`),
   // material / tooling, at least one (every supplier before the roles: material)
