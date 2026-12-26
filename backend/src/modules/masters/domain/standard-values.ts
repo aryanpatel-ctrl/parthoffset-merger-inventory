@@ -173,6 +173,10 @@ export const BASELINE_REASONS: { kind: ReasonKind; code: string; label: string; 
   { kind: 'close_short', code: 'PAPER_SHORT', label: 'Paper finished', needsNote: true },
   { kind: 'close_short', code: 'CUSTOMER', label: 'Customer took less', needsNote: true },
   { kind: 'close_short', code: 'OTHER', label: 'Other', needsNote: true },
+  { kind: 'job_stop', code: 'CUSTOMER_CANCELLED', label: 'Customer cancelled the order', needsNote: false },
+  { kind: 'job_stop', code: 'DESIGN_CHANGED', label: 'Design or order changed', needsNote: false },
+  { kind: 'job_stop', code: 'QUALITY', label: 'Quality problem, made again', needsNote: true },
+  { kind: 'job_stop', code: 'OTHER', label: 'Other', needsNote: true },
   { kind: 'reprint', code: 'QC_REJECT', label: 'Rejected at QC', needsNote: false },
   { kind: 'reprint', code: 'CUSTOMER', label: 'Customer changed the artwork', needsNote: true },
   { kind: 'reprint', code: 'OTHER', label: 'Other', needsNote: true },
@@ -333,7 +337,7 @@ export const LISTED_REASONS: { kind: ReasonKind; code: string; label: string; ne
   { kind: 'record_cancel', code: 'RECREATING', label: "Recreating the record with correct details.", needsNote: false, appliesTo: ["default"] },
   { kind: 'record_cancel', code: 'CANCELLED_ORDER', label: "The order or transaction was cancelled.", needsNote: false, appliesTo: ["default"] },
   { kind: 'record_cancel', code: 'TESTING', label: "Record was created for testing purposes.", needsNote: false, appliesTo: ["default"] },
-  // Owner 2026-11-22: why finished goods are written off (Finished Goods Stock)
+  // Owner 2026-11-22: why finished goods are written off (Rejected Goods)
   { kind: 'fg_write_off', code: 'DAMAGED', label: "Damaged in store", needsNote: false, appliesTo: [] },
   { kind: 'fg_write_off', code: 'REJECTED', label: "Rejected at QC, not reworked", needsNote: false, appliesTo: [] },
   { kind: 'fg_write_off', code: 'OBSOLETE', label: "Obsolete artwork", needsNote: false, appliesTo: [] },

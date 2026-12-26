@@ -180,7 +180,16 @@ export class JobWorkService {
     const { machine, supplier } = await this.jobWorkerOf(ctx, input.machineId ?? planned, view.plantId, op.operation, op.label);
     const changeReason = textOf(input.changeReason, 'The reason', 500);
     if (planned && machine.id !== planned && (changeReason?.length ?? 0) < MIN_REASON) throw new DomainError(`Say why another job worker than the card's (at least ${MIN_REASON} characters)`, 422);
-    const quantity = input.quantity === undefined || input.quantity === null || input.quantity === '' ? Math.floor(f.ready) : Number(input.quantity);
+    // A challan not sent yet speaks for its sheets already (2026-12-26: the button pressed twice made two for all of them)
+    const drafts = (await ctx.tx.execute<{ number: string; quantity: string }>(sql`select d.number, j.quantity from job_work_orders j join documents d on d.id = j.id
+      where j.wo_id = ${view.id} and j.seq = ${seq} and d.status = 'draft' order by d.number`)).rows;
+    const drafted = drafts.reduce((n, d) => n + Number(d.quantity), 0);
+    const free = Math.floor(f.ready) - drafted;
+    const asked = input.quantity === undefined || input.quantity === null || input.quantity === '' ? null : Number(input.quantity);
+    if (drafted && f.ready > 0 && (free <= 0 || (asked !== null && asked > free)) && !(asked !== null && asked > f.ready)) {
+      throw new DomainError(`${drafts.map((d) => d.number).join(', ')} ${drafts.length === 1 ? 'is' : 'are'} not sent yet with ${drafted} ${op.inUnit}${free > 0 ? `: only ${free} more can go` : ''}. Send ${drafts.length === 1 ? 'it, or cancel it' : 'them, or cancel one'}`, 409);
+    }
+    const quantity = asked ?? free;
     if (!Number.isInteger(quantity) || quantity <= 0) throw new DomainError(f.ready > 0 ? `How many ${op.inUnit} go? A whole number above 0 (${f.ready} still to run)` : `Nothing of ${op.label} is still to run (${f.outside} ${op.inUnit} at job workers)`, 422);
     if (quantity > f.ready) throw new DomainError(`Only ${f.ready} ${op.inUnit} of ${op.label} ${f.ready === 1 ? 'is' : 'are'} still to run${f.outside ? ` (${f.outside} at job workers)` : ''}: this sends ${quantity}`, 422);
     const today = await this.today(ctx, view.id);

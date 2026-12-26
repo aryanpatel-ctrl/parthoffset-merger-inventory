@@ -11,7 +11,7 @@ import { SettingsService } from '../../core/settings/settings.service';
 import type { Ctx } from '../../db/db.service';
 import { qualified } from '../../db/sql-helpers';
 import {
-  documents, floorPeople, items, machines, operatorReports, reasons, scheduleSlots, shifts, stockBalances, storageLocations, toolReservations, tools, workOrderOutputMaterials, workOrderOutputs,
+  documents, floorPeople, items, machines, operatorJobs, operatorReports, reasons, scheduleSlots, shifts, stockBalances, storageLocations, toolReservations, tools, workOrderOutputMaterials, workOrderOutputs,
   workOrderRunPauses, workOrderRuns, workOrders,
 } from '../../db/schema';
 import { FloorPeopleService } from '../masters/floor-people.service';
@@ -259,6 +259,48 @@ export class ShopFloorService {
         return { seq: o.seq, label: o.label, outUnit: o.outUnit, forward: this.forwardOf(view, o.seq, runs, qc), status: runs.get(runKey(woId, o.seq))?.status ?? null, waitingQc: q ? q.pending + q.held + q.rework + q.rejected : 0 };
       }),
     };
+  }
+
+  /**
+   * What a job stopped now leaves unfinished between its operations (owner 2026-12-26): after each one, what it made
+   * and the next one did not use, waiting for QC or passed. Scrapped with the job; the last operation's own is received
+   */
+  async leftBetween(ctx: Ctx, woId: string) {
+    const { view, runs } = await this.finalOutput(ctx, woId);
+    const qc = await this.qcOf(ctx, view, runs);
+    const out: { seq: number; label: string; quantity: number; unit: string }[] = [];
+    for (const o of view.operations) {
+      const next = view.operations.filter((x) => x.after.includes(o.seq));
+      if (!next.length || !runs.get(runKey(woId, o.seq))) continue;
+      const q = qc.get(o.seq);
+      const used = Math.max(...next.map((x) => runs.get(runKey(woId, x.seq))?.input ?? 0));
+      const quantity = Math.max(0, Math.floor(this.forwardOf(view, o.seq, runs, qc) - used)) + (q ? q.pending + q.held + q.rework + q.rejected : 0);
+      if (quantity > 0) out.push({ seq: o.seq, label: o.label, quantity, unit: o.outUnit });
+    }
+    return out;
+  }
+
+  /** A stopped job off the floor: its open runs ended, its tools back, its places on the board and its operators' jobs given up */
+  async endAll(ctx: Ctx, woId: string, why: string, at: Date) {
+    const view = await this.workOrders.get(ctx, woId);
+    const runs = await runsOf(ctx, [woId]);
+    for (const op of view.operations) {
+      const run = runs.get(runKey(woId, op.seq));
+      if (!run || run.status === 'done') continue;
+      await ctx.tx.update(workOrderRunPauses).set({ resumedAt: new Date(), resumedBy: ctx.userId }).where(and(eq(workOrderRunPauses.runId, run.id), isNull(workOrderRunPauses.resumedAt)));
+      await ctx.tx.update(workOrderRuns).set({ status: 'done', finishedAt: at, finishedBy: ctx.userId, countDue: false }).where(eq(workOrderRuns.id, run.id));
+      const ids = this.toolIdsOf(view, op);
+      const out = ids.length ? await ctx.tx.select({ id: tools.id }).from(tools).where(and(inArray(tools.id, ids), eq(tools.condition, 'issued'), eq(tools.issuedDocId, woId))) : [];
+      for (const t of out) await this.tools.move(ctx, t.id, 'return', { uses: Math.max(1, Math.round(run.input)), note: `Back from ${view.number}, stopped` });
+    }
+    // The slots of what ran stay as history (their tools' reservations end); the rest come off the board
+    const slots = await ctx.tx.select({ id: scheduleSlots.id, seq: scheduleSlots.seq }).from(scheduleSlots).where(and(eq(scheduleSlots.woId, woId), eq(scheduleSlots.status, 'assigned')));
+    const ran = slots.filter((s) => runs.has(runKey(woId, s.seq))).map((s) => s.id);
+    if (ran.length) await ctx.tx.update(toolReservations).set({ status: 'released' }).where(and(inArray(toolReservations.slotId, ran), eq(toolReservations.status, 'active')));
+    const rest = slots.filter((s) => !ran.includes(s.id)).map((s) => s.id);
+    if (rest.length) await this.workOrders.dropSlots(ctx, woId, why, rest);
+    await ctx.tx.update(operatorJobs).set({ endedAt: new Date() }).where(and(eq(operatorJobs.woId, woId), isNull(operatorJobs.endedAt)));
+    await ctx.tx.update(operatorReports).set({ status: 'done', answeredBy: ctx.userId, answeredAt: new Date() }).where(and(eq(operatorReports.woId, woId), sql`${operatorReports.status} <> 'done'`));
   }
 
   /** The tools an operation needs, each ready or not (for job work: the die goes with it) */

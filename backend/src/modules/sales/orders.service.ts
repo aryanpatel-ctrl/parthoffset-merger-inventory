@@ -495,7 +495,7 @@ export class OrdersService {
   /**
    * Closed short by hand (owner 2026-11-22, the ERPNext check: a Sales Order's Close): a complete order the customer
    * needs no more of, with a reason (at least 5 characters); refused while a job for it is still in production (closed or
-   * stopped there first). What it has left in finished goods stays its own (Finished Goods Stock moves or writes it off);
+   * stopped there first). What it has left in finished goods stays its own (Rejected Goods decides what is in quarantine);
    * "Reopen for dispatch" undoes it
    */
   async closeShort(ctx: Ctx, id: string, reason: string) {

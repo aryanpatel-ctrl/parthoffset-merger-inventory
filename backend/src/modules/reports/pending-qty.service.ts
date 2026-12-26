@@ -9,6 +9,7 @@ import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { idOf } from '../../common/fields';
 import { pendingOf } from '../production/domain/production-rules';
+import { lostPieces } from '../production/lost-pieces-views';
 import { JobSheetService } from '../production/job-sheet.service';
 import {
   activeGroupsOf, ClosureEntry, matchesSearch, OrderQuantities, orderPendingOf, PendingGroup, pendingDisplayOf, pendingGroupsOf, PendingLine, PlannedEntry,
@@ -138,13 +139,14 @@ export class PendingQtyService {
     for (const r of rows.rows) pushTo(rowsOf, r.order_id, r);
     const closedOf = new Map<string, typeof closed.rows>();
     for (const c of closed.rows) pushTo(closedOf, c.order_id, c);
+    const lost = await lostPieces(ctx, ids);
     const out = empty;
     for (const o of orders) {
       out.quantities.set(o.id, { quantity: o.quantity, batchRequired: o.batch_required, batches: (batchesOf.get(o.id) ?? []).map((b) => ({ id: b.id, name: b.name, quantity: b.quantity })) });
       // An order in batches is planned per batch; one without, per row
       out.planned.set(o.id, (rowsOf.get(o.id) ?? []).filter((r) => r.in_batches === o.batch_required).map((r) => ({
         sheetId: r.sheet_id, sheetNumber: r.number, sheetStatus: r.status, sheetAt: new Date(r.created_at), jobCardNumbers: cardsOf.get(r.sheet_id) ?? [], batchId: r.batch_id,
-        productionQty: r.production_qty, completedQty: r.completed_qty,
+        productionQty: r.production_qty, completedQty: r.completed_qty, lostQty: r.batch_id ? lost.ofBatch(r.sheet_id, r.batch_id) : lost.ofRow(r.sheet_id, o.id),
       })));
       out.closures.set(o.id, (closedOf.get(o.id) ?? []).map((c) => ({
         id: c.id, sheetId: c.sheet_id, sheetNumber: c.number, jobCardNumbers: cardsOf.get(c.sheet_id) ?? [], batchId: c.batch_id, batchName: c.batch_name, orderQty: c.order_qty,
@@ -158,7 +160,8 @@ export class PendingQtyService {
   /** What is still to plan of each order (production's pendingOf per batch or for the order, Set to 0s counted): for the progress report */
   async stillToPlan(ctx: Ctx, orderIds: string[]): Promise<Map<string, number>> {
     const out = new Map<string, number>();
-    for (const line of await this.stillToPlanByLine(ctx, orderIds)) out.set(line.orderId, (out.get(line.orderId) ?? 0) + line.left);
+    // (Not what closed jobs lost: such an order stands at its dispatch, not back at its Job Sheet)
+    for (const line of await this.stillToPlanByLine(ctx, orderIds, false)) out.set(line.orderId, (out.get(line.orderId) ?? 0) + line.left);
     return out;
   }
 
@@ -166,7 +169,7 @@ export class PendingQtyService {
    * The same per line: an order without batches one line (batchId null), an order in batches one line per batch, each
    * with its quantity and what is still to plan of it (the Job Sheet form's artwork picker shows them)
    */
-  async stillToPlanByLine(ctx: Ctx, orderIds: string[]): Promise<{ orderId: string; batchId: string | null; quantity: number; left: number }[]> {
+  async stillToPlanByLine(ctx: Ctx, orderIds: string[], withLost = true): Promise<{ orderId: string; batchId: string | null; quantity: number; left: number }[]> {
     if (!orderIds.length) return [];
     const res = await ctx.tx.execute<{ order_id: string; batch_id: string | null; quantity: number; planned: string; closed: string }>(sql`
       select o.id as order_id, null::uuid as batch_id, o.quantity,
@@ -180,9 +183,20 @@ export class PendingQtyService {
                        join documents sd on sd.id = r.sheet_id where jb.batch_id = b.id and sd.status <> 'cancelled'), 0),
              coalesce((select sum(cl.pending_qty) from job_sheet_pending_closures cl where cl.order_id = b.order_id and cl.batch_id = b.id), 0)
       from order_batches b join orders_received o on o.id = b.order_id where b.order_id in ${orderIds} and o.batch_required`);
+    const lost = new Map<string, number>();
+    if (withLost) {
+      const by = await lostPieces(ctx, orderIds);
+      const sheets = await ctx.tx.execute<{ order_id: string; sheet_id: string; batch_id: string | null }>(sql`
+        select distinct r.order_id, r.sheet_id, b.batch_id from job_sheet_rows r join documents sd on sd.id = r.sheet_id join orders_received o on o.id = r.order_id
+        left join job_sheet_batches b on b.row_id = r.id and o.batch_required where r.order_id in ${orderIds} and sd.status <> 'cancelled'`);
+      for (const s of sheets.rows) {
+        const k = `${s.order_id}|${s.batch_id ?? ''}`;
+        lost.set(k, (lost.get(k) ?? 0) + (s.batch_id ? by.ofBatch(s.sheet_id, s.batch_id) : by.ofRow(s.sheet_id, s.order_id)));
+      }
+    }
     return res.rows.map((r) => ({
       orderId: r.order_id, batchId: r.batch_id, quantity: Number(r.quantity),
-      left: pendingOf(r.quantity, [{ productionQty: Number(r.planned), completedQty: 0 }], Number(r.closed)),
+      left: pendingOf(r.quantity, [{ productionQty: Number(r.planned), completedQty: 0, lostQty: lost.get(`${r.order_id}|${r.batch_id ?? ''}`) ?? 0 }], Number(r.closed)),
     }));
   }
 

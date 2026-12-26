@@ -13,6 +13,8 @@ export const REASON_KINDS = {
   qc_cause: 'QC rejection cause',
   extra_material: 'Why more material',
   close_short: 'Close short',
+  // Owner 2026-12-26: why a running job is stopped for good (Work Order › Stop job, 0356)
+  job_stop: 'Job stopped',
   reprint: 'Reprint',
   grn_reject: 'GRN QC reject',
   // Owner 2026-11-21: the lists that were typed in code, each now a kind of this master
@@ -31,7 +33,7 @@ export const REASON_KINDS = {
   die_drawing_change: 'Die drawing change',
   extra_plate: 'Extra plate',
   record_cancel: 'Cancel a record',
-  // Owner 2026-11-22: why finished goods are written off (Finished Goods Stock)
+  // Owner 2026-11-22: why finished goods are written off (Rejected Goods)
   fg_write_off: 'Finished goods write-off',
   // Owner 2026-11-22: why a customer sent pieces back (Customer Return)
   customer_return: 'Customer return',

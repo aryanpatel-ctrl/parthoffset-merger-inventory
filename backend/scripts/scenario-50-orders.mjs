@@ -31,7 +31,7 @@ if (DB.includes('uat')) throw new Error('The run writes: never the UAT database'
 if (ON_DEV && !(process.env.SCENARIO_DEV_BACKUP && fs.existsSync(process.env.SCENARIO_DEV_BACKUP))) throw new Error('The dev database only with its backup first: SCENARIO_DEV_BACKUP=<the dump>');
 const OUT = process.env.SCENARIO_OUT || '/tmp/scenario-50-orders';
 fs.mkdirSync(OUT, { recursive: true });
-const PORT = 4613;
+const PORT = Number(process.env.SCENARIO_PORT || 4613);
 // A run's own order and artwork numbers (another run on the same database names its own: SCENARIO_PREFIX)
 const PFX = process.env.SCENARIO_PREFIX || 'R50';
 const phase = process.argv[2] || 'all';
@@ -97,7 +97,8 @@ const svc = {
   mrs: get(`${M}stock/mr.service.js`, 'MrService'), issues: get(`${M}stock/material-issue.service.js`, 'MaterialIssueService'),
   ledger: get(`${M}stock/stock-ledger.service.js`, 'StockLedgerService'), transfers: get(`${M}stock/stock-transfer.service.js`, 'StockTransferService'),
   people: get(`${M}masters/floor-people.service.js`, 'FloorPeopleService'), machines: get(`${M}masters/machines.service.js`, 'MachinesService'),
-  dispatch: get(`${M}dispatch/dispatch.service.js`, 'DispatchService'), items: get(`${M}masters/items.service.js`, 'ItemsService'),
+  dispatch: get(`${M}dispatch/dispatch.service.js`, 'DispatchService'), delivery: get(`${M}dispatch/delivery.service.js`, 'DeliveryService'), returns: get(`${M}dispatch/customer-return.service.js`, 'CustomerReturnService'),
+  labels: get(`${M}dispatch/shipping-label.service.js`, 'ShippingLabelService'), coas: get(`${M}dispatch/certificate-of-analysis.service.js`, 'CertificateOfAnalysisService'), items: get(`${M}masters/items.service.js`, 'ItemsService'),
   options: get(`${M}masters/process-options.service.js`, 'ProcessOptionsService'),
   standards: get(`${M}masters/finish-standards.service.js`, 'FinishStandardsService'),
   rfqs: get(`${M}purchasing/rfq.service.js`, 'RfqService'), reviews: get(`${M}purchasing/quotation-review.service.js`, 'QuotationReviewService'),
@@ -119,7 +120,23 @@ const token = await svc.db.forTenant(tenantId, async (tx) => {
   return (await svc.auth.openSession(tx, tenantId, u)).accessToken;
 });
 const who = await svc.auth.principal(token);
-const asMe = (work) => svc.db.inContext({ tenantId, userId }, (ctx) => work(ctx, who));
+const asMeOnce = (work) => svc.db.inContext({ tenantId, userId }, (ctx) => work(ctx, who));
+// SCENARIO_TWICE=1 (owner 2026-12-26: every edge case): every action sent twice at the same moment, as a double click or two
+// people do; one may win or both may answer, but what they did is counted once (phase four checks it). A refusal that is not
+// in our own words (a deadlock, a unique key) is a gap
+const TWICE = process.env.SCENARIO_TWICE === '1';
+const READS = /\.(get|console|view|plan|figures|orderStatus|shortage|balance)\(/g;
+const asMe = !TWICE ? asMeOnce : async (work) => {
+  const both = await Promise.allSettled([asMeOnce(work), asMeOnce(work)]);
+  const src = work.toString().replace(/\s+/g, ' ');
+  const writes = /svc\.\w+\.\w+\(/.test(src.replace(READS, ''));
+  const ok = both.filter((x) => x.status === 'fulfilled');
+  for (const x of both.filter((b) => b.status === 'rejected')) if (!x.reason?.httpStatus && !/^(Waste|Receipt waste)/.test(x.reason?.message ?? '')) note('gap', `twice at once: not our own words: ${src.slice(0, 140)}`, String(x.reason?.cause?.message ?? x.reason?.message ?? x.reason).slice(0, 300));
+  if (writes) state.twice = { ...(state.twice ?? {}), [ok.length]: ((state.twice ?? {})[ok.length] ?? 0) + 1 };
+  if (writes && ok.length === 2) note('info', 'twice at once: both answered', src.slice(0, 200));
+  if (!ok.length) throw both[0].reason;
+  return ok[0].value;
+};
 const api = async (method, p, data) => {
   const r = await fetch(`http://localhost:${PORT}/admin${p}`, { method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'application/json' }, body: data === undefined ? undefined : JSON.stringify(data) });
   let body = null;
@@ -466,7 +483,8 @@ const stockPhase = async () => {
     const lines = await q(`select ml.id, ml.quantity::float8 as q, i.stock_uom as uom, i.name, i.item_type, i.attributes, i.id as item_id
       from mr_lines ml join items i on i.id = ml.item_id where ml.mr_id = $1 and i.item_type <> 'ink' order by ml.line_no`, [s.mrId]);
     const status = new Map((await asMe((ctx) => svc.wos.get(ctx, s.woId))).mr.lines.map((l) => [l.id, l.status]));
-    const toBuy = lines.filter((l) => status.get(l.id) !== 'Fully reserved');
+    // S05's paper was bought by its own scenario
+    const toBuy = lines.filter((l) => status.get(l.id) !== 'Fully reserved' && !(s.boughtShort && l.item_type === 'paper'));
     if (!toBuy.length) { s.bought = true; return; }
     for (const kind of ['paper', 'films']) {
       const mine = toBuy.filter((l) => l.item_type === kind);
@@ -674,11 +692,14 @@ const operators = async () => {
   // People an earlier run made are used again (their codes are one each)
   const known = new Map((await q(`select code, id from floor_people where code like 'R50-%'`)).map((r) => [r.code, r.id]));
   const kinds = (await q(`select code from operation_types where status = 1`)).map((r) => r.code);
+  // Found by the skill they were made for, never by the order the operations happen to be read in
+  const bySkill = new Map((await q(`select s.operation, min(p.id::text) as id from floor_person_skills s join floor_people p on p.id = s.person_id where p.code like 'R50-OP%' and p.status = 1 group by s.operation`)).map((r) => [r.operation, r.id]));
   const ms = await q(`select id, operation_kinds from machines where plant_id = $1 or plant_id is null`, [plantId]);
   const out = {};
   for (const [i, k] of kinds.entries()) {
     const wcs = ms.filter((m) => (m.operation_kinds ?? []).includes(k)).map((m) => m.id);
-    if (known.has(`R50-OP${i + 1}`)) { out[k] = known.get(`R50-OP${i + 1}`); continue; }
+    if (bySkill.has(k)) { out[k] = bySkill.get(k); continue; }
+    if (known.has(`R50-OP${i + 1}`)) { note('fail', `operator for ${k}: code R50-OP${i + 1} is another's`); continue; }
     const made = await step(`operator R50 Op ${i + 1} for ${k}`, () => asMe((ctx, me) => svc.people.create(ctx, me, { code: `R50-OP${i + 1}`, name: `R50 Operator ${i + 1}`, plantId, workCentreIds: wcs, skills: [{ operation: k }] })).then((x) => ({ id: x.id, summary: x.name })));
     if (made) out[k] = made.id;
   }
@@ -872,6 +893,7 @@ const runOperation = async (key, s, wo, op, ops, shiftId) => {
       return { summary: `${sent.number}: ${qty} ${op.inUnit} sent, ${r.received?.good ?? '?'} good back` };
     })());
   }
+  if (PHONE) return phoneRun(key, s, op, ops, label);
   if (!c.run) {
     const operatorId = ops[op.operation];
     const ok = await step(`${label} started${c.qc?.firstSheetAtStart ? ' (first sheet passed at Start)' : ''}`, () => asMe((ctx) => svc.floor.start(ctx, s.woId, op.seq, startInput(c, operatorId, shiftId, ops.qc))).then((x) => ({ summary: `${x.run?.status}${c.qc?.firstSheetAtStart ? `, first sheet ${x.qc?.firstSheet}` : ''}` })));
@@ -902,6 +924,222 @@ const runOperation = async (key, s, wo, op, ops, shiftId) => {
   }
   now = await asMe((ctx) => svc.floor.console(ctx, s.woId, op.seq));
   return step(`${label} finished`, () => asMe((ctx) => svc.floor.finish(ctx, s.woId, op.seq, now.inputLeft > 0 ? { reason: 'PAPER_SHORT', note: 'what is left counted as short' } : {})).then((x) => ({ summary: `${x.run?.good} good, ${x.run?.waste} waste` })));
+};
+
+// ── the operator's phone (SCENARIO_PHONE=1, owner 2026-12-26): every in-house operation is sent to its operator and done
+// through their own link on the running dev API, as the phone page does it; the supervisor's side through the screens' API.
+// Each order is a business situation of its own (BUSINESS); no operator here has a mobile number, so nothing goes on WhatsApp ──
+const PHONE = process.env.SCENARIO_PHONE === '1';
+const LIVE = process.env.SCENARIO_LIVE || 'http://localhost:4604';
+const { legacyId } = P('dist/compat/compat-ids.js');
+const http = async (method, url, body, headers = {}) => {
+  const r = await fetch(`${LIVE}${url}`, { method, headers: { 'Content-Type': 'application/json', ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (r.status >= 400 || j.status === false) throw new Error(`${r.status} ${j.code ?? j.errorCode ?? ''} ${j.message ?? ''}`.trim());
+  return j.data;
+};
+const boss = (method, url, body) => http(method, `/compat/admin${url}`, body, { Authorization: `Bearer ${token}` });
+const phoneOf = async (woId, seq) => {
+  const { url } = await boss('POST', `/shop-floor/${legacyId(woId)}/${seq}/operator/copy`, {});
+  const at = `/api/public${new URL(url).pathname}`;
+  const key = `${woId}.${seq}`;
+  return { url, key, page: () => http('GET', at), job: async () => (await http('GET', at)).jobs.find((j) => j.key === key) ?? null, press: (action, body = {}) => http('POST', `${at}/${action}`, { job: key, ...body }) };
+};
+let scan = 0;
+const newScan = () => `phone-${PFX}-${Date.now()}-${scan += 1}`;
+const giveTo = (woId, seq, personId) => boss('POST', `/shop-floor/${legacyId(woId)}/${seq}/operator/send`, { personId: legacyId(personId) });
+const must = (name, ok, detail) => note(ok ? 'ok' : 'gap', name, detail);
+/** A second operator of the same work, for the second shift */
+const relief = async (operation) => {
+  const code = `R50-S-${operation}`.slice(0, 20);
+  const [had] = await q('select id from floor_people where code = $1', [code]);
+  if (had) return had.id;
+  const wcs = (await q('select id from machines where $1 = any(operation_kinds) and (plant_id = $2 or plant_id is null)', [operation, plantId])).map((r) => r.id);
+  return (await asMe((ctx, me) => svc.people.create(ctx, me, { code, name: `R50 Second shift ${operation.replace(/_/g, ' ')}`, plantId, workCentreIds: wcs, skills: [{ operation }] }))).id;
+};
+const BUSINESS = {
+  R01: 'an ordinary order; a tea break; sent on one challan with R02',
+  R02: 'the press breaks down in the middle of the run',
+  R03: 'a bad first sheet, more sheets asked, a dirty plate, the shift changes',
+  R04: 'the customer wants part of it before the job is complete',
+  R05: 'the operator makes mistakes: wrong counts, double taps, Finish too early, a lost phone; a damaged plate',
+  R06: 'the customer puts the order on hold, then raises the quantity while it runs',
+  R07: 'an urgent order that must go before the others',
+  R08: 'the customer cancels after printing',
+};
+const phoneRun = async (key, s, op, ops, label) => {
+  const seq = op.seq;
+  const me = ops[op.operation];
+  const con = () => asMe((ctx) => svc.floor.console(ctx, s.woId, seq));
+  const firstOp = !op.after.length;
+  s.told ??= {};
+  const once = async (name, fn) => { if (s.told[`${seq}/${name}`]) return true; const ok = await step(`${label}: ${name}`, fn); if (ok) { s.told[`${seq}/${name}`] = 1; save(); } return ok; };
+  const story = async (when, fn) => { if (!s.told[`${seq}/${when}`]) { await fn(); s.told[`${seq}/${when}`] = 1; save(); } };
+  if (!s.told[`${seq}/sent`]) {
+    if (!(await step(`${label}: sent to the operator's phone`, async () => { const r = await giveTo(s.woId, seq, me); return { summary: r?.holder?.name ?? 'sent' }; }))) return false;
+    s.told[`${seq}/sent`] = 1; save();
+  }
+  // R10: its printing is done by hand on the phone page in a browser
+  if (key === 'R10' && firstOp && (await con()).run?.status !== 'done' && !(await con()).run?.operatorDoneAt) return false;
+  let ph = await phoneOf(s.woId, seq);
+  let job = await ph.job();
+  if (!job && (await con()).run?.status !== 'done' && !(await con()).run?.operatorDoneAt && !s.told[`${seq}/finished`]) { note('fail', `${label}: not on the phone`); return false; }
+  if (job) must(`${label}: the phone shows the job`, job.productName && job.process, `${job.number} ${job.process} on ${job.machine ?? 'hand'}, make ${job.outQty} ${job.outUnit}: ${job.state}`);
+  const points = (bad) => (job.firstSheet?.points ?? []).map((p, i) => ({ parameter: p.parameter, value: p.numeric ? String((Number(p.min ?? 0) + Number(p.max ?? 0)) / 2 || 1) : bad && i === 0 ? 'Fail' : 'Pass' }));
+
+  if (key === 'R05' && firstOp) await story('before start', async () => {
+    await refused(`${label}: Finish before Start`, () => ph.press('finish', { good: 10, waste: 0, scanId: newScan() }));
+    await refused(`${label}: a job that is not theirs`, () => ph.press('start', { job: `${state.orders.R01.woId}.1` }));
+    await refused(`${label}: a first sheet not answered`, () => ph.press('first-sheet', { points: [] }));
+  });
+  if (job && ['ready', 'first_sheet'].includes(job.state)) {
+    if (key === 'R03' && firstOp && job.firstSheet) {
+      if (!(await once('first sheet NOT OK', async () => { const r = await ph.press('first-sheet', { points: points(true) }); if (r.firstSheetResult !== 'rejected') throw new Error(r.firstSheetResult); return { summary: 'corrected and checked again' }; }))) return false;
+      must(`${label}: nothing runs on a bad first sheet`, !(await con()).run || (await con()).qc.firstSheet !== 'approved', 'not running');
+      job = await ph.job();
+    }
+    if (!(await step(`${label}: START on the phone${job.firstSheet ? ', first sheet OK' : ''}`, async () => {
+      // A double tap: started once
+      const both = await Promise.allSettled([1, 2].map(() => (job.firstSheet ? ph.press('first-sheet', { points: points(false) }) : ph.press('start'))));
+      if (!both.some((x) => x.status === 'fulfilled')) throw both[0].reason;
+      const j = await ph.job(); if (j.state !== 'running') throw new Error(`it is ${j.state}`);
+      return { summary: `running on ${j.machine ?? 'hand'}` };
+    }))) return false;
+  }
+  if (job?.state === 'wait') { note('fail', `${label}: the phone waits`, `${job.waits.join(', ')}: ${(await con()).startWhy.join(' | ')}`); return false; }
+
+  const R = op.outQty / op.inQty;
+  // A share of what is left counted as good and waste (1.5 % waste)
+  const make = async (share) => { const j = await ph.job(); const input = share === 1 ? j.inputLeft : Math.floor(j.inputLeft * share); const all = Math.floor(input * R + 1e-6); const waste = Math.floor(all * 0.015); return { good: all - waste, waste, scanId: newScan() }; };
+  const goodOf = async () => (await con()).run?.good ?? 0;
+  const pause = async (reason, share, words) => step(`${label}: PAUSE, ${words}`, async () => { const before = await goodOf(); const m = reason === 'BREAK' ? {} : await make(share); await ph.press('pause', { reason, ...m }); const after = await goodOf(); if (after - before !== (m.good ?? 0)) throw new Error(`${after - before} counted, ${m.good} typed`); return { summary: m.good === undefined ? 'no count asked' : `${m.good} good, ${m.waste} waste` }; });
+  const again = () => step(`${label}: START AGAIN`, async () => { await ph.press('resume'); let j = await ph.job(); let said = 'running';
+    // After a repair the first sheet is checked again
+    if (j.state === 'first_sheet') { job = j; await ph.press('first-sheet', { points: points(false) }); j = await ph.job(); said = 'first sheet checked again, running'; }
+    if (j.state !== 'running') throw new Error(j.state); return { summary: said }; });
+
+  if (key === 'R01' && firstOp) await story('tea', async () => { await pause('BREAK', 0, 'tea break'); await again(); });
+
+  if (key === 'R02' && firstOp) await story('breakdown', async () => {
+    await pause('NO_MATERIAL', 0.3, 'waiting for material, 30 % made'); await again();
+    await step(`${label}: MACHINE BROKEN on the phone`, async () => { await ph.press('machine'); const j = await ph.job(); if (j.state !== 'count' || !(await con()).downtime.open) throw new Error(`${j.state}, no breakdown entry`); return { summary: `${(await con()).downtime.open.number} opened, the count is asked` }; });
+    await refused(`${label}: started again while it is broken`, () => ph.press('resume'));
+    await step(`${label}: what was made before it broke counted`, async () => { const m = await make(0.3); await ph.press('count', m); return { summary: `${m.good} good, ${m.waste} waste` }; });
+    must(`${label}: the phone says the machine is being repaired`, (await ph.job()).blocked === 'machine', 'blocked');
+    const dt = (await con()).downtime.open;
+    for (const [action, words] of [['repair', 'Fitter called'], ['test', '20 test sheets'], ['fail', 'Ghosting on the test sheets'], ['test', '50 test sheets fine'], ['release', 'Back in service']]) await step(`${label}: maintenance: ${action}`, () => asMe((ctx) => svc.downtime.step(ctx, dt.id, action, { note: words })).then((x) => ({ summary: x.statusWord })));
+    must(`${label}: the phone lets them go on`, (await ph.job()).blocked === null, 'ready again');
+    await again();
+  });
+
+  if (key === 'R03' && firstOp) await story('hard run', async () => {
+    const m0 = (await ph.job()).materials.find((m) => m.store);
+    if (m0) {
+      await refused(`${label}: more than the whole plan asked`, () => ph.press('material', { material: m0.id, quantity: m0.planned + 1, reason: 'SPOILED' }));
+      await step(`${label}: HELP, 30 more ${m0.name} (sheets spoiled)`, async () => { const p = await ph.press('material', { material: m0.id, quantity: 30, reason: 'SPOILED' }); return { summary: p.jobs.find((j) => j.key === ph.key).asks.map((a) => a.status).join() }; });
+      await refused(`${label}: asked twice`, () => ph.press('material', { material: m0.id, quantity: 30, reason: 'SPOILED' }));
+      await step(`${label}: the supervisor approves, the store gives them`, () => asMe(async (ctx, who2) => {
+        const x = (await svc.floor.console(ctx, s.woId, seq)).material.extras.find((e) => e.status === 'asked');
+        const [it] = await q('select item_id from mr_lines where id = $1', [m0.id]);
+        await svc.ledger.post(ctx, { postingDate: day(0), reason: 'Opening: the extra sheets (order run)', lines: [{ movementType: 'opening', itemId: it.item_id, storageLocationId: await loc('store'), quantity: 30, rate: 10 }] });
+        await svc.floorMat.approve(ctx, s.woId, x.id, {});
+        const e = (await svc.floor.console(ctx, s.woId, seq)).material.extras.find((y) => y.id === x.id);
+        await svc.issues.issue(ctx, e.issue.id, who2);
+        return { summary: `${e.issue.number} issued` };
+      }));
+      must(`${label}: the phone says they are given`, (await ph.job()).asks.some((a) => a.given), JSON.stringify((await ph.job()).asks.map((a) => [a.status, a.given])));
+    }
+    const tool = (await ph.job()).tools[0];
+    if (tool) {
+      await step(`${label}: HELP, ${tool.label} problem`, async () => { await ph.press('tool', { tool: tool.id }); return { summary: (await ph.job()).state }; });
+      await step(`${label}: counted after the stop`, async () => { await ph.press('count', await make(0.4)); const j = await ph.job(); if (j.blocked !== 'tool') throw new Error(`${j.state} ${j.blocked}`); return { summary: 'waits for the plate' }; });
+      await refused(`${label}: started again before the supervisor answers`, () => ph.press('resume'));
+      const rep = async () => (await boss('GET', `/shop-floor/${legacyId(s.woId)}/${seq}/operator`)).reports.find((r) => r.kind === 'tool' && r.status !== 'done');
+      await step(`${label}: the supervisor says Ready (cleaned)`, async () => { await boss('POST', `/shop-floor/${legacyId(s.woId)}/${seq}/operator/reports/${(await rep()).id}`, { answer: 'ready' }); return { summary: 'answered' }; });
+      await again();
+    }
+    // Shift over: the second operator takes it
+    const second = await relief(op.operation);
+    await refused(`${label}: given to the second operator while the first still runs it`, () => giveTo(s.woId, seq, second));
+    await pause('SHIFT_OVER', 0.5, 'shift over');
+    const old = ph;
+    await step(`${label}: given to the second shift's operator`, async () => { await giveTo(s.woId, seq, second); ph = await phoneOf(s.woId, seq); if (await old.job()) throw new Error('still on the first phone'); if (!(await ph.job())) throw new Error('not on the second phone'); return { summary: (await ph.page()).name }; });
+    await refused(`${label}: the first operator presses on it still`, () => old.press('resume'));
+    await again();
+  });
+
+  if (key === 'R05' && firstOp) await story('mistakes', async () => {
+    const j = await ph.job();
+    const max = Math.floor(j.inputLeft * R);
+    for (const [words, body] of [['more than there is', { good: max + 1, waste: 0 }], ['a minus count', { good: -5, waste: 0 }], ['half a sheet', { good: 10.5, waste: 0 }]]) await refused(`${label}: PAUSE with ${words}`, () => ph.press('pause', { reason: 'NO_MATERIAL', ...body, scanId: newScan() }));
+    await refused(`${label}: PAUSE with no reason`, () => ph.press('pause', { good: 5, waste: 0, scanId: newScan() }));
+    await step(`${label}: the same count sent twice at once (a weak signal)`, async () => { const m = await make(0.5); await Promise.allSettled([1, 2, 3].map(() => ph.press('pause', { reason: 'NO_MATERIAL', ...m }))); const g = await goodOf(); if (g !== m.good) throw new Error(`${g} counted, must be ${m.good}`); return { summary: `${g} counted once` }; });
+    await again();
+    const tool = (await ph.job()).tools[0];
+    if (tool) {
+      await ph.press('tool', { tool: tool.id }); await ph.press('count', { good: 0, waste: 0, scanId: newScan() });
+      const at = `/shop-floor/${legacyId(s.woId)}/${seq}/operator`;
+      const rep = (await boss('GET', at)).reports.find((r) => r.kind === 'tool' && r.status !== 'done');
+      await step(`${label}: the ${tool.label} is damaged: out of use`, async () => { await boss('POST', `${at}/reports/${rep.id}`, { answer: 'damaged' }); const [x] = await q('select condition from tools where id = $1', [tool.id]); return { summary: x?.condition }; });
+      await refused(`${label}: said Ready while it is still damaged`, () => boss('POST', `${at}/reports/${rep.id}`, { answer: 'ready' }));
+      await step(`${label}: repaired, inspected, ready again`, async () => { await asMe(async (ctx) => { await svc.tools.move(ctx, tool.id, 'repaired', { note: 'Scratch cleaned' }); const c = (await svc.tools.get(ctx, tool.id)).condition; if (c === 'inspect') await svc.tools.move(ctx, tool.id, 'inspect_ok'); }); await boss('POST', `${at}/reports/${rep.id}`, { answer: 'ready' }); return { summary: (await ph.job()).state }; });
+      await again();
+    }
+    await step(`${label}: the phone is lost: its link stopped, a new one made`, async () => {
+      await boss('POST', `/shop-floor/${legacyId(s.woId)}/${seq}/operator/stop`, {});
+      const dead = await ph.page().then(() => false, (e) => /404/.test(e.message));
+      if (!dead) throw new Error('the old link still opens');
+      ph = await phoneOf(s.woId, seq); if (!(await ph.job())) throw new Error('not on the new link');
+      return { summary: 'the old link opens nothing' };
+    });
+    await step(`${label}: FINISH pressed too early, given back`, async () => {
+      await ph.press('finish', { good: 100, waste: 0, scanId: newScan(), reason: 'OTHER', leftOver: [] });
+      if (await ph.job()) throw new Error('still on the phone after Finish');
+      await boss('POST', `/shop-floor/${legacyId(s.woId)}/${seq}/operator/back`, {});
+      const b = await ph.job(); if (b?.state !== 'running') throw new Error(`back as ${b?.state}`);
+      return { summary: 'running again' };
+    });
+  });
+
+  if (key === 'R04' && op.operation === 'packing') await story('part first', async () => {
+    await pause('DAY_OVER', 0.4, 'day over, 40 % packed');
+    if (!(await qcLots(key, s, seq, ops.qc))) return;
+    await sendFinished(key, s, 'part before the job is complete');
+    await again();
+  });
+
+  // FINISH: the rest counted
+  if (await ph.job()) {
+    const ok = await step(`${label}: FINISH on the phone`, async () => {
+      const cancelled = key === 'R08' && firstOp;
+      const m = await make(cancelled ? 0.4 : 1);
+      const r = await ph.press('finish', { ...m, reason: cancelled ? 'OTHER' : 'PAPER_SHORT', leftOver: [] });
+      if (await ph.job()) throw new Error('still on the phone');
+      return { summary: `${m.good} good, ${m.waste} waste; ${r.finished === 'qc' ? 'with QC' : 'done'}` };
+    });
+    if (!ok) return false;
+  }
+  if (!(await qcLots(key, s, seq, ops.qc))) return false;
+  const end = await con();
+  if (end.run?.status !== 'done') { note('gap', `${label}: not done after QC`, `${end.run?.status}: ${end.finishWhy ?? ''} left ${end.inputLeft}`); return false; }
+  note('ok', `${label}: done`, `${end.run.good} good, ${end.run.waste} waste`);
+  if (key === 'R09' && firstOp) return false;
+  if (key === 'R06' && firstOp) await story('hold and raise', async () => {
+    await step(`${key}: the customer puts ${s.orderNumber} on hold`, () => asMe((ctx) => svc.orders.hold(ctx, s.orderId, 'Payment to be cleared first')).then(() => ({ summary: 'on hold; the floor goes on' })));
+  });
+  return true;
+};
+/** What is ready received, through Final QC, and sent */
+const sendFinished = async (key, s, words) => {
+  const order = await asMe((ctx) => svc.orders.get(ctx, s.orderId));
+  return step(`${key}: ${words}: received, Final QC, dispatched`, async () => {
+    await asMe((ctx) => svc.completion.receive(ctx, s.woId, { postingDate: day(0) }));
+    const v = await asMe((ctx) => svc.completion.view(ctx, s.woId));
+    for (const r of v.receipts.filter((x) => x.status === 'posted' && x.waitsQc)) await asMe((ctx) => svc.completion.finalQc(ctx, s.woId, r.id, { lines: r.lines.map((l) => ({ lineNo: l.lineNo, accepted: l.quantity, rejected: 0 })), note: 'Final QC' }));
+    const free = (await asMe((ctx) => svc.dispatch.figures(ctx, [s.orderId]))).fg(s.orderId);
+    const d = await asMe((ctx) => svc.dispatch.create(ctx, { clientId: order.clientId, challanNo: `${PFX}/${key}/${words.length}`, challanDate: day(0), vehicleNo: 'GJ01AB1234', lines: [{ orderId: s.orderId, dispatchQty: free }], dispatchNow: true }));
+    return { summary: `${free} pieces on ${d.number}; the work order is ${(await asMe((ctx) => svc.wos.get(ctx, s.woId))).status}` };
+  });
 };
 
 // ── replan: an operation put "by hand" that only job workers do (die cut, lamination, foil): unreleased, taken off, placed at the job worker, released ──
@@ -1455,6 +1693,238 @@ const endAttacks = async () => {
   s.endAttacked = true; save();
 };
 
+// ── dispatch, label, COA, delivery and customer return attacked on one closed work order's pieces; all undone at the end ──
+const dispatchAttacks = async () => {
+  const key = Object.keys(state.orders).find((k) => (!only || only.includes(k)) && state.orders[k].closed && !state.orders[k].dispatched && !state.orders[k].makeUpOf);
+  if (!key) { note('info', 'dispatch attacks: no closed work order with its pieces still here'); return; }
+  const s = state.orders[key];
+  const order = await asMe((ctx) => svc.orders.get(ctx, s.orderId));
+  const freeNow = async () => (await asMe((ctx) => svc.dispatch.figures(ctx, [s.orderId]))).fg(s.orderId);
+  const below0 = async () => Number((await q('select count(*) as n from stock_balances where quantity < 0'))[0].n);
+  const free = await freeNow();
+  const send = (n, qty, more = {}) => asMe((ctx) => svc.dispatch.create(ctx, { clientId: order.clientId, challanNo: `${PFX}X/${key}/${n}`, challanDate: day(0), lines: [{ orderId: s.orderId, dispatchQty: qty }], dispatchNow: true, ...more }));
+  const is = (name, got, must) => note(JSON.stringify(got) === JSON.stringify(must) ? 'ok' : 'gap', name, `${JSON.stringify(got)}${JSON.stringify(got) === JSON.stringify(must) ? '' : `, must be ${JSON.stringify(must)}`}`);
+  const raced = (all) => all.filter((x) => x.status === 'fulfilled').length;
+  const D = `${key} dispatch`;
+  for (const [n, bad] of [0, -5, 2.5, 'ten', 999999999].entries()) await refused(`${D} of ${bad} pieces`, () => send(`bad${n}`, bad));
+  await refused(`${D} dated 1,000 days ahead`, () => send('late', 10, { challanDate: day(1000) }));
+  // All the free pieces twice at once: one goes
+  const two = await Promise.allSettled([send('r1', free), send('r2', free)]);
+  is(`${D}: all ${free} pieces on two challans at the same moment: one goes`, raced(two), 1);
+  const first = two.find((x) => x.status === 'fulfilled').value;
+  is(`${D}: nothing left free`, await freeNow(), 0);
+  await refused(`${D}: one more piece when all went`, () => send('over', 1));
+  await asMe((ctx) => svc.dispatch.cancel(ctx, first.id, 'The attack test undone'));
+  is(`${D}: cancelled, its pieces are free again`, await freeNow(), free);
+  await refused(`${D}: cancelled twice`, () => asMe((ctx) => svc.dispatch.cancel(ctx, first.id, 'The attack test undone')));
+  const part = Math.floor(free / 2);
+  const d = await send('p1', part);
+  await refused(`${D}: the same challan number again`, () => send('p1', 1));
+  is(`${D}: part gone, the rest free`, await freeNow(), free - part);
+  // Labels: never more pieces than went on the challan, also when two are made at once
+  const line = d.lines[0].id;
+  const label = (quantity, dispatchLineId = line) => asMe((ctx) => svc.labels.create(ctx, { dispatchLineId, billingAddress: 'Test sender', shippingAddress: 'Test receiver', quantity, nos: quantity, bundle: 1, totalBoxes: 1 }));
+  await refused(`${key} label of ${part + 1} pieces on a challan of ${part}`, () => label(part + 1));
+  for (const bad of [0, -1, 1.5]) await refused(`${key} label of ${bad} pieces`, () => label(bad));
+  const labels = await Promise.allSettled([label(part), label(part)]);
+  is(`${key} label of all ${part} pieces made twice at the same moment: one is kept`, raced(labels), 1);
+  for (const l of labels.filter((x) => x.status === 'rejected')) note('info', 'the other label', l.reason.message);
+  await refused(`${key} label on a cancelled challan`, () => label(1, first.lines[0].id));
+  // Certificate: one a challan, also when saved twice at once
+  const coa = (dispatchId) => asMe((ctx) => svc.coas.save(ctx, { sobId: s.sobId, dispatchId, coaDate: day(0), challanNo: d.challanNo, quantity: `${part} PCS`, coaData: {} }, () => {}));
+  await refused(`${key} certificate for a cancelled challan`, () => coa(first.id));
+  const certs = await Promise.allSettled([coa(d.id), coa(d.id)]);
+  for (const c of certs.filter((x) => x.status === 'rejected')) note('gap', 'a certificate saved', c.reason.message);
+  is(`${key} certificate saved twice at the same moment: one certificate`, new Set(certs.filter((x) => x.value).map((x) => x.value.id)).size, 1);
+  // Delivered: once; never more damaged or short than went
+  const deliver = (o) => asMe((ctx) => svc.delivery.confirm(ctx, d.id, { receivedBy: 'Store keeper', ...o }));
+  await refused(`${key} delivered with nobody named`, () => deliver({ receivedBy: '' }));
+  await refused(`${key} delivered tomorrow`, () => deliver({ deliveredAt: day(1) }));
+  await refused(`${key} ${part + 1} damaged of ${part}`, () => deliver({ note: 'wet', lines: [{ lineId: line, damaged: part + 1 }] }));
+  await refused(`${key} damaged with no note`, () => deliver({ lines: [{ lineId: line, damaged: 1 }] }));
+  is(`${key} Delivered pressed twice at the same moment: once`, raced(await Promise.allSettled([deliver({}), deliver({})])), 1);
+  await refused(`${key} a delivered challan cancelled`, () => asMe((ctx) => svc.dispatch.cancel(ctx, d.id, 'The attack test undone')));
+  // Customer return: never more back than went, also at once
+  const back = (quantity) => asMe((ctx) => svc.returns.create(ctx, d.id, { reasonCode: 'QUALITY', note: 'Smudged', lines: [{ lineId: line, quantity }] }));
+  for (const bad of [0, -3, 1.5, part + 1]) await refused(`${key} customer return of ${bad} of ${part}`, () => back(bad));
+  const backs = await Promise.allSettled([back(part), back(part)]);
+  is(`${key} all ${part} pieces returned twice at the same moment: once`, raced(backs), 1);
+  is(`${key} returned pieces are in quarantine, not free to send`, await freeNow(), free - part);
+  const ret = backs.find((x) => x.status === 'fulfilled').value;
+  await asMe((ctx) => svc.returns.cancel(ctx, ret.id, 'The attack test undone'));
+  await asMe((ctx) => svc.delivery.undo(ctx, d.id, 'The attack test undone'));
+  // The challan cancelled with its certificate and label standing: what is left of them
+  const gone = await Promise.allSettled([asMe((ctx) => svc.dispatch.cancel(ctx, d.id, 'The attack test undone'))]);
+  const left = await asMe(async (ctx) => ({ coa: (await svc.coas.get(ctx, certs.find((x) => x.value).value.id)).status, label: (await svc.labels.get(ctx, labels.find((x) => x.value).value.id)).status }));
+  note(gone[0].status !== 'fulfilled' || left.coa !== 'cancelled' || left.label === 1 ? 'gap' : 'ok', `${key}: the challan cancelled with its certificate and label standing`, { challan: gone[0].reason?.message ?? 'cancelled', ...left });
+  is(`${key}: everything undone, the pieces are free as before`, await freeNow(), free);
+  is('stock below 0 anywhere', await below0(), 0);
+};
+
+const urgentPhase = async () => {
+  const s = state.orders.R07;
+  if (!s || s.urgent) return;
+  await step(`R07: ${s.woNumber} made urgent`, () => asMe((ctx) => svc.wos.update(ctx, s.woId, { priority: 'urgent' })).then((w) => ({ summary: w.priority })));
+  s.urgent = true; save();
+};
+const urgentCheck = async () => {
+  const mine = Object.values(state.orders).filter((s) => s.woNumber).map((s) => s.woNumber);
+  const list = (await boss('GET', '/shop-floor/work-orders?limit=100')).data ?? [];
+  const at = list.map((x) => x.number ?? x.woNumber).filter((n) => mine.includes(n));
+  must('the urgent order is first of these on the Shop Floor', at[0] === state.orders.R07.woNumber, at.join(', '));
+};
+
+// R06: resumed, the quantity raised while it runs; the extra on a second Job Sheet and Work Order of the same order
+const raisePhase = async () => {
+  const s = state.orders.R06;
+  if (!s || state.orders.R06B) return;
+  if ((await asMe((ctx) => svc.orders.get(ctx, s.orderId))).onHold !== false && !s.resumed && !(await step(`R06: ${s.orderNumber} resumed (paid)`, () => asMe((ctx) => svc.orders.resume(ctx, s.orderId, 'Paid')).then(() => ({ summary: 'resumed' }))))) return;
+  const was = await asMe((ctx) => svc.orders.get(ctx, s.orderId));
+  if (!(await step(`R06: the customer raises it ${was.quantity} → ${was.quantity + 1000} while ${s.woNumber} runs`, () => asMe((ctx) => svc.flow.updateQuantity(ctx, s.sobId, { quantity: was.quantity + 1000, reason: 'The customer needs 1,000 more' })).then(() => ({ summary: 'raised' }))))) return;
+  must(`R06: ${s.woNumber} keeps its own quantity`, (await asMe((ctx) => svc.wos.get(ctx, s.woId))).targetQty === was.quantity, `${was.quantity}`);
+  const made = await step('R06: a second Job Sheet for the 1,000', () => asMe(async (ctx) => {
+    const d = await svc.sheets.draftFromOrders(ctx, [s.orderId], s.orderNumber);
+    if (d.rows[0]?.productionQty !== 1000) throw new Error(`offers ${d.rows[0]?.productionQty}, must be 1000`);
+    const x = await svc.sheets.get(ctx, s.sheetId);
+    const js = await svc.sheets.create(ctx, { plantId, paperItemId: x.paperItemId, paperCut: x.paperCut, wastage: 0, jobSize: x.jobSize, frontImageUrl: x.frontImageUrl, backImageUrl: x.backImageUrl ?? undefined,
+      frontInkReadingId: x.frontInkReadingId ?? undefined, backInkReadingId: x.backInkReadingId ?? undefined, rows: [{ artworkId: s.artworkId, ups: x.rows[0].ups, productionQty: 1000 }] });
+    const done = await svc.sheets.complete(ctx, js.id);
+    return { id: js.id, number: done.number, summary: `${done.number}: ${done.sheetQuantity} sheets` };
+  }));
+  if (made) state.orders.R06B = { from: 'R06', orderId: s.orderId, orderNumber: s.orderNumber, sobId: s.sobId, sobNumber: s.sobNumber, artworkId: s.artworkId, artworkNumber: s.artworkNumber, sheetId: made.id, sheetNumber: made.number, makeUpOf: 'R06' };
+  save();
+};
+const sendNow = async (n, parts, more = {}) => {
+  const order = await asMe((ctx) => svc.orders.get(ctx, parts[0][0].orderId));
+  return asMe((ctx) => svc.dispatch.create(ctx, { clientId: order.clientId, challanNo: `${PFX}/${n}`, challanDate: day(0), vehicleNo: 'GJ01AB1234', transporter: 'Own vehicle', lines: parts.map(([s, dispatchQty]) => ({ orderId: s.orderId, dispatchQty })), dispatchNow: true, ...more }));
+};
+const freeOf = async (s) => (await asMe((ctx) => svc.dispatch.figures(ctx, [s.orderId]))).fg(s.orderId);
+// The customer's side of it: two orders on one challan with a label and a certificate each; short on delivery; a return
+const customerPhase = async () => {
+  const { R01: a, R02: b, R03: c, R05: e } = state.orders;
+  if (a?.closed && b?.closed && !a.dispatched) {
+    const qty = [await freeOf(a), await freeOf(b)];
+    const d = await step(`R01 + R02: both orders of the customer on one challan (${qty.join(' + ')})`, () => sendNow('ONE', [[a, qty[0]], [b, qty[1]]]).then((x) => ({ ...x, summary: `${x.number}: ${x.lines.length} lines` })));
+    if (d) {
+      a.dispatched = b.dispatched = true; save();
+      for (const [i, s] of [a, b].entries()) {
+        const line = d.lines.find((l) => l.orderId === s.orderId);
+        await step(`${['R01', 'R02'][i]}: its shipping label from the challan`, () => asMe(async (ctx) => { const f = await svc.labels.prefill(ctx, line.id); if (f.quantity !== qty[i]) throw new Error(`filled ${f.quantity}`); const l = await svc.labels.create(ctx, { dispatchLineId: line.id, billingAddress: f.billingAddress || 'Parth Offset', shippingAddress: f.shippingAddress || 'As per the order', quantity: f.quantity, nos: 100, bundle: 5, partialShipperHandling: 'separate' }); return { summary: `${l.totalBoxes} boxes` }; }));
+        await step(`${['R01', 'R02'][i]}: its own certificate for the same challan`, () => asMe(async (ctx) => { const w = await svc.coas.details(ctx, { dispatchId: d.id, sobId: s.sobId }); const x = await svc.coas.save(ctx, { sobId: s.sobId, dispatchId: d.id, coaDate: day(0), challanNo: d.challanNo, quantity: String(w.quantity ?? qty[i]), coaData: {} }, () => {}); return { summary: `${x.number}: ${w.quantity}, ${w.packing}` }; }));
+      }
+    }
+  }
+  if (e?.closed && !e.dispatched) {
+    const free = await freeOf(e);
+    const d = await step(`R05: ${free} dispatched`, () => sendNow('R05', [[e, free]]).then((x) => ({ ...x, summary: x.number })));
+    if (d) {
+      e.dispatched = true; save();
+      await step('R05: delivered 40 short, 10 damaged', () => asMe((ctx) => svc.delivery.confirm(ctx, d.id, { receivedBy: 'Store keeper', note: 'One bundle missing, one wet', lines: [{ lineId: d.lines[0].id, short: 40, damaged: 10 }] })).then(() => ({ summary: 'said on the delivery' })));
+      const st = await asMe((ctx) => svc.dispatch.orderStatus(ctx, e.orderId));
+      must('R05: the 40 short are owed again', st.pending === st.quantity - (free - 40) || st.dispatched === free - 40, JSON.stringify({ ordered: st.quantity ?? st.ordered, dispatched: st.dispatched, pending: st.pending, status: st.status }));
+    }
+  }
+  if (c?.closed && !c.dispatched) {
+    const free = await freeOf(c);
+    const d = await step(`R03: ${free} dispatched`, () => sendNow('R03', [[c, free]]).then((x) => ({ ...x, summary: x.number })));
+    if (d) {
+      c.dispatched = true; save();
+      const before = await asMe((ctx) => svc.dispatch.orderStatus(ctx, c.orderId));
+      await step('R03: the customer sends 100 back (quality complaint)', () => asMe((ctx) => svc.returns.create(ctx, d.id, { reasonCode: 'QUALITY', note: 'Coating scratched', lines: [{ lineId: d.lines[0].id, quantity: 100 }] })).then((r) => ({ summary: r.number })));
+      const st = await asMe((ctx) => svc.dispatch.orderStatus(ctx, c.orderId));
+      must('R03: the 100 are owed to the customer again', st.pending === before.pending + 100, `${before.pending} → ${st.pending} to go`);
+      must('R03: what came back can not be sent again as it is', (await freeOf(c)) === 0, `${await freeOf(c)} free`);
+    }
+  }
+};
+// R09: the customer cancels when it is printed already
+const cancelPhase = async () => {
+  const s = state.orders.R09;
+  if (!s?.woId || s.cancelTried) return;
+  const say = async (name, fn) => { try { const x = await fn(); note('info', name, `done: ${x?.status ?? ''}`); } catch (e) { note('info', name, e.message.slice(0, 400)); } };
+  await say(`R09: ${s.orderNumber} cancelled after printing`, () => asMe((ctx) => svc.flow.cancelOrder(ctx, s.orderId, 'The customer cancelled the order')));
+  await say(`R09: ${s.woNumber} cancelled after printing`, () => asMe((ctx) => svc.wos.cancel(ctx, s.woId, 'The customer cancelled the order')));
+  await say(`R09: ${s.woNumber} completed as it stands`, () => asMe((ctx) => svc.completion.complete(ctx, s.woId, { note: 'The customer cancelled' })));
+  await say(`R09: ${s.orderNumber} closed short`, () => asMe((ctx) => svc.orders.closeShort(ctx, s.orderId, 'The customer cancelled the order')));
+};
+
+// What is still owed after a short job, a short delivery and a return: what a new Job Sheet offers; the scrap way out of R09
+const owedPhase = async () => {
+  for (const key of ['R01', 'R02']) {
+    const s = state.orders[key];
+    if (s.labelled) continue;
+    const [line] = await q(`select l.id from dispatch_lines l where l.order_id = $1`, [s.orderId]);
+    if (await step(`${key}: its shipping label from the challan`, () => asMe(async (ctx) => { const f = await svc.labels.prefill(ctx, line.id); const x = await svc.labels.create(ctx, { dispatchLineId: line.id, billingAddress: f.billingAddress || 'Parth Offset', shippingAddress: f.shippingAddress || 'As per the order', quantity: f.quantity, nos: 100, bundle: 5, partialShipperHandling: 'separate' }); return { summary: `${f.quantity} in ${x.totalBoxes} boxes` }; }))) s.labelled = true;
+  }
+  for (const key of ['R05', 'R03']) {
+    const s = state.orders[key];
+    const st = await asMe((ctx) => svc.dispatch.orderStatus(ctx, s.orderId));
+    try { const d = await asMe((ctx) => svc.sheets.draftFromOrders(ctx, [s.orderId], s.orderNumber)); note('info', `${key}: ${st.pending} to go; a new Job Sheet offers`, d.rows[0].productionQty); } catch (e) { note('info', `${key}: ${st.pending} to go; a new Job Sheet`, e.message); }
+  }
+};
+const scrapPhase = async () => {
+  const s = state.orders.R09;
+  const ops = await operators();
+  const [day1] = await q(`select id from shifts where plant_id = $1 and name = 'Day'`, [plantId]);
+  for (const op of (await asMe((ctx) => svc.wos.get(ctx, s.woId))).operations.slice(1)) {
+    let c = await asMe((ctx) => svc.floor.console(ctx, s.woId, op.seq));
+    if (c.run?.status === 'done') continue;
+    if (!(await putOnFloor(`R09 scrapped`, s, op.seq, day1.id))) return;
+    const ok = await step(`R09: ${op.seq} ${op.label}: every sheet scrapped, finished`, async () => {
+      if (!c.run) await asMe((ctx) => svc.floor.start(ctx, s.woId, op.seq, startInput(c, ops[op.operation], day1.id, ops.qc)));
+      c = await asMe((ctx) => svc.floor.console(ctx, s.woId, op.seq));
+      const left = c.inputLeft;
+      await asMe((ctx) => svc.floor.record(ctx, s.woId, op.seq, { scanId: `scrap-${op.seq}`, good: 0, run: left }));
+      const x = await asMe((ctx) => svc.floor.finish(ctx, s.woId, op.seq, {}));
+      return { summary: `${left} in, ${x.run.good} good, ${x.run.waste} waste` };
+    });
+    if (!ok) return;
+  }
+};
+
+// The three builds of 2026-12-26 on the orders left stuck: R09 (its job stopped on its page) closed short; R03's return (60 good,
+// 25 of 30 reworked, 15 scrapped, decided on Rejected Goods) sent again; what R03 and R05 still owe on a new Job Sheet each
+const builtPhase = async () => {
+  const { R03: c, R05: e, R09: x } = state.orders;
+  const wo = await asMe((ctx) => svc.wos.get(ctx, x.woId));
+  must(`R09: ${x.woNumber} stopped and closed`, wo.status === 'closed' && !!wo.stopped, JSON.stringify(wo.stopped));
+  if (!x.shut && await step(`R09: ${x.orderNumber} closed short`, () => asMe((ctx) => svc.orders.closeShort(ctx, x.orderId, 'The customer cancelled the order')).then(() => ({ summary: 'closed' })))) { x.shut = true; save(); }
+  for (const [key, s] of [['R03', c], ['R05', e]]) {
+    const again = state.orders[`${key}B`];
+    if (again) {
+      // Made again: exactly what is owed goes (what was made over it stays in the store)
+      if (again.closed && !again.dispatched) {
+        const { pending } = await asMe((ctx) => svc.dispatch.orderStatus(ctx, s.orderId));
+        if (pending && await step(`${key}: the ${pending} still owed sent`, () => sendNow(`${key}-3`, [[s, pending]]).then((d) => ({ summary: d.number })))) {
+          again.dispatched = true;
+          const st = await asMe((ctx) => svc.dispatch.orderStatus(ctx, s.orderId));
+          must(`${key}: ${s.orderNumber} is sent in full`, st.pending === 0, `${st.pending} to go`);
+        }
+      }
+      continue;
+    }
+    if (!s.reopened && await step(`${key}: ${s.orderNumber} reopened for dispatch`, () => asMe((ctx) => svc.orders.reopenForDispatch(ctx, s.orderId, 'The customer wants the rest')).then(() => ({ summary: 'open' })))) { s.reopened = true; save(); }
+    if (key === 'R03' && !s.sentAgain) {
+      const free = await freeOf(s);
+      must('R03: 85 of the 100 returned are free to send', free === 85, `${free}`);
+      if (await step(`R03: the ${free} sent again`, () => sendNow('R03-2', [[s, free]]).then((d) => ({ summary: d.number })))) { s.sentAgain = true; save(); }
+    }
+    const st = await asMe((ctx) => svc.dispatch.orderStatus(ctx, s.orderId));
+    const made = await step(`${key}: a new Job Sheet for the pieces still owed`, () => asMe(async (ctx) => {
+      const d = await svc.sheets.draftFromOrders(ctx, [s.orderId], s.orderNumber);
+      const owed = d.rows[0]?.productionQty;
+      if (owed !== st.pending) throw new Error(`offers ${owed}, ${st.pending} are to go`);
+      const y = await svc.sheets.get(ctx, s.sheetId);
+      const js = await svc.sheets.create(ctx, { plantId, paperItemId: y.paperItemId, paperCut: y.paperCut, wastage: 20, jobSize: y.jobSize, frontImageUrl: y.frontImageUrl, backImageUrl: y.backImageUrl ?? undefined,
+        frontInkReadingId: y.frontInkReadingId ?? undefined, backInkReadingId: y.backInkReadingId ?? undefined, rows: [{ artworkId: s.artworkId, ups: y.rows[0].ups, productionQty: owed }] });
+      const done = await svc.sheets.complete(ctx, js.id);
+      return { id: js.id, number: done.number, summary: `${done.number}: ${owed} pieces, ${done.sheetQuantity} sheets` };
+    }));
+    if (made) state.orders[`${key}B`] = { from: key, orderId: s.orderId, orderNumber: s.orderNumber, sobId: s.sobId, sobNumber: s.sobNumber, artworkId: s.artworkId, artworkNumber: s.artworkNumber, sheetId: made.id, sheetNumber: made.number, makeUpOf: key };
+    save();
+  }
+};
+
 const report = async () => {
   const keys = Object.keys(state.orders);
   const reached = (k) => ['sheetId', 'planId', 'woId', 'scheduled', 'released', 'ran', 'received', 'closed', 'dispatched'].filter((f) => state.orders[k][f]).at(-1) ?? 'order';
@@ -1463,7 +1933,7 @@ const report = async () => {
   note('info', 'where each order stands', Object.fromEntries(Object.entries(by).map(([k, v]) => [k, v.length])));
 };
 
-const PHASES = { blanks: async () => { if (FOUR) await blanksPhase(); }, setup, orders, plans: plansPhase, fix: fixPhase, look, stock: stockPhase, tools: toolsPhase, schedule: schedulePhase, replan: replanPhase, floor: floorPhase, settle: settlePhase, finish: finishPhase, dispatch: dispatchPhase, scenarios, s05: s05Short, checks, attacks, endAttacks, four: async () => { if (FOUR) await fourCheck(); }, report };
+const PHASES = { built: async () => { if (PHONE) await builtPhase(); }, owed: async () => { if (PHONE) await owedPhase(); }, scrapped: async () => { if (PHONE) await scrapPhase(); }, raise: async () => { if (PHONE) await raisePhase(); }, customer: async () => { if (PHONE) await customerPhase(); }, cancelled: async () => { if (PHONE) await cancelPhase(); }, urgent: async () => { if (PHONE) await urgentPhase(); }, urgentCheck: async () => { if (PHONE) await urgentCheck(); }, blanks: async () => { if (FOUR) await blanksPhase(); }, setup, orders, plans: plansPhase, fix: fixPhase, look, stock: stockPhase, tools: toolsPhase, schedule: schedulePhase, replan: replanPhase, floor: floorPhase, settle: settlePhase, finish: finishPhase, dispatch: dispatchPhase, scenarios, s05: s05Short, checks, attacks, endAttacks, dispatchAttacks, four: async () => { if (FOUR || TWICE) await fourCheck(); }, report };
 try {
   for (const [name, fn] of Object.entries(PHASES)) if (phase === name || phase === 'all') await fn();
 } finally {

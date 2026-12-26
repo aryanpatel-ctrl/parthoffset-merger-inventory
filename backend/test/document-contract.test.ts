@@ -37,6 +37,7 @@ const STOCK_ONLY = 'nothing is made from it but its own stock posting, which its
 const CANCEL_WITHOUT_GUARD: Record<string, string> = {
   ADJ: STOCK_ONLY, STE: STOCK_ONLY, TRF: STOCK_ONLY, MI: STOCK_ONLY, DN: STOCK_ONLY,
   AUD: 'a stock audit has nothing made from it',
+  FGM: STOCK_ONLY,
   GRN: 'its own check (GrnService.cancelPosted): refused while its goods are issued, used or held or its return was dealt with; its draft return is cancelled with it',
   // Sales and dispatch: outside the inventory and manufacturing work of 2026-12-22, as they are
   CPO: 'sales (its Orders are made automatically: owner 2026-12-22, unchanged)',

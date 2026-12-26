@@ -15,6 +15,7 @@ import { OrgService } from '../src/core/org/org.service';
 import { SettingsService } from '../src/core/settings/settings.service';
 import { gstinCheckChar } from '../src/core/tax/gstin';
 import { Ctx, DbService } from '../src/db/db.service';
+import { CertificateOfAnalysisService } from '../src/modules/dispatch/certificate-of-analysis.service';
 import { DispatchService } from '../src/modules/dispatch/dispatch.service';
 import { ShippingLabelService } from '../src/modules/dispatch/shipping-label.service';
 import { CategoriesService } from '../src/modules/masters/categories.service';
@@ -237,6 +238,14 @@ describe('Certificate of Analysis', () => {
     expect((await as('admin').put(`/shipping-label/${first._id}`, { quantity: '2000' })).body.message).toBe('Only 1500 pieces of challan DC/COA/3B are without a label');
     // The first challan's stays its own
     expect((await coa(x.dispatch.id))[2]).toBe('3');
+    // The second challan cancelled: its certificate and labels go with it, the first challan's certificate stays
+    const certify = (dispatchId: string) => inT((ctx) => app.get(CertificateOfAnalysisService).save(ctx, { sobId: second.lines[0].sobId as string, dispatchId, coaDate: '2026-12-26', coaData: {} }, () => undefined));
+    const [kept, goes] = [await certify(x.dispatch.id), await certify(second.id)];
+    await inT((ctx) => app.get(DispatchService).cancel(ctx, second.id, 'the truck did not come'));
+    const after = await inT((ctx) => app.get(CertificateOfAnalysisService).get(ctx, goes.id));
+    expect([after.status, after.cancelReason]).toEqual(['cancelled', `${second.number} cancelled: the truck did not come`]);
+    expect((await inT((ctx) => app.get(CertificateOfAnalysisService).get(ctx, kept.id))).status).toBe('completed');
+    expect((await owner.query('select status, count(*)::int as n from shipping_labels where dispatch_id = $1 group by status', [second.id])).rows).toEqual([{ status: 2, n: 2 }]);
     expect(odd._id).toBeTruthy();
     await owner.query('update shipping_labels set status = 2 where dispatch_line_id is null');
   });

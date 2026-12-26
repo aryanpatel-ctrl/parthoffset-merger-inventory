@@ -23,7 +23,7 @@ export interface CustomerReturnInput { returnDate?: string | null; reasonCode?: 
  * a customer sent back against a dispatch, line by line (never more than the line sent, less what came back before),
  * with a reason (Reasons master, kind customer_return). They come into the plant's quarantine as their order's blocked
  * stock, in the batches they left in (the latest first), at the value they left with; from there they are released to
- * usable, reworked or written off (Finished Goods Stock). The order's dispatched figure counts them back: a closed order
+ * usable, reworked or written off (Manufacturing › Rejected Goods: FgDecisionService). The order's dispatched figure counts them back: a closed order
  * opens for dispatch again. Cancelled with a reason while the pieces are still there (the order follows again)
  */
 @Injectable()

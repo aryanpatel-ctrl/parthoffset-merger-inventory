@@ -12,15 +12,18 @@ import type { Ctx } from '../../db/db.service';
 import {
   documents, jobSheetRows, ordersReceived, products, workOrderReceiptLines, workOrderReceipts, workOrders,
 } from '../../db/schema';
+import { activeReasonsOf, reasonByCode } from '../masters/reason-views';
 import { ItemsService } from '../masters/items.service';
 import { MrService } from '../stock/mr.service';
 import { StockLedgerService } from '../stock/stock-ledger.service';
 import { FG_RECEIPT, FINAL_QC, WORK_ORDER } from './manufacturing-types';
 import { lineAdjustmentsOf, openJobWorkOf } from './shop-floor-reads';
+import { FloorMaterialService } from './floor-material.service';
 import { ShopFloorService } from './shop-floor.service';
 import { WorkOrderService } from './work-order.service';
 
 export interface ReceiveInput { quantity?: unknown; postingDate?: string | null }
+export interface StopInput { reason?: unknown; note?: unknown }
 export interface FinalQcInput { lines?: { lineNo?: unknown; accepted?: unknown; rejected?: unknown; reason?: unknown }[]; note?: unknown }
 
 const textOf = (v: unknown, what: string, max = 500): string | null => {
@@ -69,6 +72,10 @@ export const splitByUps = (rows: { ups: number }[], before: number[], total: num
  *   slip, nothing unused in its work in process (returned first); fewer pieces than the target say why. Its MR is closed
  *   (what was not issued is not needed: its holds go to the next job).
  * - Close: every receipt decided by Final QC. Nothing changes after.
+ * - Stop (owner 2026-12-26: a customer cancels a job half made): a released or running one with material issued, ended
+ *   where it is, with a reason: the material not used goes back to the store, what lies between the operations is
+ *   scrapped (kept on it), its runs, tools and places on the board are given up, its MR closes. Pieces already finished
+ *   are received first; it is closed at once when none of them waits for Final QC.
  */
 @Injectable()
 export class CompletionService {
@@ -82,6 +89,7 @@ export class CompletionService {
     private readonly mrs: MrService,
     private readonly settings: SettingsService,
     private readonly workOrders: WorkOrderService,
+    private readonly material: FloorMaterialService,
   ) {}
 
   private async lock(ctx: Ctx, woId: string) {
@@ -143,17 +151,39 @@ export class CompletionService {
       target: view.targetQty, receipts, reconciliation, receiveWhy,
       // Short by QC's scrap (owner 2026-12-26): what is still to settle, the make-up work orders, Make up / Close short's why
       shortage: await this.workOrders.shortage(ctx, woId),
+      stop: await this.stopOf(ctx, view, { available, waitingLast: last.reduce((t, o) => t + o.waitingQc, 0), reconciliation }),
       completeWhy: status !== 'running' ? (status === 'completed' || status === 'closed' ? `It is ${status} already` : 'Once it runs on the shop floor') : (await this.completeWhy(ctx, view, { done, available, received })).join('\n') || null,
       closeWhy: status !== 'completed' ? (status === 'closed' ? 'It is closed already' : 'Once it is completed') : waitingQc.length ? `Final QC first: ${waitingQc.map((r) => r.number).join(', ')}` : null,
     };
   }
 
-  /** What still keeps a running work order from completing, in words (each its own line) */
-  private async completeWhy(ctx: Ctx, view: Awaited<ReturnType<ShopFloorService['finalOutput']>>['view'], f: { done: boolean; available: number; received: number }) {
+  /**
+   * Stop job as its page shows it: null when it does not apply (nothing issued yet: it is cancelled; made already), else
+   * why it can't be stopped now, the material that goes back, what is scrapped, and the reasons
+   */
+  private async stopOf(ctx: Ctx, view: Awaited<ReturnType<ShopFloorService['finalOutput']>>['view'], f: { available: number; waitingLast: number; reconciliation: Awaited<ReturnType<CompletionService['reconciliation']>> }) {
+    if (!['released', 'running'].includes(view.status) || !(view.operations.some((o) => o.run) || view.mr?.lines.some((l) => l.issuedQty > 0))) return null;
     const out: string[] = [];
-    const open = view.operations.filter((o) => o.state !== 'Done');
-    if (open.length) out.push(`Finish ${open.map((o) => `${o.seq} ${o.label}`).join(', ')} first`);
     if (f.available > 0) out.push(`${f.available} pieces are ready and not received: receive them first`);
+    if (f.waitingLast > 0) out.push(`${f.waitingLast} finished pieces wait for QC: check them first`);
+    out.push(...await this.openWork(ctx, view));
+    for (const o of view.operations) if (o.run?.countDue) out.push(`${o.label}: count what was made before it stopped`);
+    // Its store material not used, a line's own (two lines may ask the same item)
+    const left = new Map<string, number>();
+    const material = (view.mr?.lines ?? []).filter((l) => !l.atFloor).flatMap((l) => {
+      const r = f.reconciliation.find((x) => x.mrLineId === l.id);
+      if (!r) return [];
+      const there = left.get(l.itemId) ?? r.inWip;
+      const quantity = roundTo(Math.max(0, Math.min(there, l.issuedQty - r.used - r.lost)), 3);
+      left.set(l.itemId, roundTo(there - quantity, 3));
+      return quantity > 0 ? [{ mrLineId: l.id, seq: l.stepSeq, itemName: l.itemName, quantity, uom: l.uom }] : [];
+    });
+    return { why: out.join('\n') || null, material, scrap: await this.floor.leftBetween(ctx, view.id), reasons: await activeReasonsOf(ctx, 'job_stop') };
+  }
+
+  /** What is still open around its operations: job work out or drafted, issue slips, asks, a handover difference */
+  private async openWork(ctx: Ctx, view: Awaited<ReturnType<ShopFloorService['finalOutput']>>['view']) {
+    const out: string[] = [];
     for (const o of view.operations) {
       const jw = await openJobWorkOf(ctx, view.id, o.seq);
       if (jw.length) out.push(`${jw.map((j) => j.number ?? 'A draft job work order').join(', ')} still open (${o.label})`);
@@ -164,6 +194,16 @@ export class CompletionService {
     if (asked) out.push(`${asked} extra material ask${asked === 1 ? '' : 's'} still wait${asked === 1 ? 's' : ''} for approval`);
     const disputed = (await ctx.tx.execute<{ n: number }>(sql`select count(*)::int as n from work_order_handovers where wo_id = ${view.id} and status = 'open'`)).rows[0].n;
     if (disputed) out.push('A shift handover difference is still open');
+    return out;
+  }
+
+  /** What still keeps a running work order from completing, in words (each its own line) */
+  private async completeWhy(ctx: Ctx, view: Awaited<ReturnType<ShopFloorService['finalOutput']>>['view'], f: { done: boolean; available: number; received: number }) {
+    const out: string[] = [];
+    const open = view.operations.filter((o) => o.state !== 'Done');
+    if (open.length) out.push(`Finish ${open.map((o) => `${o.seq} ${o.label}`).join(', ')} first`);
+    if (f.available > 0) out.push(`${f.available} pieces are ready and not received: receive them first`);
+    out.push(...await this.openWork(ctx, view));
     // QC's scrap (owner 2026-12-26): made up by a make-up work order or closed short with a reason first
     const short = await this.workOrders.shortage(ctx, view.id);
     if (short.lines.length) out.push(`${short.pieces} ${short.unit} short by QC scrap (${short.lines.map((l) => `${l.scrap} ${l.unit} at ${l.seq} ${l.label}`).join(', ')}): make it up or close it short first`);
@@ -336,6 +376,34 @@ export class CompletionService {
     const { view } = await this.floor.finalOutput(ctx, woId);
     if (view.mr && view.mr.status === 'approved') await this.mrs.close(ctx, view.mr.id, `${wo.label} completed: what was not issued is not needed`);
     return this.view(ctx, woId);
+  }
+
+  /** Stopped for good (owner 2026-12-26), with a reason (Master › Reasons › Job stopped): as the class says */
+  async stop(ctx: Ctx, woId: string, input: StopInput) {
+    await this.lock(ctx, woId);
+    const v = await this.view(ctx, woId);
+    const wo = await this.docs.get(ctx, woId);
+    if (!v.stop) throw new DomainError(['completed', 'closed', 'cancelled'].includes(wo.status) ? `${wo.label} is ${wo.status} already` : `Nothing is issued to ${wo.label} yet: cancel it`, 409);
+    if (v.stop.why) throw new DomainError(v.stop.why.split('\n').join('; '), 409);
+    const r = await reasonByCode(ctx, 'job_stop', typeof input.reason === 'string' ? input.reason : null);
+    if (!r) throw new DomainError('Why is the job stopped? Choose a reason (Master › Reasons › Job stopped)', 422);
+    if (!r.active) throw new DomainError(`"${r.label}" is turned off (Master › Reasons)`, 422);
+    const note = textOf(input.note, 'The note', 400);
+    if (r.needsNote && !note) throw new DomainError(`"${r.label}" needs a note: say what happened`, 422);
+    const why = `${r.label}${note ? `: ${note}` : ''}`;
+    for (const m of v.stop.material) {
+      await this.material.returnUnused(ctx, woId, m.seq as number, { lines: [{ mrLineId: m.mrLineId, quantity: m.quantity, returnTo: 'stock', reason: `Job stopped: ${why}`.slice(0, 500) }] });
+    }
+    const at = new Date();
+    await this.floor.endAll(ctx, woId, `Job stopped: ${why}`, at);
+    await ctx.tx.update(workOrders).set({
+      stoppedAt: at, stoppedBy: ctx.userId, stopReasonId: r.id, stopNote: note, stopScrap: v.stop.scrap, completedAt: at, completedBy: ctx.userId, updatedAt: new Date(),
+    }).where(eq(workOrders.id, woId));
+    await this.docs.transition(ctx, { id: woId, action: 'stop', reason: `Job stopped: ${why}` });
+    const { view } = await this.floor.finalOutput(ctx, woId);
+    if (view.mr && view.mr.status === 'approved') await this.mrs.close(ctx, view.mr.id, `${wo.label} stopped: what was not issued is not needed`);
+    // Nothing of it waits for Final QC: there is nothing left to do on it
+    return (await this.view(ctx, woId)).closeWhy ? this.view(ctx, woId) : this.close(ctx, woId);
   }
 
   /** Closed once every receipt is decided by Final QC */

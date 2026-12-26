@@ -63,10 +63,14 @@ export default function WorkOrderDoc() {
   useEffect(() => { setJob(null); apiClient.get(`/work-order/${id}/details`).then((res) => setJob(res.data)).catch(() => setJob(null)); }, [id]);
   const ends = ["running", "completed", "closed"].includes(wo?.status);
   const loadFin = useCallback(() => apiClient.get(`/work-order/${id}/completion`).then((res) => setFin(res.data)).catch(() => setFin(null)), [id]);
-  useEffect(() => { if (ends) loadFin(); }, [ends, loadFin]);
+  // (Released too: with material issued to it, it may be stopped)
+  const mayStop = ends || wo?.status === "released";
+  useEffect(() => { if (mayStop) loadFin(); }, [mayStop, loadFin]);
 
   const created = wo?.status === "created";
   const mayChange = created && hasPermission("jobcardgenerate_update");
+  // The priority alone until it is made: a customer calls when the job is on its way
+  const mayPriority = ["created", "material_pending", "ready_to_schedule", "released", "running"].includes(wo?.status) && hasPermission("jobcardgenerate_update");
   const dirty = useMemo(() => !!wo && (edit.needBy !== (wo.needBy || "") || edit.needByReason !== (wo.needByReason || "") || edit.priority !== wo.priority || edit.notes !== (wo.notes || "")), [wo, edit]);
 
   if (wo === false) return <Text p={4} fontSize="sm">This Work Order could not be read.</Text>;
@@ -74,7 +78,7 @@ export default function WorkOrderDoc() {
 
   const otherDate = edit.needBy && edit.needBy !== wo.needByProposed;
   const save = async () => {
-    const res = await act(() => apiClient.put(`/work-order/${id}`, { needBy: edit.needBy, needByReason: otherDate ? edit.needByReason : null, priority: edit.priority, notes: edit.notes }), `${wo.number} saved`, "Not saved");
+    const res = await act(() => apiClient.put(`/work-order/${id}`, mayChange ? { needBy: edit.needBy, needByReason: otherDate ? edit.needByReason : null, priority: edit.priority, notes: edit.notes } : { priority: edit.priority }), `${wo.number} saved`, "Not saved");
     if (res?.data) take(res.data);
   };
   const sendMr = async () => {
@@ -121,7 +125,9 @@ export default function WorkOrderDoc() {
         </HStack>
         <SectionLayout>
           <SimpleGrid columns={{ base: 1, sm: 2, md: 3, lg: 5 }} spacing={5} w="100%" mt={2}>
-            <FormControl><CustomFormLabel>Work Order</CustomFormLabel><HStack><CustomInput value={wo.number} isReadOnly /><Box flexShrink={0}><StatusBadge tabs={WO_TABS} status={wo.status} /></Box></HStack></FormControl>
+            <FormControl><CustomFormLabel>Work Order</CustomFormLabel><HStack><CustomInput value={wo.number} isReadOnly /><Box flexShrink={0}><StatusBadge tabs={WO_TABS} status={wo.status} label={wo.stopped ? "Stopped" : undefined} /></Box></HStack></FormControl>
+            {wo.stopped && <FormControl><CustomFormLabel>Why stopped</CustomFormLabel><CustomInput value={[wo.stopped.reason, wo.stopped.note].filter(Boolean).join(": ")} title={[wo.stopped.reason, wo.stopped.note].filter(Boolean).join(": ")} isReadOnly aria-label="Why stopped" /></FormControl>}
+            {wo.stopped?.scrap?.length > 0 && <FormControl><CustomFormLabel>Scrapped with it</CustomFormLabel><CustomInput value={wo.stopped.scrap.map((s) => `${n(s.quantity)} ${s.unit} after ${s.label}`).join(", ")} isReadOnly aria-label="Scrapped with it" /></FormControl>}
             <FormControl><CustomFormLabel>Job Plan</CustomFormLabel>
               <Link fontSize="0.8rem" color="blue.500" onClick={() => navigate(`/admin/job-plan/view/${wo.jobPlanId}`)} data-testid="wo-job-plan">{wo.jobPlanNumber}</Link></FormControl>
             <FormControl><CustomFormLabel>Job Sheet</CustomFormLabel>
@@ -143,7 +149,7 @@ export default function WorkOrderDoc() {
               <CustomInput type="date" value={edit.needBy} max={wo.dueDate} isReadOnly={!mayChange} onChange={(e) => setEdit((x) => ({ ...x, needBy: e.target.value }))} data-testid="wo-need-by" aria-label="Material needed by" />
             </FormControl>
             <FormControl><CustomFormLabel>Priority</CustomFormLabel>
-              {mayChange ? (
+              {mayPriority ? (
                 <Select size="sm" fontSize="0.8rem" value={edit.priority} onChange={(e) => setEdit((x) => ({ ...x, priority: e.target.value }))} aria-label="Priority">
                   {Object.entries(PRIORITY_WORDS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
                 </Select>
@@ -332,7 +338,7 @@ export default function WorkOrderDoc() {
       <ButtonsLayout>
         <PrintJob endpoint={`/work-order/${id}/pdf`} fileName={`${wo.number}.pdf`} />
         <JobWholeButton path={`/work-order/${id}`} />
-        {mayChange && <CustomButton onClick={save} isLoading={busy} isDisabled={!dirty} style={btn} data-testid="wo-save">Save</CustomButton>}
+        {mayPriority && <CustomButton onClick={save} isLoading={busy} isDisabled={!dirty} style={btn} data-testid="wo-save">Save</CustomButton>}
         {created && mrDraft && (
           <Tooltip label={sendWhy} isDisabled={!sendWhy} shouldWrapChildren hasArrow>
             <CustomButton onClick={sendMr} isLoading={busy} isDisabled={!!sendWhy} style={btn} data-testid="wo-send-mr">Send MR to procurement</CustomButton>
@@ -384,7 +390,16 @@ export default function WorkOrderDoc() {
             <CustomButton onClick={makeMr} isLoading={busy} isDisabled={!!sendWhy} style={btn} data-testid="wo-make-mr">Make MR</CustomButton>
           </Tooltip>
         )}
-        {!["cancelled", "completed", "closed"].includes(wo.status) && hasPermission("jobcardgenerate_delete") && <CustomButton designType={3} onClick={() => setCancelAsk(true)} style={btn}>Cancel work order</CustomButton>}
+        {/* Stopped for good while it is made (owner 2026-12-26: the customer cancels); one with nothing issued yet is cancelled */}
+        {onFloor && fin?.stop && (() => {
+          const why = fin.stop.why || may("workOrder_complete");
+          return (
+            <Tooltip label={<Box whiteSpace="pre-line">{why}</Box>} isDisabled={!why} shouldWrapChildren hasArrow>
+              <CustomButton designType={3} onClick={() => { setMu({ pieces: "", reason: "" }); setFinAsk({ kind: "stop" }); }} isDisabled={!!why} style={btn} data-testid="wo-stop">Stop job</CustomButton>
+            </Tooltip>
+          );
+        })()}
+        {!["running", "cancelled", "completed", "closed"].includes(wo.status) && !fin?.stop && hasPermission("jobcardgenerate_delete") && <CustomButton designType={3} onClick={() => setCancelAsk(true)} style={btn}>Cancel work order</CustomButton>}
         <CustomButton designType={3} onClick={() => navigate(-1)} style={btn}>Close</CustomButton>
       </ButtonsLayout>
 
@@ -506,6 +521,30 @@ export default function WorkOrderDoc() {
           <Select size="sm" fontSize="0.8rem" value={mu.reason} onChange={(e) => setMu((x) => ({ ...x, reason: e.target.value }))} aria-label="Why not made up" data-testid="wo-close-short-reason">
             <option value="">Choose</option>
             {(fin?.shortage?.closeShortReasons || []).map((r) => <option key={r.code} value={r.code}>{r.label}</option>)}
+          </Select></FormControl>
+      </ReasonDialog>
+
+      <ReasonDialog
+        isOpen={finAsk?.kind === "stop"}
+        title={`Stop ${wo.number}?`}
+        prompt={null}
+        placeholder="Note"
+        confirmLabel="Stop job"
+        minLength={0}
+        validate={() => (!mu.reason ? "Why is the job stopped? Choose a reason" : "")}
+        onClose={() => setFinAsk(null)}
+        onConfirm={(note) => finish("stop", { reason: mu.reason, note: note || undefined }, `${wo.number} stopped`)}
+      >
+        <Table size="sm" mb={2} data-testid="wo-stop-what">
+          <Tbody>
+            {(fin?.stop?.material || []).map((m) => <Tr key={m.mrLineId}><Td {...td}>Back to the store</Td><Td {...td}>{`${m.itemName}: ${n(m.quantity)} ${m.uom}`}</Td></Tr>)}
+            {(fin?.stop?.scrap || []).map((s) => <Tr key={s.seq}><Td {...td}>Scrapped</Td><Td {...td}>{`${n(s.quantity)} ${s.unit} after ${s.label}`}</Td></Tr>)}
+          </Tbody>
+        </Table>
+        <FormControl mb={2}><CustomFormLabel>Why</CustomFormLabel>
+          <Select size="sm" fontSize="0.8rem" value={mu.reason} onChange={(e) => setMu((x) => ({ ...x, reason: e.target.value }))} aria-label="Why the job is stopped" data-testid="wo-stop-reason">
+            <option value="">Choose</option>
+            {(fin?.stop?.reasons || []).map((r) => <option key={r.code} value={r.code}>{r.label}</option>)}
           </Select></FormControl>
       </ReasonDialog>
 

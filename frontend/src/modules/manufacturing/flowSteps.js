@@ -17,6 +17,7 @@ export const MANUFACTURING_STEPS = [
   { name: "In-process QC", link: "/manufacturing/in-process-qc", built: true, step: 6, does: "Check each operation's output before it moves to the next step." },
   { name: "Job Work", link: "/manufacturing/job-work", built: true, step: 7, does: "Operations sent to a job worker: the challan out and the receipt back." },
   { name: "Downtime", link: "/manufacturing/downtime", built: true, step: 8, does: "Why a machine stopped, how long, and what it held up." },
+  { name: "Rejected Goods", link: "/manufacturing/rejected-goods", built: true, step: 9, does: "Finished pieces a customer sent back or Final QC rejected: good again, rework or scrap." },
 ];
 
 export const manufacturingLink = (s) => s.link || `/manufacturing/${s.slug}`;

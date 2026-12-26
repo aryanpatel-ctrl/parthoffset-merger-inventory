@@ -165,6 +165,12 @@ export const workOrders = pgTable('work_orders', {
   /** Closed: every finished goods receipt decided by Final QC; nothing changes after */
   closedAt: timestamp('closed_at', { withTimezone: true }),
   closedBy: uuid('closed_by'),
+  /** Stopped for good before every operation was done (owner 2026-12-26, migration 0356): why, and what was scrapped with it */
+  stoppedAt: timestamp('stopped_at', { withTimezone: true }),
+  stoppedBy: uuid('stopped_by'),
+  stopReasonId: uuid('stop_reason_id'),
+  stopNote: text('stop_note'),
+  stopScrap: jsonb('stop_scrap').notNull().default([]).$type<{ seq: number; label: string; quantity: number; unit: string }[]>(),
   /** A make-up work order (0347): the one whose QC scrap it makes up (same plan and job, its own target and MR) */
   makeUpOf: uuid('make_up_of'),
   createdBy: uuid('created_by'),
@@ -177,6 +183,9 @@ export const workOrders = pgTable('work_orders', {
   // Once a plan; a make-up work order (0347) is besides it
   uniqueIndex('work_orders_one_live').on(t.tenantId, t.jobPlanId).where(sql`${t.cancelledAt} is null and ${t.makeUpOf} is null`),
   index('work_orders_make_up_fk_idx').on(t.tenantId, t.makeUpOf),
+  index('work_orders_stop_reason_fk_idx').on(t.tenantId, t.stopReasonId),
+  check('work_orders_stopped', sql`(${t.stoppedAt} is null) = (${t.stopReasonId} is null) and (${t.stoppedAt} is not null or ${t.stopNote} is null) and (${t.stopNote} is null or length(${t.stopNote}) <= 400)`),
+  foreignKey({ name: 'work_orders_stop_reason_fk', columns: [t.tenantId, t.stopReasonId], foreignColumns: [reasons.tenantId, reasons.id] }),
   index('work_orders_job_plan_fk_idx').on(t.tenantId, t.jobPlanId),
   index('work_orders_job_sheet_fk_idx').on(t.tenantId, t.jobSheetId),
   index('work_orders_order_fk_idx').on(t.tenantId, t.orderId),
@@ -1058,4 +1067,60 @@ export const operatorReports = pgTable('operator_reports', {
   index('operator_reports_person_fk_idx').on(t.tenantId, t.personId),
   index('operator_reports_tool_fk_idx').on(t.tenantId, t.toolId),
   index('operator_reports_mr_line_fk_idx').on(t.tenantId, t.mrLineId),
+]);
+
+/**
+ * What was decided on finished goods in quarantine (owner 2026-12-26: a customer's return, Final QC's rejects): one lot
+ * (its order, item, batch and place) split into good again (released to the finished goods store), rework (kept aside
+ * until its result: good and scrap) and scrap (written off, with a reason). Cancelled with why: its postings reversed
+ */
+export const fgDecisions = pgTable('fg_decisions', {
+  id: uuid('id').primaryKey(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  plantId: uuid('plant_id').notNull(),
+  orderId: uuid('order_id').notNull(),
+  itemId: uuid('item_id').notNull(),
+  storageLocationId: uuid('storage_location_id').notNull(),
+  /** The work order's number the pieces were made on */
+  batch: text('batch').notNull(),
+  goodQty: integer('good_qty').notNull().default(0),
+  reworkQty: integer('rework_qty').notNull().default(0),
+  scrapQty: integer('scrap_qty').notNull().default(0),
+  /** Why scrapped (Master › Reasons › Finished goods write-off) */
+  reasonId: uuid('reason_id'),
+  note: text('note'),
+  /** The rework's result: good and scrap, together what went to rework */
+  reworkGood: integer('rework_good'),
+  reworkScrap: integer('rework_scrap'),
+  reworkReasonId: uuid('rework_reason_id'),
+  reworkNote: text('rework_note'),
+  reworkAt: timestamp('rework_at', { withTimezone: true }),
+  materialDocId: uuid('material_doc_id'),
+  reworkDocId: uuid('rework_doc_id'),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('fg_decisions_tenant_id').on(t.tenantId, t.id),
+  check('fg_decisions_figures', sql`${t.goodQty} >= 0 and ${t.reworkQty} >= 0 and ${t.scrapQty} >= 0 and ${t.goodQty} + ${t.reworkQty} + ${t.scrapQty} > 0 and (${t.scrapQty} = 0 or ${t.reasonId} is not null)`),
+  check('fg_decisions_rework', sql`(${t.reworkGood} is null) = (${t.reworkScrap} is null) and (${t.reworkGood} is null) = (${t.reworkAt} is null)
+		and (${t.reworkGood} is null or (${t.reworkGood} >= 0 and ${t.reworkScrap} >= 0 and ${t.reworkQty} > 0 and ${t.reworkGood} + ${t.reworkScrap} = ${t.reworkQty}))
+		and (coalesce(${t.reworkScrap}, 0) = 0 or ${t.reworkReasonId} is not null)`),
+  check('fg_decisions_texts', sql`(${t.note} is null or length(${t.note}) <= 500) and (${t.reworkNote} is null or length(${t.reworkNote}) <= 500)`),
+  index('fg_decisions_plant_fk_idx').on(t.tenantId, t.plantId),
+  index('fg_decisions_order_fk_idx').on(t.tenantId, t.orderId),
+  index('fg_decisions_item_fk_idx').on(t.tenantId, t.itemId),
+  index('fg_decisions_place_fk_idx').on(t.tenantId, t.storageLocationId),
+  index('fg_decisions_reason_fk_idx').on(t.tenantId, t.reasonId),
+  index('fg_decisions_rework_reason_fk_idx').on(t.tenantId, t.reworkReasonId),
+  index('fg_decisions_material_doc_fk_idx').on(t.tenantId, t.materialDocId),
+  index('fg_decisions_rework_doc_fk_idx').on(t.tenantId, t.reworkDocId),
+  foreignKey({ name: 'fg_decisions_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'fg_decisions_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
+  foreignKey({ name: 'fg_decisions_order_fk', columns: [t.tenantId, t.orderId], foreignColumns: [ordersReceived.tenantId, ordersReceived.id] }),
+  foreignKey({ name: 'fg_decisions_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
+  foreignKey({ name: 'fg_decisions_place_fk', columns: [t.tenantId, t.storageLocationId], foreignColumns: [storageLocations.tenantId, storageLocations.id] }),
+  foreignKey({ name: 'fg_decisions_reason_fk', columns: [t.tenantId, t.reasonId], foreignColumns: [reasons.tenantId, reasons.id] }),
+  foreignKey({ name: 'fg_decisions_rework_reason_fk', columns: [t.tenantId, t.reworkReasonId], foreignColumns: [reasons.tenantId, reasons.id] }),
+  foreignKey({ name: 'fg_decisions_material_doc_fk', columns: [t.tenantId, t.materialDocId], foreignColumns: [materialDocuments.tenantId, materialDocuments.id] }),
+  foreignKey({ name: 'fg_decisions_rework_doc_fk', columns: [t.tenantId, t.reworkDocId], foreignColumns: [materialDocuments.tenantId, materialDocuments.id] }),
 ]);

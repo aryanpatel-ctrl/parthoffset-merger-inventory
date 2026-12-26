@@ -80,6 +80,8 @@ export class JobPlanService {
   async fromJobSheet(ctx: Ctx, jobSheetId: string) {
     const sheet = await this.sheets.get(ctx, jobSheetId);
     if (sheet.status !== 'complete') throw new DomainError(`${sheet.number} is ${sheet.status}: a Job Plan is made from a completed Job Sheet`, 409);
+    // Made twice at the same moment: one after the other, so the second is told of the first
+    await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`plan-of:${jobSheetId}`}, 0))`);
     const live = await this.liveOf(ctx, jobSheetId);
     if (live) throw new DomainError(`${sheet.number} already has its plan (${this.docs.labelOf(JOB_PLAN, live.number)}): open it`, 409);
     if (!sheet.rows.length) throw new DomainError(`${sheet.number} has no product on it`, 422);

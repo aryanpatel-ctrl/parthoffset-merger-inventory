@@ -593,6 +593,13 @@ export class DispatchService {
     if (returned) throw new DomainError(`${d.number} has pieces back on ${returned.number}: cancel that return first`, 409);
     // Delivered (proof of delivery): the customer has it, so it is not undone by a cancel; its delivery is undone first
     if (d.deliveredAt) throw new DomainError(`${d.number} is delivered: undo its delivery first (Delivery…), then cancel it`, 409);
+    // On its way with a courier or a vehicle: that is cancelled first (ERPNext: a linked document stops the cancel)
+    const [carried] = (await ctx.tx.execute<{ what: string; number: string }>(sql`
+      select 'Shipment' as what, x.number from shipment_dispatches s join documents x on x.id = s.shipment_id where s.dispatch_id = ${id} and x.status <> 'cancelled'
+      union all
+      select 'Delivery Trip', x.number from delivery_stops s join documents x on x.id = s.trip_id where s.dispatch_id = ${id} and x.status not in ('cancelled', 'completed')
+      order by 1 desc, 2 limit 1`)).rows;
+    if (carried) throw new DomainError(`${d.number} is on ${carried.what} ${carried.number}: cancel that first`, 409);
     const orderIds = [...new Set(d.lines.map((l) => l.orderId))];
     await this.lockOrders(ctx, orderIds);
     await this.docs.transition(ctx, { id, action: 'cancel', reason });
@@ -604,6 +611,15 @@ export class DispatchService {
       await this.docs.transition(ctx, { id: slip.id, action: 'cancel', reason: why });
       await ctx.tx.execute(sql`update packing_slips set cancelled_at = now(), cancel_reason = ${why} where id = ${slip.id}`);
     }
+    // Its certificates and labels too: the goods they speak of never left
+    const why = `${d.number} cancelled: ${reason.trim()}`;
+    const certificates = (await ctx.tx.execute<{ id: string }>(sql`select c.id from certificates_of_analysis c join documents x on x.id = c.id where c.dispatch_id = ${id} and x.status <> 'cancelled' for update of c`)).rows;
+    for (const c of certificates) {
+      await this.docs.transition(ctx, { id: c.id, action: 'cancel', reason: why });
+      await ctx.tx.execute(sql`update certificates_of_analysis set cancelled_at = now(), cancel_reason = ${why}, updated_at = now() where id = ${c.id}`);
+    }
+    const labels = (await ctx.tx.execute<{ id: string }>(sql`update shipping_labels set status = 2, updated_at = now() where dispatch_id = ${id} and status = 1 returning id`)).rows;
+    for (const l of labels) await this.audit.record(ctx, { docType: 'SHIPPING_LABEL', docId: l.id, action: 'delete', changes: [{ field: 'status', from: 1, to: 2 }], reason: why });
     // A dispatch the move brought kept no delivery (its pieces left in the current app)
     if (d.status === 'dispatched' && d.materialDocId) await this.ledger.reverse(ctx, d.materialDocId, `${d.number} cancelled: ${reason.trim()}`, { fromDocument: true });
     if (d.status === 'dispatched') {

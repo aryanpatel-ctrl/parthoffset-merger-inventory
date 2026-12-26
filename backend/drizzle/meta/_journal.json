@@ -2276,6 +2276,13 @@
       "when": 1798277509170,
       "tag": "0355_coa_per_dispatch",
       "breakpoints": true
+    },
+    {
+      "idx": 356,
+      "version": "7",
+      "when": 1798277569170,
+      "tag": "0356_stop_job_fg_decisions",
+      "breakpoints": true
     }
   ]
 }

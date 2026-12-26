@@ -147,11 +147,11 @@ export const RIGHTS: RightDef[] = [
     ['jobPlan_approve', 'Approve a Job Plan (not one they made themselves, unless the setting allows it)'],
     ['workOrder_release', 'Release a work order to stores and the shop floor (every release check passed), or take it back to scheduling'],
     ['workOrder_floor', 'Run operations on the shop floor: start, pause and resume, record output, finish, ask floor supply'],
-    ['workOrder_qc', 'Record in-process QC: the first sheet of a run, each lot and the recheck of what was held or reworked'],
+    ['workOrder_qc', 'Record in-process QC: the first sheet of a run, each lot, the recheck of what was held or reworked, and what is decided on finished goods in quarantine'],
     ['workOrder_jobwork', 'Make, send, receive and close job work orders (an operation at a job worker, on a challan)'],
     ['workOrder_downtime', 'Record machine breakdowns and move them through repair, test and release'],
     ['workOrder_extra_issue', 'Approve extra material above the plan and resolve shift handover differences'],
-    ['workOrder_complete', 'Receive a work order\'s finished goods, complete it and close it'],
+    ['workOrder_complete', 'Receive a work order\'s finished goods, complete it, stop it for good and close it'],
   ]),
   ...Object.values(STEP_KINDS).flatMap((k) => kindRights('Production', k.right, `${k.label.toLowerCase()} steps`, ['read', 'create', 'update', 'delete'])),
   ...rights('Inventory', [

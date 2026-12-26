@@ -1,4 +1,4 @@
-import { remainingOf } from '../../production/domain/production-rules';
+import { producedOf, remainingOf } from '../../production/domain/production-rules';
 
 /**
  * The Pending Qty report's rules (domain: no database), as the current app's report shows an order's pending, with
@@ -22,6 +22,8 @@ export interface PlannedEntry {
   batchId: string | null;
   productionQty: number;
   completedQty: number;
+  /** What its closed job never gave the order: counted as still to plan */
+  lostQty?: number;
 }
 
 export interface ClosureEntry {
@@ -100,7 +102,7 @@ export const pendingGroupsOf = (order: OrderQuantities, planned: PlannedEntry[],
     const lines: PendingLine[] = events.map((e) => {
       const before = left;
       if (e.sheet) {
-        const produced = Math.max(e.sheet.completedQty, e.sheet.productionQty);
+        const produced = producedOf([e.sheet]);
         left -= produced;
         return {
           kind: 'sheet', at: e.at, jobSheetId: e.sheet.sheetId, jobSheetNumber: e.sheet.sheetNumber, jobSheetStatus: e.sheet.sheetStatus, jobCardNumbers: e.sheet.jobCardNumbers,
@@ -121,7 +123,7 @@ export const pendingGroupsOf = (order: OrderQuantities, planned: PlannedEntry[],
     const latest = [...lines].reverse().find((l) => l.kind === 'sheet');
     if (latest && pendingQty !== 0) latest.canClose = true;
     return {
-      batchId: k.batchId, batchName: k.batchName, orderQty: k.quantity, productionQty: sheets.reduce((t, s) => t + Math.max(s.completedQty, s.productionQty), 0),
+      batchId: k.batchId, batchName: k.batchName, orderQty: k.quantity, productionQty: producedOf(sheets),
       closedQty, pendingQty, planned: sheets.length > 0, lines,
     };
   });

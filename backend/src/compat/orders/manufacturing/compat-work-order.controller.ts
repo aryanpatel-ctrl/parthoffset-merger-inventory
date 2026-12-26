@@ -306,6 +306,15 @@ export class CompatWorkOrderController {
     return oldOk('Work order completed', mongoIds(out));
   }
 
+  /** Stopped for good before it is made { reason (Job stopped code), note? }: unused material back, what is half made scrapped */
+  @Post(':id/stop')
+  @HttpCode(200)
+  @RequirePermission(COMPLETE_RIGHT)
+  async stop(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const out = await runAs(this.db, who, async (ctx) => this.completion.stop(ctx, await ownedDoc(this.docs, ctx, who, id, WORK_ORDER, COMPLETE_RIGHT, NOT_FOUND), { reason: body?.reason, note: body?.note }));
+    return oldOk('Job stopped', mongoIds(out));
+  }
+
   @Post(':id/close')
   @HttpCode(200)
   @RequirePermission(COMPLETE_RIGHT)

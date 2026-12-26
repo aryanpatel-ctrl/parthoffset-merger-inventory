@@ -27,6 +27,7 @@ import { inScope, DataScope } from '../../core/authz/data-scope';
 import { QuantityChange } from '../sales/order-flow-hooks';
 import { OrdersService } from '../sales/orders.service';
 import { SobService } from '../sales/sob.service';
+import { lostPieces } from './lost-pieces-views';
 import { checkProduction, closeReasonOf, closingOf, followedProduction, paperSheetsOf, pendingOf, positionsOf, positiveWhole, producedOf, remainingOf, sheetQuantityOf, wholeOrZero } from './domain/production-rules';
 import { checkSeparated, pageAgainstSheet, Separated, separatedAgainstSheet, SheetSize, unseparatedLamination } from './domain/sheet-checks';
 import { InkSide, plateWarnings } from './domain/ink-rules';
@@ -215,16 +216,18 @@ export class JobSheetService {
   /** What other sheets (not cancelled) plan of an order and of its batches: max(completed, production) counts */
   private async plannedElsewhere(ctx: Ctx, orderId: string, exceptSheetId: string | null) {
     const others = and(eq(jobSheetRows.orderId, orderId), ne(documents.status, 'cancelled'), exceptSheetId ? ne(jobSheetRows.sheetId, exceptSheetId) : undefined);
-    const rows = await ctx.tx.select({ productionQty: jobSheetRows.productionQty, completedQty: jobSheetRows.completedQty }).from(jobSheetRows)
-      .innerJoin(documents, eq(documents.id, jobSheetRows.sheetId)).where(others);
-    const batches = await ctx.tx.select({ batchId: jobSheetBatches.batchId, productionQty: jobSheetBatches.productionQty, completedQty: jobSheetBatches.completedQty })
-      .from(jobSheetBatches).innerJoin(jobSheetRows, eq(jobSheetRows.id, jobSheetBatches.rowId)).innerJoin(documents, eq(documents.id, jobSheetRows.sheetId)).where(others);
+    const lost = await lostPieces(ctx, [orderId]);
+    const rows = (await ctx.tx.select({ sheetId: jobSheetRows.sheetId, productionQty: jobSheetRows.productionQty, completedQty: jobSheetRows.completedQty }).from(jobSheetRows)
+      .innerJoin(documents, eq(documents.id, jobSheetRows.sheetId)).where(others)).map((r) => ({ ...r, lostQty: lost.ofRow(r.sheetId, orderId) }));
+    const batches = (await ctx.tx.select({ sheetId: jobSheetRows.sheetId, batchId: jobSheetBatches.batchId, productionQty: jobSheetBatches.productionQty, completedQty: jobSheetBatches.completedQty })
+      .from(jobSheetBatches).innerJoin(jobSheetRows, eq(jobSheetRows.id, jobSheetBatches.rowId)).innerJoin(documents, eq(documents.id, jobSheetRows.sheetId)).where(others)).map((b) => ({ ...b, lostQty: lost.ofBatch(b.sheetId, b.batchId) }));
     return { rows, batchesOf: (batchId: string) => batches.filter((b) => b.batchId === batchId) };
   }
 
   /** plannedElsewhere for several orders in two queries: what other sheets plan of each order, by order id */
   private async plannedElsewhereMany(ctx: Ctx, orderIds: string[], exceptSheetId: string | null) {
-    if (!orderIds.length) return () => ({ rows: [] as { productionQty: number; completedQty: number }[], batchesOf: (_batchId: string) => [] as { batchId: string | null; productionQty: number; completedQty: number }[] });
+    if (!orderIds.length) return () => ({ rows: [] as { productionQty: number; completedQty: number; lostQty: number }[], batchesOf: (_batchId: string) => [] as { batchId: string | null; productionQty: number; completedQty: number; lostQty: number }[] });
+    const lost = await lostPieces(ctx, orderIds);
     const others = and(inArray(jobSheetRows.orderId, orderIds), ne(documents.status, 'cancelled'), exceptSheetId ? ne(jobSheetRows.sheetId, exceptSheetId) : undefined);
     const rows = await ctx.tx.select({ orderId: jobSheetRows.orderId, sheetId: jobSheetRows.sheetId, at: documents.createdAt, productionQty: jobSheetRows.productionQty, completedQty: jobSheetRows.completedQty }).from(jobSheetRows)
       .innerJoin(documents, eq(documents.id, jobSheetRows.sheetId)).where(others);
@@ -233,8 +236,8 @@ export class JobSheetService {
     // With `before` (a sheet's own made time and id): only the sheets made before it, as the old app's Pending is by date
     const earlier = (r: { sheetId: string; at: Date }, before?: { at: Date; id: string }) => !before || r.at.getTime() < before.at.getTime() || (r.at.getTime() === before.at.getTime() && r.sheetId < before.id);
     return (orderId: string, before?: { at: Date; id: string }) => ({
-      rows: rows.filter((r) => r.orderId === orderId && earlier(r, before)).map(({ productionQty, completedQty }) => ({ productionQty, completedQty })),
-      batchesOf: (batchId: string) => batches.filter((b) => b.orderId === orderId && b.batchId === batchId && earlier(b, before)).map(({ batchId: b, productionQty, completedQty }) => ({ batchId: b, productionQty, completedQty })),
+      rows: rows.filter((r) => r.orderId === orderId && earlier(r, before)).map(({ sheetId, productionQty, completedQty }) => ({ productionQty, completedQty, lostQty: lost.ofRow(sheetId, orderId) })),
+      batchesOf: (batchId: string) => batches.filter((b) => b.orderId === orderId && b.batchId === batchId && earlier(b, before)).map(({ sheetId, batchId: b, productionQty, completedQty }) => ({ batchId: b, productionQty, completedQty, lostQty: lost.ofBatch(sheetId, b) })),
     });
   }
 
@@ -876,6 +879,8 @@ export class JobSheetService {
     };
     const ordersOf = new Map((await this.orders.getMany(ctx, rows.map((r) => r.orderId))).map((o) => [o.id, o]));
     const orderIds = [...new Set(rows.map((r) => r.orderId))];
+    // (what its own closed job never gave shows as pending after it)
+    const lost = await lostPieces(ctx, rows.map((r) => r.orderId));
     const elsewhereOf = await this.plannedElsewhereMany(ctx, orderIds, id);
     const closedOfOrder = await this.closedOfMany(ctx, orderIds);
     for (const r of rows) {
@@ -886,7 +891,7 @@ export class JobSheetService {
       if (doc.status === 'pending' && order.status === ORDER_CLOSED) warnings.push(`${order.number} is closed (fully dispatched)`);
       if (doc.status === 'pending') warnings.push(...await this.paperTypeMismatches(ctx, h.paperItemId, [r.orderId]), ...await this.gsmMismatches(ctx, h.paperItemId, [r.orderId]));
       // Pending after this sheet (the earlier sheets and this one)
-      const counts = doc.status === 'cancelled' ? null : { productionQty: r.productionQty, completedQty: r.completedQty };
+      const counts = doc.status === 'cancelled' ? null : { productionQty: r.productionQty, completedQty: r.completedQty, lostQty: lost.ofRow(id, r.orderId) };
       // Pending as the old app shows it, by date: the order less what the sheets made before this one plan, then less this one
       const elsewhere = elsewhereOf(r.orderId, { at: doc.createdAt, id });
       const closed = closedOfOrder(r.orderId);
@@ -914,7 +919,7 @@ export class JobSheetService {
               pendingQty: rowPending, openingPendingQty: pendingOf(order.quantity, elsewhere.rows, closed.order),
             };
           }
-          const mine = doc.status === 'cancelled' ? [] : [{ productionQty: b.productionQty, completedQty: b.completedQty }];
+          const mine = doc.status === 'cancelled' ? [] : [{ productionQty: b.productionQty, completedQty: b.completedQty, lostQty: lost.ofBatch(id, b.batchId) }];
           const others = b.batchId ? elsewhere.batchesOf(b.batchId) : [];
           return {
             id: b.id, lineNo: b.lineNo, batchId: b.batchId, name: batch?.name ?? b.batchName, orderQuantity: batch?.quantity ?? null, ups: b.ups,

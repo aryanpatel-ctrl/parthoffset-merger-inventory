@@ -574,6 +574,7 @@ describe('Delivery Trip, Vehicle and Driver (ERPNext, owner 2026-12-02)', () => 
     expect([d2.deliveryTripId, d2.vehicleNo, d2.driverName]).toEqual([null, null, null]);
     const scheduled = await inT((ctx) => trips.submit(ctx, trip.id));
     expect([scheduled.status, scheduled.statusLabel]).toEqual(['scheduled', 'Scheduled']);
+    expect(await refusal(inT((ctx) => dispatches().cancel(ctx, sent.id, 'made by mistake')))).toBe(`${sent.number} is on Delivery Trip ${trip.number}: cancel that first`);
     expect(await refusal(inT((ctx) => trips.update(ctx, trip.id, { totalDistance: 50 })))).toBe(`${trip.number} is Scheduled: only a draft is changed (a stop is ticked Visited)`);
     // Visited: In Transit, then Completed; unticked, back
     expect((await inT((ctx) => trips.visit(ctx, trip.id, 1, true))).statusLabel).toBe('In Transit');
@@ -641,7 +642,10 @@ describe('Shipment (ERPNext, owner 2026-12-02)', () => {
     expect(await refusal(inT((ctx) => ships.update(ctx, s.id, { trackingStatus: 'Lost in space' })))).toBe('Tracking Status is one of In Progress, Delivered, Returned, Lost');
     // The list: by AWB, by the receiver
     expect((await inT((ctx) => ships.list(ctx, { q: '7788' }, 'all'))).data.map((r) => [r.number, r.deliveryTo, r.parcels])).toEqual([[s.number, 'Acme Pharma Ltd', 4]]);
+    // Its challan is not cancelled under it
+    expect(await refusal(inT((ctx) => dispatches().cancel(ctx, sent.id, 'made by mistake')))).toBe(`${sent.number} is on Shipment ${s.number}: cancel that first`);
     expect((await inT((ctx) => ships.cancel(ctx, s.id, 'courier did not come'))).status).toBe('cancelled');
+    expect((await inT((ctx) => dispatches().cancel(ctx, sent.id, 'made by mistake'))).status).toBe('cancelled');
     // Typed: from a supplier to the company (a sample back), no dispatch
     const typed = await inT((ctx) => ships.create(ctx, { plantId: t.ahd, pickupFromType: 'Company', pickupAddress: 'Plant gate', deliveryToType: 'Company', deliveryPartyId: t.companyId, deliveryAddress: 'Head office', pickupDate: localToday('Asia/Kolkata'), descriptionOfContent: 'Proofs', shipmentType: 'Documents' }));
     expect([typed.deliveryName, typed.shipmentType, typed.dispatches]).toEqual(['Parth Offset', 'Documents', []]);

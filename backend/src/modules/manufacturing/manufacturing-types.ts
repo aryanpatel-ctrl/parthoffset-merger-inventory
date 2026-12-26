@@ -42,6 +42,8 @@ export const DOWNTIME_RIGHT = 'workOrder_downtime';
 export const EXTRA_RIGHT = 'workOrder_extra_issue';
 /** A finished goods receipt's document type (step 13) and the right that receives, completes and closes */
 export const FG_RECEIPT = 'FGR';
+/** What is decided on finished goods in quarantine: a customer's return, Final QC's rejects (owner 2026-12-26) */
+export const FG_DECISION = 'FGM';
 export const COMPLETE_RIGHT = 'workOrder_complete';
 /** Whether a work order's finished goods wait for Final QC before dispatch (off: they come in usable) */
 export const FINAL_QC = 'manufacturing.final_qc';

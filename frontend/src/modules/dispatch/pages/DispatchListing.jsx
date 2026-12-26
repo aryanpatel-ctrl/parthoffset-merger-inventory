@@ -1072,7 +1072,7 @@ export default function DispatchListing() {
       )}
       {returning && (
         <FieldsDialog isOpen onClose={() => setReturning(null)} title={`Customer return on challan ${returning.challanNo}`} testId="customer-return" busy={cancelBusy} saveLabel="Record return"
-          prompt="The pieces come back into quarantine as their order's blocked stock; the order counts them as not dispatched. Release, rework or write them off from Finished Goods Stock."
+          prompt="The pieces come back into quarantine as their order's blocked stock; the order counts them as not dispatched. QC decides them on Manufacturing › Rejected Goods: good again, rework or scrap."
           initial={{ reasonCode: "" }}
           fields={[
             ...returning.info.lines.filter((l) => l.returnable > 0).map((l) => ({ key: `q_${l.lineId}`, label: `${l.orderNo} · ${l.productName} (up to ${l.returnable})`, type: "number", min: 0, max: l.returnable, whole: true })),

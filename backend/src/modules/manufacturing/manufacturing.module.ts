@@ -21,7 +21,8 @@ import { OperatorLinkService } from './operator-link.service';
 import { ShopFloorService } from './shop-floor.service';
 import { WorkOrderService } from './work-order.service';
 import { NEXT_STARTS, RELEASE_LATE_RULES, TOOL_KINDS } from './domain/work-order-rules';
-import { DOWNTIME, FG_RECEIPT, FINAL_QC, GLUE_RATES, JOB_PLAN, JOB_WORK, JOB_PLAN_ALLOWANCE, MAKER_MAY_APPROVE, NEXT_STEP_STARTS, PLACE_AFTER_DONE, START_WAITS_FOR_FLOOR, RELEASE_AFTER_DAYS, RELEASE_LATE, RELEASE_TOOLS, STANDARD_PRODUCTION_DAYS, WORK_ORDER, QC_EVERY_PROCESS, FIRST_SHEET_AT_START } from './manufacturing-types';
+import { FgDecisionService } from './fg-decision.service';
+import { DOWNTIME, FG_DECISION, FG_RECEIPT, FINAL_QC, GLUE_RATES, JOB_PLAN, JOB_WORK, JOB_PLAN_ALLOWANCE, MAKER_MAY_APPROVE, NEXT_STEP_STARTS, PLACE_AFTER_DONE, START_WAITS_FOR_FLOOR, RELEASE_AFTER_DAYS, RELEASE_LATE, RELEASE_TOOLS, STANDARD_PRODUCTION_DAYS, WORK_ORDER, QC_EVERY_PROCESS, FIRST_SHEET_AT_START } from './manufacturing-types';
 
 /**
  * Manufacturing, built again from scratch one step at a time (owner 2026-12-24; backend/docs/manufacturing-plan-2026-12-24.md,
@@ -30,8 +31,8 @@ import { DOWNTIME, FG_RECEIPT, FINAL_QC, GLUE_RATES, JOB_PLAN, JOB_WORK, JOB_PLA
  */
 @Module({
   imports: [MastersModule, ProductionModule, ProcessStepsModule, StockModule],
-  providers: [JobPlanService, JobDetailsService, WorkOrderService, ScheduleService, ShopFloorService, InProcessQcService, JobWorkService, DowntimeService, FloorMaterialService, CompletionService, OperatorLinkService],
-  exports: [JobPlanService, JobDetailsService, WorkOrderService, ScheduleService, ShopFloorService, InProcessQcService, JobWorkService, DowntimeService, FloorMaterialService, CompletionService, OperatorLinkService],
+  providers: [JobPlanService, JobDetailsService, WorkOrderService, ScheduleService, ShopFloorService, InProcessQcService, JobWorkService, DowntimeService, FloorMaterialService, CompletionService, FgDecisionService, OperatorLinkService],
+  exports: [JobPlanService, JobDetailsService, WorkOrderService, ScheduleService, ShopFloorService, InProcessQcService, JobWorkService, DowntimeService, FloorMaterialService, CompletionService, FgDecisionService, OperatorLinkService],
 })
 export class ManufacturingModule implements OnModuleInit {
   constructor(
@@ -132,6 +133,8 @@ export class ManufacturingModule implements OnModuleInit {
           start: { from: ['released'], to: 'running', label: 'start' },
           // Step 13: completed (every operation done, its pieces received) → closed (every receipt decided by Final QC)
           complete: { from: ['running'], to: 'completed', label: 'complete' },
+          // Stopped for good before its operations are done (owner 2026-12-26: the customer cancels a running job)
+          stop: { from: ['released', 'running'], to: 'completed', label: 'stop', requiresReason: true },
           close: { from: ['completed'], to: 'closed', label: 'close' },
           cancel: { from: ['created', 'material_pending', 'ready_to_schedule', 'released'], to: 'cancelled', label: 'cancel', requiresReason: true, requiresNoOpenSuccessors: true },
         },
@@ -149,6 +152,21 @@ export class ManufacturingModule implements OnModuleInit {
         actions: {
           check: { from: ['posted'], to: 'checked', label: 'decide the Final QC of' },
           cancel: { from: ['posted'], to: 'cancelled', label: 'cancel', requiresReason: true },
+        },
+      }),
+    });
+    // Finished goods in quarantine decided (owner 2026-12-26): done at once, or once its rework's result is told
+    this.types.register({
+      type: FG_DECISION,
+      label: 'Finished Goods Decision',
+      readRights: ['jobcardgenerate_read'],
+      numberPattern: 'FGM-{YYYY}-{####}',
+      lifecycle: defineLifecycle({
+        initial: 'rework',
+        closed: ['done', 'cancelled'],
+        actions: {
+          finish: { from: ['rework'], to: 'done', label: 'finish' },
+          cancel: { from: ['rework', 'done'], to: 'cancelled', label: 'cancel', requiresReason: true },
         },
       }),
     });

@@ -47,9 +47,10 @@ export const paperSheetsOf = (f: { sheetQuantity: number; wastage: number; paper
   return Math.ceil((f.sheetQuantity + f.wastage) / f.paperCut);
 };
 
-type Planned = { productionQty: number; completedQty: number };
-/** What a sheet counts of an order (or batch): the larger of what it produced and what it plans */
-export const producedOf = (planned: Planned[]): number => planned.reduce((t, p) => t + Math.max(p.completedQty, p.productionQty), 0);
+/** `lostQty`: pieces its closed job never gave the order (lost-pieces-views.ts): planned again on the next sheet */
+type Planned = { productionQty: number; completedQty: number; lostQty?: number };
+/** What a sheet counts of an order (or batch): the larger of what it produced and what it plans, less what was lost of it */
+export const producedOf = (planned: Planned[]): number => planned.reduce((t, p) => t + Math.max(0, Math.max(p.completedQty, p.productionQty) - (p.lostQty ?? 0)), 0);
 
 /**
  * What is left of an order (or one batch), signed: its quantity less what the active sheets count and what was closed

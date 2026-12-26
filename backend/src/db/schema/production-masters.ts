@@ -429,7 +429,7 @@ export const toolMoves = pgTable('tool_moves', {
 ]);
 
 /** The reason kinds' codes (modules/masters/domain/floor REASON_KINDS; a test keeps the two the same) */
-export const REASON_CODES = ['waste', 'downtime', 'qc_reject', 'qc_cause', 'extra_material', 'close_short', 'reprint', 'grn_reject', 'rate_change', 'gsm_change', 'stock_adjustment', 'grn_variance',
+export const REASON_CODES = ['waste', 'downtime', 'qc_reject', 'qc_cause', 'extra_material', 'close_short', 'job_stop', 'reprint', 'grn_reject', 'rate_change', 'gsm_change', 'stock_adjustment', 'grn_variance',
   'mr_purpose', 'mr_supplementary', 'order_close', 'quantity_change', 'process_change', 'artwork_change', 'approval_cancel', 'step_edit', 'die_drawing_change', 'extra_plate', 'record_cancel', 'fg_write_off', 'customer_return', 'mr_cut', 'paper_alternative', 'supply_reassign',
   'floor_role', 'plate_type', 'die_type', 'transport_mode',
   'return_decision', 'return_disposition', 'issue_return_target', 'qc_status', 'issue_type', 'return_type', 'debit_note_type'] as const;

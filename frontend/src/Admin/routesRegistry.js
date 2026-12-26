@@ -186,6 +186,7 @@ export const ROUTES = [
   { path: "/manufacturing/shop-floor/:id", component: P.ShopFloorBoard, permission: "jobcardgenerate_read", title: "Shop Floor", parent: "/manufacturing/shop-floor" },
   { path: "/manufacturing/shop-floor/:woId/:seq", component: P.ShopFloorOperation, permission: "jobcardgenerate_read", title: "Operation", parent: "/manufacturing/shop-floor" },
   { path: "/manufacturing/in-process-qc", component: P.InProcessQc, permission: "jobcardgenerate_read", title: "In-process QC" },
+  { path: "/manufacturing/rejected-goods", component: P.RejectedGoods, permission: "jobcardgenerate_read", title: "Rejected Goods" },
   { path: "/manufacturing/job-work", component: P.JobWork, permission: "jobcardgenerate_read", title: "Job Work" },
   { path: "/manufacturing/job-work/view/:id", component: P.JobWorkDoc, permission: "jobcardgenerate_read", title: "Job Work Order", parent: "/manufacturing/job-work" },
   { path: "/manufacturing/downtime", component: P.Downtime, permission: "jobcardgenerate_read", title: "Downtime" },

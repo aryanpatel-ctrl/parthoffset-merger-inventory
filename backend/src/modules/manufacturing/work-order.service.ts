@@ -10,7 +10,7 @@ import { MIN_REASON } from '../../core/documents/lifecycle';
 import { DomainError } from '../../core/domain-error';
 import { SettingsService } from '../../core/settings/settings.service';
 import type { Ctx } from '../../db/db.service';
-import { clients, companies, documents, jobSheetRows, jobSheets, machines, ordersReceived, products, scheduleSlots, shifts, toolReservations, workOrderIssues, workOrderOperations, workOrderQcDecisions, workOrderRuns, workOrders } from '../../db/schema';
+import { reasons, clients, companies, documents, jobSheetRows, jobSheets, machines, ordersReceived, products, scheduleSlots, shifts, toolReservations, workOrderIssues, workOrderOperations, workOrderQcDecisions, workOrderRuns, workOrders } from '../../db/schema';
 import { qualified } from '../../db/sql-helpers';
 import { ItemsService } from '../masters/items.service';
 import { OperationTypesService } from '../masters/operation-types.service';
@@ -105,6 +105,8 @@ export class WorkOrderService {
   async fromJobPlan(ctx: Ctx, jobPlanId: string) {
     const plan = await this.plans.get(ctx, jobPlanId);
     if (plan.status !== 'approved') throw new DomainError(`${plan.number} is ${plan.status}: a work order is made from an approved Job Plan`, 409);
+    // Made twice at the same moment: one after the other, so the second is told of the first
+    await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`work-order-of:${jobPlanId}`}, 0))`);
     const live = await this.liveOf(ctx, jobPlanId);
     if (live) throw new DomainError(`${plan.number} already has its work order (${live.number}): open it`, 409);
     const [sheet] = await ctx.tx.select({ revision: jobSheets.revision }).from(jobSheets).where(eq(jobSheets.id, plan.jobSheetId)).limit(1);
@@ -181,12 +183,16 @@ export class WorkOrderService {
 
   /**
    * The material need-by date (another than proposed with its reason; PDF page 24), the priority and the notes, while
-   * the work order is Created; the draft MR follows its need-by date and priority
+   * the work order is Created; the draft MR follows its need-by date and priority. The priority alone until it is completed
    */
   async update(ctx: Ctx, id: string, input: WorkOrderInput) {
     const wo = await this.header(ctx, id);
     const doc = await this.docs.get(ctx, id);
-    if (doc.status !== 'created') throw new DomainError(`${doc.label} is ${doc.status.replace(/_/g, ' ')}: it is changed only while it is Created`, 409);
+    // A customer calls when the job is on its way already: its priority follows until it is made (2026-12-26)
+    const onlyPriority = input.needBy === undefined && input.needByReason === undefined && input.notes === undefined && input.priority !== undefined;
+    if (doc.status !== 'created' && !(onlyPriority && ['material_pending', 'ready_to_schedule', ...ISSUING].includes(doc.status))) {
+      throw new DomainError(`${doc.label} is ${doc.status.replace(/_/g, ' ')}: ${onlyPriority ? 'its priority is not changed any more' : 'it is changed only while it is Created'}`, 409);
+    }
     const changes: { field: string; from: unknown; to: unknown }[] = [];
     const patch: Partial<typeof workOrders.$inferInsert> = {};
     if (input.needBy !== undefined) {
@@ -666,7 +672,7 @@ export class WorkOrderService {
       }
       if (!ISSUING.includes(doc.status)) {
         // Completed or closed: its run's word stays (Done)
-        if (o.run) o.state = o.run.word;
+        o.state = o.run ? (wo.stoppedAt && o.run.finishedAt && o.run.finishedAt.getTime() === wo.stoppedAt.getTime() ? 'Stopped' : o.run.word) : wo.stoppedAt ? 'Not done' : null;
         continue;
       }
       const waiting = o.after.filter((b) => {
@@ -750,6 +756,8 @@ export class WorkOrderService {
       // A make-up work order (owner 2026-12-26): the one whose QC scrap it makes up
       makeUpOf: wo.makeUpOf ? { id: wo.makeUpOf, number: (await this.docs.get(ctx, wo.makeUpOf)).label } : null, needByProposed: wo.needByProposed, standardDays: wo.standardDays, needByReason: wo.needByReason,
       needByHow: proposedNeedBy(wo.dueDate, wo.standardDays, wo.needByProposed).how, notes: wo.notes, createdBy: wo.createdBy, createdAt: wo.createdAt, cancelledAt: wo.cancelledAt,
+      // Stopped for good (owner 2026-12-26): when, why and what was scrapped with it
+      stopped: wo.stoppedAt ? { at: wo.stoppedAt, reason: (await ctx.tx.select({ label: reasons.label }).from(reasons).where(eq(reasons.id, wo.stopReasonId as string)).limit(1))[0]?.label ?? null, note: wo.stopNote, scrap: wo.stopScrap } : null,
       steps: WO_STEPS, operations, nextStarts,
       mr: mr ? {
         id: mr.id, number: mr.number, status: mr.status, requiredBy: mr.requiredBy,
@@ -796,7 +804,7 @@ export class WorkOrderService {
       // A new or a repeat job (owner 2026-12-26, as the old Job Card's badge)
       jobType: sql<string | null>`(select o.artwork_kind from ${ordersReceived} o where o.id = ${qualified(workOrders.orderId)})`,
       targetQty: workOrders.targetQty, dueDate: workOrders.dueDate, needBy: workOrders.needBy, priority: workOrders.priority, createdAt: workOrders.createdAt,
-      operations, placed, ends,
+      operations, placed, ends, stopped: sql<boolean>`${workOrders.stoppedAt} is not null`,
       // A make-up work order: the one it makes up (owner 2026-12-26)
       makeUpOfNumber: sql<string | null>`(select d2.number from documents d2 where d2.id = ${qualified(workOrders.makeUpOf)})`,
     }).from(workOrders).innerJoin(documents, eq(documents.id, workOrders.id)).where(filter)

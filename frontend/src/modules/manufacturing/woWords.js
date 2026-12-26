@@ -90,3 +90,10 @@ export const DOWNTIME_TABS = {
 export const downtimeColour = (status = "") => DOWNTIME_TABS[status]?.color || "#6c757d";
 /** Minutes as hours and minutes */
 export const minutesWords = (m = 0) => (m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`);
+
+/** Rejected Goods (owner 2026-12-26): finished pieces in quarantine, to decide, at rework, decided */
+export const REJECTED_TABS = {
+  decide: { label: "To decide", color: "#F64E60" },
+  rework: { label: "At rework", color: "#8950FC" },
+  done: { label: "Decided", color: "#0BB783" },
+};
