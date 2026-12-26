@@ -1,11 +1,13 @@
 import { Injectable } from '@nestjs/common';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
+import { qualified } from '../../db/sql-helpers';
+import { localToday } from '../../common/local-dates';
 import { roundTo } from '../../common/numbers';
 import type { VendorStockDoc, VendorStockSource } from '../stock/vendor-stock-hooks';
-import { documents, processStepQc, processSteps, suppliers, users, vendorToolStockMoves } from '../../db/schema';
+import { companies, documents, processStepQc, processStepRounds, processSteps, suppliers, users, vendorToolStockMoves } from '../../db/schema';
 import { extraPiecesOf, isRepeat, piecesOf, STEP_KINDS, StepKind, VENDOR_STOCK, vendorStockKindOf } from './domain/process-step-rules';
 
 /** Statuses in which a step's pieces are not being made: not sent yet, a tool reused, cancelled */
@@ -18,7 +20,8 @@ const MOVE_WORDS = { added: 'Added', counted: 'Count put right', used: 'Used', r
  * vendor and kind as signed moves. A step's use is worked out from the step as it stands (its pieces once sent, its
  * extra plates not the vendor's mistake, its remakes of our mistake) and the difference posted, so a send, a change, a
  * QC, a cancel or a Received taken back each leave the count right. A vendor with nothing of ours added for a kind keeps
- * no count of ours for it: its steps use the vendor's own
+ * no count of ours for it: its steps use the vendor's own. So do the pieces asked for before ours were there (sent, an
+ * extra, a remake): they stay the vendor's own when they come in later
  */
 @Injectable()
 export class VendorStockService implements VendorStockSource {
@@ -94,25 +97,28 @@ export class VendorStockService implements VendorStockSource {
    * A step's use of our stock put right (after its send, a change, a QC, a cancel, a Received taken back): what it
    * should have taken from its vendor now against what it has, the difference posted as used or returned. An entry's
    * other step uses nothing of its own (the entry's first step makes the block). More than the vendor has of ours is
-   * refused: add it first
+   * refused: add it first. `askedNow`: received by phone without a send, so its pieces were asked for now
    */
-  async syncStep(ctx: Ctx, stepId: string) {
-    const [row] = await ctx.tx.select({ id: processSteps.id, kind: processSteps.kind, supplierId: processSteps.supplierId, details: processSteps.details, groupId: processSteps.groupId, status: documents.status, number: documents.number })
-      .from(processSteps).innerJoin(documents, eq(documents.id, processSteps.id)).where(eq(processSteps.id, stepId)).limit(1);
+  async syncStep(ctx: Ctx, stepId: string, { askedNow = false } = {}) {
+    const [row] = await ctx.tx.select({ id: processSteps.id, kind: processSteps.kind, supplierId: processSteps.supplierId, details: processSteps.details, groupId: processSteps.groupId, status: documents.status, number: documents.number, timeZone: companies.timeZone })
+      .from(processSteps).innerJoin(documents, eq(documents.id, processSteps.id)).innerJoin(companies, eq(companies.id, processSteps.companyId)).where(eq(processSteps.id, stepId)).limit(1);
     if (!row) return;
     const kind = row.kind as StepKind;
     const member = !!row.groupId && row.groupId !== row.id;
     const made = !member && !isRepeat(row.details) && !NOT_MADE.includes(row.status);
-    const qcs = await ctx.tx.select({ rejected: processStepQc.rejected, fault: processStepQc.fault }).from(processStepQc)
+    const had = await ctx.tx.select({ supplierId: vendorToolStockMoves.supplierId, q: sql<number>`sum(${vendorToolStockMoves.quantity})::int` }).from(vendorToolStockMoves)
+      .where(eq(vendorToolStockMoves.stepId, stepId)).groupBy(vendorToolStockMoves.supplierId);
+    const oursAt = await this.oursAt(ctx, row.supplierId, kind);
+    const sentAt = await this.askedAt(ctx, stepId);
+    const baseOurs = sentAt ? oursAt((at) => at <= sentAt) : askedNow || had.some((h) => Number(h.q) < 0);
+    const qcs = await ctx.tx.select({ rejected: processStepQc.rejected, fault: processStepQc.fault, decidedAt: processStepQc.decidedAt }).from(processStepQc)
       .where(and(eq(processStepQc.stepId, stepId), sql`${processStepQc.cancelledAt} is null`));
-    const remakes = qcs.filter((q) => q.fault === 'ours').reduce((t, q) => t + q.rejected, 0);
-    const parts = made ? { base: piecesOf(row.details), extras: extraPiecesOf(row.details), remakes } : { base: 0, extras: 0, remakes: 0 };
+    const remakes = qcs.filter((q) => q.fault === 'ours' && oursAt((at) => at <= q.decidedAt)).reduce((t, q) => t + q.rejected, 0);
+    const parts = made ? { base: baseOurs ? piecesOf(row.details) : 0, extras: extraPiecesOf(row.details, (day) => !day || oursAt((at) => localToday(row.timeZone, at) <= day)), remakes } : { base: 0, extras: 0, remakes: 0 };
     const want = parts.base + parts.extras + parts.remakes;
     // What it is made of, said on each move (4 plates + 1 extra + 1 remade, our mistake)
     const piece = VENDOR_STOCK[kind].piece;
-    const madeOf = [`${parts.base} ${piece}${parts.base === 1 ? '' : 's'}`, parts.extras && `${parts.extras} extra`, parts.remakes && `${parts.remakes} remade (our mistake)`].filter(Boolean).join(' + ');
-    const had = await ctx.tx.select({ supplierId: vendorToolStockMoves.supplierId, q: sql<number>`sum(${vendorToolStockMoves.quantity})::int` }).from(vendorToolStockMoves)
-      .where(eq(vendorToolStockMoves.stepId, stepId)).groupBy(vendorToolStockMoves.supplierId);
+    const madeOf = [(parts.base || want === 0) && `${parts.base} ${piece}${parts.base === 1 ? '' : 's'}`, parts.extras && `${parts.extras} extra`, parts.remakes && `${parts.remakes} remade (our mistake)`].filter(Boolean).join(' + ');
     const target = row.supplierId && want > 0 && (await this.balance(ctx, row.supplierId, kind)).tracked ? row.supplierId : null;
     const vendors = new Set([...had.map((h) => h.supplierId), ...(target ? [target] : [])]);
     const label = VENDOR_STOCK[kind].label.toLowerCase();
@@ -133,6 +139,24 @@ export class VendorStockService implements VendorStockSource {
         : `${row.number}: ${delta} not used (${row.status === 'cancelled' ? 'cancelled' : supplierId !== target ? 'went to another vendor' : want ? `now ${madeOf}` : 'taken back'})`;
       await ctx.tx.insert(vendorToolStockMoves).values({ tenantId: ctx.tenantId, supplierId, kind, quantity: delta, what: delta < 0 ? 'used' : 'returned', stepId, note, createdBy: ctx.userId });
     }
+  }
+
+  /** Whether we kept a count of ours at the vendor at a time (`until` takes the moves up to it), as `balance` says it for now */
+  private async oursAt(ctx: Ctx, supplierId: string | null, kind: StepKind) {
+    const put = supplierId ? await ctx.tx.select({ what: vendorToolStockMoves.what, quantity: vendorToolStockMoves.quantity, at: vendorToolStockMoves.createdAt }).from(vendorToolStockMoves)
+      .where(and(eq(vendorToolStockMoves.supplierId, supplierId), eq(vendorToolStockMoves.kind, kind), inArray(vendorToolStockMoves.what, ['added', 'taken_back', 'counted']))) : [];
+    return (until: (at: Date) => boolean) => {
+      const then = put.filter((m) => until(m.at));
+      return then.some((m) => m.what === 'counted') || then.reduce((n, m) => n + (m.what === 'counted' ? 0 : m.quantity), 0) > 0;
+    };
+  }
+
+  /** When a step's pieces were asked of the vendor: its latest send, not a round that only remakes what QC rejected; null: never sent */
+  private async askedAt(ctx: Ctx, stepId: string): Promise<Date | null> {
+    const [r] = await ctx.tx.select({ at: processStepRounds.sentAt }).from(processStepRounds)
+      .where(and(eq(processStepRounds.stepId, stepId), sql`not exists (select 1 from ${processStepQc} c where c.step_id = ${stepId} and c.rejected > 0 and c.round_no = ${qualified(processStepRounds.roundNo)} - 1)`))
+      .orderBy(desc(processStepRounds.roundNo)).limit(1);
+    return r?.at ?? null;
   }
 
   /** Every vendor and kind with a count of ours: what is there, the last move */

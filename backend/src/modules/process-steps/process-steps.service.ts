@@ -652,7 +652,7 @@ export class ProcessStepsService {
     const [g] = await ctx.tx.select({ groupId: processSteps.groupId }).from(processSteps).where(eq(processSteps.id, id));
     if (g.groupId === id) await this.membersFollow(ctx, id);
     // Received by phone without a send: its pieces out of our stock now
-    await this.stock.syncStep(ctx, id);
+    await this.stock.syncStep(ctx, id, { askedNow: true });
     return this.get(ctx, id);
   }
 

@@ -1254,6 +1254,105 @@ describe('one flow Details > Sent > Received > QC > Ready, and our stock at the 
     expect([await inStore(plates.itemId), await inStore(boards.itemId)]).toEqual([100, 10]);
   });
 
+  /** Attacks (owner 2026-12-26: "aggressive testing"): two at once, plates from before our stock, undone out of order, numbers that make no sense */
+  const settle = async (work: (() => Promise<unknown>)[]) => (await Promise.all(work.map((w) => refusal(w())))).filter((r) => r === null).length;
+  const plateStep = async () => one((await plan([{ artworkId: (await order()).aw, ups: 4, productionQty: 10000 }])).id, 'printing_plate');
+  const add = (quantity: number) => inT((ctx) => stock().addByHand(ctx, { supplierId: t.ajanta, kind: 'printing_plate', quantity, note: 'Blank plates at Ajanta' }));
+
+  test('attack: two jobs sent at once for the last 4 plates, one QC pressed twice, one Received pressed twice: once each, never below 0', async () => {
+    await add(4);
+    const [a, b] = [await plateStep(), await plateStep()];
+    expect(await settle([() => send(a.id), () => send(b.id)])).toBe(1);
+    expect(await balance()).toBe(0);
+    const [went] = [await get(a.id), await get(b.id)].filter((x) => x.status === 'sent');
+    expect(await settle([() => inT((ctx) => steps().markDone(ctx, went.id, {})), () => inT((ctx) => steps().markDone(ctx, went.id, {}))])).toBe(1);
+    // Our mistake with none of ours left there: refused whole, the step still waits for its QC
+    expect(await refusal(qc(went.id, { rejected: 1, fault: 'ours', note: 'Wrong gripper given' }))).toMatch(/0 left, 1 more needed/);
+    expect([(await get(went.id)).qc.state, await balance()]).toEqual(['waiting', 0]);
+    await add(3);
+    const reject = () => qc(went.id, { rejected: 1, fault: 'ours', note: 'Wrong gripper given' });
+    expect(await settle([reject, reject])).toBe(1);
+    expect(await balance()).toBe(2);
+    await inT((ctx) => steps().markDone(ctx, went.id, {}));
+    expect(await settle([() => qc(went.id, { passed: 1 }), () => qc(went.id, { passed: 1 })])).toBe(1);
+    expect([(await get(went.id)).stage, await balance()]).toEqual([6, 2]);
+  });
+
+  test('attack: numbers that make no sense at QC are refused and change nothing', async () => {
+    await add(10);
+    const s = await plateStep();
+    expect(await refusal(qc(s.id, { passed: 4 }))).toMatch(/checked once it is received/);
+    await send(s.id);
+    expect(await refusal(qc(s.id, { passed: 4 }))).toMatch(/checked once it is received/);
+    await inT((ctx) => steps().markDone(ctx, s.id, {}));
+    for (const bad of [{ passed: 5, rejected: -1 }, { passed: -1, rejected: 5, fault: 'vendor', note: 'all scratched' }, { passed: 2.5, rejected: 1.5, fault: 'vendor', note: 'half a plate' },
+      { passed: 'four' }, { rejected: 5, fault: 'vendor', note: 'more than came' }, { rejected: 1, fault: 'nobody', note: 'scratched' }]) {
+      expect(await refusal(qc(s.id, bad)), JSON.stringify(bad)).not.toBeNull();
+    }
+    expect([(await get(s.id)).qc.state, (await get(s.id)).qc.checks.length, await balance()]).toEqual(['waiting', 0, 6]);
+  });
+
+  test('plates a vendor made from its own before ours were there are not taken from ours when they come in; a remake of our mistake after is', async () => {
+    const early = await plateStep();
+    await send(early.id);
+    expect((await get(early.id)).vendorStock.usedHere).toBe(0);
+    await add(500);
+    await inT((ctx) => steps().markDone(ctx, early.id, {}));
+    expect(await balance()).toBe(500);
+    await qc(early.id, { rejected: 1, fault: 'vendor', note: 'Plate scratched' });
+    expect(await balance()).toBe(500);
+    await inT((ctx) => steps().markDone(ctx, early.id, {}));
+    await qc(early.id, { passed: 0, rejected: 1, fault: 'ours', note: 'Wrong gripper given' });
+    expect(await balance()).toBe(499);
+    await receivedOk(early.id);
+    expect(await balance()).toBe(499);
+    // Taken back and received again: still its own plates
+    await inT((ctx) => steps().undoDone(ctx, early.id, 'one plate is missing'));
+    await receivedOk(early.id);
+    expect(await balance()).toBe(499);
+    // An extra asked before ours came is not taken when the step is saved today; one asked today is
+    const extra = (date: string) => ({ date, side: 'front', colour: 'k', reason: 'WRONG_GRIPPER' });
+    await inT((ctx) => steps().update(ctx, early.id, { details: { extras: [extra('2026-01-05')] }, reason: 'an old extra plate written down' }));
+    expect(await balance()).toBe(499);
+    await inT((ctx) => steps().update(ctx, early.id, { details: { extras: [extra('2026-01-05'), extra(localToday('Asia/Kolkata'))] }, reason: 'an extra plate today' }));
+    expect(await balance()).toBe(498);
+    await inT((ctx) => steps().update(ctx, early.id, { details: { extras: [extra('2026-01-05')] }, reason: 'today\'s was not made' }));
+    // Ordered by phone (never sent) and received now: uses ours
+    const phone = await plateStep();
+    await inT((ctx) => steps().update(ctx, phone.id, { supplierId: t.ajanta }));
+    await receivedOk(phone.id);
+    expect(await balance()).toBe(495);
+    await inT((ctx) => steps().undoDone(ctx, phone.id, 'it was not ours that came'));
+    expect(await balance()).toBe(499);
+    // A job sent after ours came uses ours
+    await send((await plateStep()).id);
+    expect(await balance()).toBe(495);
+  });
+
+  test('attack: undone in every order the count comes back whole: cancel after a rejection, another vendor, reinstated and sent again', async () => {
+    await add(100);
+    const s = await plateStep();
+    await send(s.id);
+    await inT((ctx) => steps().markDone(ctx, s.id, {}));
+    await qc(s.id, { rejected: 2, fault: 'ours', note: 'We gave the old file' });
+    expect(await balance()).toBe(94);
+    await cancel(s.id, 'job stopped by the customer');
+    expect(await balance()).toBe(100);
+    expect(await refusal(cancel(s.id, 'job stopped by the customer'))).not.toBeNull();
+    expect(await balance()).toBe(100);
+    // Sent, then sent to another vendor: ours come back
+    const m = await plateStep();
+    await send(m.id);
+    expect(await balance()).toBe(96);
+    await send(m.id, { supplierId: t.shiv, sendToVendor: false });
+    expect(await balance()).toBe(100);
+    await send(m.id);
+    expect(await balance()).toBe(96);
+    // Every move adds up to the count shown
+    const h = await inT((ctx) => stock().history(ctx, t.ajanta, 'printing_plate'));
+    expect(h.moves.reduce((n, x) => n + x.quantity, 0)).toBe(96);
+  });
+
   test('a die drawing: the designer approves the drawing, then the die is received and checked as every tool; foils received by its form waits for QC; over the screens: the QC and Stock at vendors, with their rights', async () => {
     const o = await fullOrder();
     const sheet = await plan([{ artworkId: o.aw, ups: 6, productionQty: 10000 }]);

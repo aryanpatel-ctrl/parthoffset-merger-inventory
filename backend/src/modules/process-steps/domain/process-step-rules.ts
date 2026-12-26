@@ -580,12 +580,12 @@ export const piecesOf = (d: StepDetails): number => {
 
 /**
  * Extra plates made out of our stock: every extra line except one the vendor got wrong (its reason VENDOR_MISTAKE: the
- * vendor makes it again from its own)
+ * vendor makes it again from its own), and one asked before ours were there (`oursThen`: whether they were, on its day)
  */
-export const extraPiecesOf = (d: StepDetails): number => {
-  const ours = (reason: string | null | undefined) => !/^vendor[_ ]mistake\b/i.test(String(reason ?? '').trim());
-  if (d.kind === 'printing_plate') return (d.extras ?? []).filter((e) => ours(e.reason)).reduce((t, e) => t + Math.max(1, Number(e.qty) || 1), 0);
-  if (d.kind === 'coating_plate') return (d.extras ?? []).filter((e) => ours(e.reason)).reduce((t, e) => t + Math.max(0, Number(e.count) || 0), 0);
+export const extraPiecesOf = (d: StepDetails, oursThen: (day: string | null) => boolean = () => true): number => {
+  const ours = (e: { reason?: string | null; date?: string | null }) => !/^vendor[_ ]mistake\b/i.test(String(e.reason ?? '').trim()) && oursThen(e.date ?? null);
+  if (d.kind === 'printing_plate') return (d.extras ?? []).filter(ours).reduce((t, e) => t + Math.max(1, Number(e.qty) || 1), 0);
+  if (d.kind === 'coating_plate') return (d.extras ?? []).filter(ours).reduce((t, e) => t + Math.max(0, Number(e.count) || 0), 0);
   return 0;
 };
 

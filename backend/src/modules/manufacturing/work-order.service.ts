@@ -664,7 +664,11 @@ export class WorkOrderService {
       if (afterDone && !o.released) {
         o.waitsFor = o.after.map((b) => operations.find((x) => x.seq === b)).filter((b) => b && b.run?.status !== 'done').map((b) => `${b?.seq} ${b?.label}`);
       }
-      if (!ISSUING.includes(doc.status)) continue;
+      if (!ISSUING.includes(doc.status)) {
+        // Completed or closed: its run's word stays (Done)
+        if (o.run) o.state = o.run.word;
+        continue;
+      }
       const waiting = o.after.filter((b) => {
         const r = runs.get(runKey(id, b));
         return nextStarts === 'finished' ? r?.status !== 'done' : !((qc.get(b)?.forward ?? r?.good ?? 0) > 0);

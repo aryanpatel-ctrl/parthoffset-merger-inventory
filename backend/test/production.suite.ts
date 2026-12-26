@@ -1898,6 +1898,87 @@ describe('the Work Order made once from an approved Job Plan, with its process o
     return inT((ctx) => app.get(MachinesService).create(ctx, { code: `${code}-JW`, name: `${code} Job Works`, plantId: t.ahd, operationKinds: kinds, supplierId: sup }));
   };
 
+  test('attack: in-process QC and job work pressed twice at once, given numbers that make no sense, done out of order: once each, every sheet accounted for', async () => {
+    const floor = () => app.get(ShopFloorService);
+    const board = () => app.get(ScheduleService);
+    const jw = () => app.get(JobWorkService);
+    const both = async (a: () => Promise<unknown>, b: () => Promise<unknown> = a) => (await Promise.all([refusal(a()), refusal(b())])).filter((r) => r === null).length;
+    const job = await onTheFloor(2, 'ATK');
+    const { wo, ravi, mohan, press, day } = job;
+    const [op1, op2, op3] = job.ops;
+    const cutter = await jobWorker('ATK', ['die_cut']);
+    for (const o of [...job.ops.slice(2)].reverse()) await inT((ctx) => board().takeOff(ctx, wo.id, o.seq));
+    const when = addDays(localToday('Asia/Kolkata'), 3);
+    await inT((ctx) => board().place(ctx, wo.id, op3.seq, { mode: 'outside', machineId: cutter.id, sendDate: when, returnDate: addDays(when, 2) }));
+    await inT((ctx) => app.get(QcCheckListService).create(ctx, { name: 'Die cut receipt ATK', stage: 'in_process', operation: 'die_cut', parameters: [{ parameter: 'Cut clean', expected: 'Pass' }] }));
+    await inT((ctx) => board().releaseOperation(ctx, wo.id, op3.seq));
+    await inT((ctx) => floor().start(ctx, wo.id, op1.seq, { operatorId: ravi.id }));
+    await inT((ctx) => floor().record(ctx, wo.id, op1.seq, { good: op1.outQty }));
+    await inT((ctx) => floor().finish(ctx, wo.id, op1.seq, {}));
+    await inT((ctx) => floor().start(ctx, wo.id, op2.seq, { operatorId: ravi.id, machineId: press.id, shiftId: day }));
+    await inT((ctx) => floor().record(ctx, wo.id, op2.seq, { good: 1000 }));
+    await inT((ctx) => floor().finish(ctx, wo.id, op2.seq, { reason: 'PAPER_SHORT', note: 'printed what was asked' }));
+    const R = op3.outQty / op3.inQty;
+
+    // Two drafts of all of it: only one goes
+    const drafts = [await inT((ctx) => jw().create(ctx, { woId: wo.id, seq: op3.seq, quantity: 1000 }))];
+    const second = await refusal(inT(async (ctx) => { drafts.push(await jw().create(ctx, { woId: wo.id, seq: op3.seq, quantity: 1000 })); }));
+    expect(second === null ? await both(() => inT((ctx) => jw().send(ctx, drafts[0].id)), () => inT((ctx) => jw().send(ctx, drafts[1].id))) : await both(() => inT((ctx) => jw().send(ctx, drafts[0].id)))).toBe(1);
+    const at = (await inT((ctx) => jw().list(ctx, { woId: wo.id }))).data.filter((x) => x.status === 'sent');
+    expect(at.map((x) => x.outside)).toEqual([1000]);
+    const id = at[0].id;
+    const got = () => inT((ctx) => jw().get(ctx, id));
+    const receive = (input: Record<string, unknown>) => inT((ctx) => jw().receive(ctx, id, input as never));
+    const close = () => inT((ctx) => jw().close(ctx, id, {}));
+    for (const bad of [{ good: -1, back: 10 }, { good: 1.5, back: 10 }, { good: 0, back: 0 }, { good: 10 * R, back: -10 }, { good: 1001 * R, back: 1001 }, { good: 'all' }]) expect(await refusal(receive(bad)), JSON.stringify(bad)).not.toBeNull();
+    expect((await got()).outside).toBe(1000);
+    // Two receipts of 600 of the 1,000 at once: one is taken
+    expect(await both(() => receive({ good: 600 * R, back: 600 }))).toBe(1);
+    expect([(await got()).outside, (await got()).received]).toEqual([400, { input: 600, good: 600 * R, waste: 0 }]);
+    expect(await refusal(close())).toMatch(/400 .* still at the job worker/);
+    expect(await refusal(inT((ctx) => jw().cancel(ctx, id, 'it never went out')))).not.toBeNull();
+    await receive({ good: 380 * R, back: 400 });
+    expect(await refusal(close())).toMatch(/QC first/);
+
+    // QC: figures that make no sense, then the same lot checked twice at once
+    const good = 600 * R;
+    const qc = (input: Record<string, unknown>) => inT((ctx) => floor().inspect(ctx, wo.id, op3.seq, { inspectorId: mohan.id, points: [{ parameter: 'Cut clean', value: 'Pass' }], ...input }));
+    for (const bad of [{ accepted: good + 10, rejected: -10 }, { accepted: good + 1 }, { accepted: good - 0.5, rejected: 0.5 }, { accepted: -5, rejected: good + 5 }]) expect(await refusal(qc({ kind: 'lot', entryNo: 1, ...bad })), JSON.stringify(bad)).not.toBeNull();
+    expect(await both(() => qc({ kind: 'lot', entryNo: 1, accepted: good - 30, rejected: 30 }))).toBe(1);
+    await qc({ kind: 'lot', entryNo: 2, accepted: 380 * R });
+    const totals = async () => (await inT((ctx) => floor().console(ctx, wo.id, op3.seq))).qc.totals;
+    const sum = (x: Awaited<ReturnType<typeof totals>>) => x.accepted + x.held + x.rework + x.rejected + x.pending + x.scrapped;
+    expect([(await totals()).rejected, sum(await totals())]).toEqual([30, 980 * R]);
+    expect(await refusal(close())).toMatch(/30 rejected wait for a decision/);
+    const decide = (input: Record<string, unknown>) => inT((ctx) => floor().decide(ctx, wo.id, op3.seq, { entryNo: 1, cause: 'JOB_WORKER', ...input }));
+    for (const bad of [{ sorted: 40, scrap: -10 }, { sorted: 29.5, scrap: 0.5 }, { entryNo: 9, scrap: 30 }, { cause: 'NOBODY', scrap: 30 }, {}]) expect(await refusal(decide(bad)), JSON.stringify(bad)).not.toBeNull();
+    // Decided twice at once: 30 once, never 60
+    expect(await both(() => decide({ scrap: 30 }), () => decide({ sorted: 30 }))).toBe(1);
+    const first = (await inT((ctx) => floor().console(ctx, wo.id, op3.seq))).qc.decisions[0];
+    expect([(await totals()).rejected, sum(await totals())]).toEqual([0, 980 * R]);
+    // Taken back twice at once: once; decided 10 of 30, then the rest; what is reworked is checked again
+    const undo = () => inT((ctx) => floor().cancelDecision(ctx, wo.id, op3.seq, first.id, 'decided on the wrong lot'));
+    expect(await both(undo)).toBe(1);
+    await decide({ quantity: 10, scrap: 10 });
+    expect(await refusal(close())).toMatch(/20 rejected wait for a decision/);
+    await decide({ quantity: 20, sorted: 15, rework: 5 });
+    expect(await refusal(close())).toMatch(/5 in rework/);
+    await qc({ kind: 'recheck', entryNo: 1, from: 'rework', accepted: 5 });
+    expect([(await totals()).accepted, (await totals()).scrapped, sum(await totals())]).toEqual([980 * R - 10, 10, 980 * R]);
+    // Closed twice at once: once; nothing more comes in on it
+    expect(await both(close)).toBe(1);
+    expect(await refusal(receive({ good: 1, back: 1 }))).not.toBeNull();
+    // The draft that never went holds the finish until it is cancelled
+    expect(await refusal(inT((ctx) => floor().finish(ctx, wo.id, op3.seq, { reason: 'PAPER_SHORT', note: 'all there was' })))).toMatch(/is still open/);
+    for (const d of (await inT((ctx) => jw().list(ctx, { woId: wo.id }))).data.filter((x) => x.status === 'draft')) await inT((ctx) => jw().cancel(ctx, d.id, 'the other order took them all'));
+    await inT((ctx) => floor().finish(ctx, wo.id, op3.seq, { reason: 'PAPER_SHORT', note: 'all there was' }));
+    // The next operation is given only what QC let go on
+    if (job.ops[3]) expect((await inT((ctx) => floor().console(ctx, wo.id, job.ops[3].seq))).beforeForward.map((b) => b.forward)).toEqual([980 * R - 10]);
+    // The scrap made up twice at once: one make-up
+    expect(await both(() => inT((ctx) => orders().makeUp(ctx, wo.id, {})))).toBe(1);
+    expect((await inT((ctx) => orders().shortage(ctx, wo.id))).makeUps.length).toBe(1);
+  });
+
   test('job work from the plan (PDF pages 13, 30): a card placed at a job worker needs a QC form to be released; sent on its job work order for at most what is still to run; received good and the job worker\'s waste; each receipt through QC; closed once nothing is outside', async () => {
     const floor = () => app.get(ShopFloorService);
     const board = () => app.get(ScheduleService);
@@ -2489,6 +2570,8 @@ describe('the Work Order made once from an approved Job Plan, with its process o
     await inT((ctx) => done().finalQc(ctx, wo.id, r3.id, { lines: r3.lines.map((l) => ({ lineNo: l.lineNo, accepted: l.quantity, rejected: 0 })) }));
     v = await inT((ctx) => done().close(ctx, wo.id));
     expect([(await inT((ctx) => orders().get(ctx, wo.id))).status, v.accepted, v.rejected, v.closeWhy]).toEqual(['closed', op1.outQty - 10, 10, 'It is closed already']);
+    // Its operations still say Done once it is closed
+    expect((await inT((ctx) => orders().get(ctx, wo.id))).operations.every((o) => o.state === 'Done')).toBe(true);
     expect((await inT((ctx) => app.get(DispatchService).figures(ctx, [orderId]))).fg(orderId)).toBe(op1.outQty - 10);
     expect(await inT((ctx) => app.get(IssueCheckService).mrIssueDifferences(ctx))).toEqual([]);
     expect((await http().post(`/compat/admin/work-order/${legacyId(wo.id)}/receive`).set(as('maker')).send({})).status).toBe(403);
