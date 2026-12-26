@@ -57,6 +57,34 @@ export class ShippingLabelService {
    * Where a new label is (its plant: the dispatch's, or given) and what it starts from. `authorize`: the caller's
    * right for that plant, checked before anything of the dispatch is said
    */
+  /** The pieces of this dispatched line already on labels made for it (`except`: the label being edited) */
+  private async labelled(ctx: Ctx, lineId: string, except?: string) {
+    const [r] = (await ctx.tx.execute<{ qty: number }>(sql`select coalesce(sum(quantity), 0)::int as qty from shipping_labels
+      where dispatch_line_id = ${lineId} and status = ${ACTIVE} and id is distinct from ${except ?? null}::uuid`)).rows;
+    return Number(r.qty);
+  }
+
+  /** A challan's labels say no more pieces than went on it */
+  private assertFits(challan: string, left: number, quantity: number) {
+    if (left <= 0) throw new DomainError(`Shipping labels are made already for all of challan ${challan}`, 409);
+    if (quantity > left) throw new DomainError(`Only ${left} pieces of challan ${challan} are without a label`, 409);
+  }
+
+  /**
+   * What the form opens with for a dispatched line: its receiver, product, batch and the pieces with no label yet; the
+   * labels it has already
+   */
+  async prefill(ctx: Ctx, dispatchLineId: string, authorize?: (org: { companyId: string; plantId: string }) => void) {
+    const s = await this.start(ctx, { dispatchLineId } as ShippingLabelInput, authorize);
+    const [of] = (await ctx.tx.execute<{ client_id: string; product_id: string }>(sql`select d.client_id, o.product_id from dispatch_lines l
+      join dispatches d on d.id = l.dispatch_id join orders_received o on o.id = l.order_id where l.id = ${dispatchLineId}`)).rows;
+    const labels = (await ctx.tx.execute<{ id: string }>(sql`select id from shipping_labels where dispatch_line_id = ${dispatchLineId} and status = ${ACTIVE} order by created_at desc`)).rows;
+    // The sender: the plant's address, else (none on it yet) as the plant's last label said it
+    const billingAddress = s.plant.address || (await ctx.tx.execute<{ billing_address: string }>(sql`select billing_address from shipping_labels
+      where plant_id = ${s.plant.id} and status = ${ACTIVE} order by created_at desc limit 1`)).rows[0]?.billing_address || '';
+    return { ...s.fields, billingAddress, dispatchLineId, challanNo: s.challanNo, clientId: of.client_id, productId: of.product_id, quantity: Math.max(0, s.left), labelIds: labels.map((l) => l.id) };
+  }
+
   private async start(ctx: Ctx, input: ShippingLabelInput, authorize?: (org: { companyId: string; plantId: string }) => void) {
     if (input.dispatchLineId) {
       const lineId = idOf(input.dispatchLineId, 'dispatch line');
@@ -67,22 +95,28 @@ export class ShippingLabelService {
       authorize?.({ companyId: plant.companyId, plantId: plant.id });
       if (d.status !== 'dispatched') throw new DomainError(`Labels are filled from a dispatched dispatch: ${d.number} is ${d.status}`, 409);
       const line = d.lines.find((l) => l.id === lineId) as (typeof d.lines)[number];
+      // Two labels of one line at once: one after the other
+      await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`label-of:${lineId}`}, 0))`);
+      const left = line.dispatchQty - (await this.labelled(ctx, lineId));
       return {
-        plant, dispatchId: d.id, dispatchLineId: lineId,
-        fields: { companyName: d.clientName, shippingAddress: d.shipToAddress, productName: line.productName, contact: line.batchNo, quantity: line.dispatchQty } as Partial<LabelInput>,
+        plant, dispatchId: d.id, dispatchLineId: lineId, left, challanNo: d.challanNo || (d.number as string),
+        fields: { companyName: d.clientName, shippingAddress: d.shipToAddress, productName: line.productName, contact: line.batchNo, quantity: left > 0 ? left : line.dispatchQty } as Partial<LabelInput>,
       };
     }
     if (!input.plantId) throw new DomainError('Which plant sends it? (plantId)', 422);
     const plant = await this.plant(ctx, idOf(input.plantId, 'plant'));
     authorize?.({ companyId: plant.companyId, plantId: plant.id });
-    return { plant, dispatchId: null, dispatchLineId: null, fields: {} as Partial<LabelInput> };
+    return { plant, dispatchId: null, dispatchLineId: null, left: 0, challanNo: '', fields: {} as Partial<LabelInput> };
   }
 
   async create(ctx: Ctx, input: ShippingLabelInput, authorize?: (org: { companyId: string; plantId: string }) => void) {
     const s = await this.start(ctx, input, authorize);
     const { plantId: _p, dispatchLineId: _l, reason: _r, clientId, productId, ...typed } = input;
     const ids = await this.idsOf(ctx, { clientId, productId });
-    const v = checkLabel({ senderCompanyName: s.plant.legalName ?? s.plant.company, billingAddress: s.plant.address, ...s.fields, ...given(typed) });
+    const v = checkLabel({ senderCompanyName: s.plant.legalName ?? s.plant.company, billingAddress: s.plant.address, ...s.fields, ...given(typed),
+      // A challan's label is of that challan's product and batch, whatever was typed
+      ...(s.dispatchLineId ? { productName: s.fields.productName, contact: s.fields.contact } : {}) });
+    if (s.dispatchLineId) this.assertFits(s.challanNo, s.left, v.quantity);
     // Delivered at the receiver's office unless said otherwise (the current app's default)
     const [row] = await ctx.tx.insert(shippingLabels).values({
       tenantId: ctx.tenantId, companyId: s.plant.companyId, plantId: s.plant.id, dispatchId: s.dispatchId, dispatchLineId: s.dispatchLineId, ...v, ...ids,
@@ -114,7 +148,14 @@ export class ShippingLabelService {
     // current form rewrites it); both cleared, the packing stays
     const moved = (k: 'nos' | 'bundle') => typed[k] !== undefined && String(typed[k] ?? '') !== String(before[k] ?? '');
     const packingFollows = typed.packing === undefined && [merged.nos, merged.bundle].every((x) => x !== null && x !== '') && (moved('nos') || moved('bundle'));
-    const v = checkLabel({ ...before, ...(boxesFollow ? { totalBoxes: undefined } : {}), ...(packingFollows ? { packing: undefined } : {}), ...given(typed) });
+    const v = checkLabel({ ...before, ...(boxesFollow ? { totalBoxes: undefined } : {}), ...(packingFollows ? { packing: undefined } : {}), ...given(typed),
+      ...(before.dispatchLineId ? { productName: before.productName, contact: before.contact } : {}) });
+    if (before.dispatchLineId && v.quantity > before.quantity) {
+      await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`label-of:${before.dispatchLineId}`}, 0))`);
+      const [l] = (await ctx.tx.execute<{ quantity: number; challan: string }>(sql`select l.quantity, coalesce(nullif(d.challan_no, ''), x.number) as challan from dispatch_lines l
+        join dispatches d on d.id = l.dispatch_id join documents x on x.id = d.id where l.id = ${before.dispatchLineId}`)).rows;
+      this.assertFits(l.challan, Number(l.quantity) - (await this.labelled(ctx, before.dispatchLineId, id)), v.quantity);
+    }
     const changes = diff(before as unknown as Record<string, unknown>, { ...before, ...v, ...ids }, [...FIELDS, 'clientId', 'productId']);
     if (!changes.length) return this.get(ctx, id);
     await ctx.tx.update(shippingLabels).set({ ...v, ...ids, updatedAt: new Date() }).where(eq(shippingLabels.id, id));

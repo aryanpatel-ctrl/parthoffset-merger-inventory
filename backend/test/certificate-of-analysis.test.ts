@@ -204,11 +204,48 @@ describe('Certificate of Analysis', () => {
     expect(JSON.stringify(mine)).toContain('"orderPoNo":"PO-COA-2"');
   });
 
+  test('shipping labels: made for a challan from the Dispatch list, or on their own and matched when it is certain', async () => {
+    const x = await dispatched('DC/COA/3A', 'PO-COA-3');
+    const second = await inT((ctx) => app.get(DispatchService).create(ctx, { clientId: t.client, challanNo: 'DC/COA/3B', lines: [{ orderId: x.orderId, dispatchQty: 2000 }], dispatchNow: true }));
+    const line = legacyId(second.lines[0].id);
+    const coa = async (id: string) => { const d = await ok(as('reader').get(`/certificate-of-analysis/details?dispatchId=${legacyId(id)}&sobNo=${x.sobNo}`)); return [d.quantity, d.packing, d.totalShipper]; };
+    const typed = { companyName: 'Acme Pharma Ltd', shippingAddress: '17 B Example Estate', billingAddress: 'Plot 12', productName: 'Demo 40 carton', contact: '' };
+
+    // What the form opens with; its right
+    const filled = await ok(as('admin').get(`/shipping-label/from-dispatch?line=${line}`));
+    expect(filled).toMatchObject({ companyName: 'Acme Pharma Ltd', productName: 'Demo 40 carton', quantity: 2000, challanNo: 'DC/COA/3B', dispatchLineId: line, product: legacyId(t.product), labelIds: [] });
+    expect((await as('reader').get(`/shipping-label/from-dispatch?line=${line}`)).status).toBe(403);
+
+    // Two challans, one label of its own of neither's pieces: not told
+    const odd = await ok(as('admin').post('/shipping-label', { ...typed, quantity: '700', nos: 70, bundle: 10, totalBoxes: 1 }), 201);
+    expect(await coa(second.id)).toEqual(['2000 PCS', '-', '-']);
+    // One of exactly the first challan's pieces: its, and not the second's
+    await ok(as('admin').post('/shipping-label', { ...typed, quantity: '3000', nos: 100, bundle: 10, totalBoxes: 3 }), 201);
+    expect(await coa(x.dispatch.id)).toEqual(['3000 PCS', '3 full Shipper(s) (1000 pcs each)', '3']);
+    expect(await coa(second.id)).toEqual(['2000 PCS', '-', '-']);
+
+    // Made for the second challan, in two; its product stays the challan's; never more pieces than went
+    const label = (quantity: number) => as('admin').post('/shipping-label', { ...typed, productName: 'Something else', dispatchLineId: line, quantity: String(quantity), nos: 50, bundle: 10, totalBoxes: Math.ceil(quantity / 500) });
+    const first = await ok(label(1500), 201);
+    expect(first).toMatchObject({ productName: 'Demo 40 carton', dispatchLineId: line });
+    expect((await ok(as('admin').get(`/shipping-label/from-dispatch?line=${line}`))).quantity).toBe(500);
+    const more = await label(1000);
+    expect([more.status, more.body.message]).toEqual([400, 'Only 500 pieces of challan DC/COA/3B are without a label']);
+    await ok(label(500), 201);
+    expect(await coa(second.id)).toEqual(['2000 PCS', '4 full Shipper(s) (500 pcs each)', '4']);
+    expect((await label(500)).body.message).toBe('Shipping labels are made already for all of challan DC/COA/3B');
+    expect((await as('admin').put(`/shipping-label/${first._id}`, { quantity: '2000' })).body.message).toBe('Only 1500 pieces of challan DC/COA/3B are without a label');
+    // The first challan's stays its own
+    expect((await coa(x.dispatch.id))[2]).toBe('3');
+    expect(odd._id).toBeTruthy();
+    await owner.query('update shipping_labels set status = 2 where dispatch_line_id is null');
+  });
+
   test('made from an SOB with a completed Job Sheet, before it goes', async () => {
     const options = await ok(as('reader').get('/certificate-of-analysis/sob-options'));
     expect(options.length).toBeGreaterThan(0);
     const o = options[0];
-    expect(o).toMatchObject({ clientName: 'Acme Pharma Ltd', productName: 'Demo 40 carton', poNo: expect.stringMatching(/^PO-COA-[12]$/), qty: 5200 });
+    expect(o).toMatchObject({ clientName: 'Acme Pharma Ltd', productName: 'Demo 40 carton', poNo: expect.stringMatching(/^PO-COA-[123]$/), qty: 5200 });
     const details = await ok(as('reader').get(`/certificate-of-analysis/details?sobNo=${o.sobNo}`));
     expect(details).toMatchObject({ invoiceNo: '-', dispatchId: null, quantity: '-', productName: 'Demo 40 carton' });
   });

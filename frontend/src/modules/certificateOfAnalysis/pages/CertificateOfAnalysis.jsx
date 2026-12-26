@@ -221,7 +221,15 @@ export default function CertificateOfAnalysis() {
 
   const fetchRowCoaDetails = useCallback(async (row) => {
     if (row.coaData && Object.keys(row.coaData).length > 0) {
-      return { ...row.coaData, _id: row._id };
+      const saved = { ...row.coaData, _id: row._id };
+      const none = (v) => !v || v === "-";
+      if (!row.dispatchId || !none(saved.packing) || !none(saved.totalShipper)) return saved;
+      // Saved before its shipping label was made: the packing and shippers from the label now, the rest as saved
+      const now = await certificateOfAnalysisService
+        .getDetails({ dispatchId: row.dispatchId, sobNo: row.sobNo, productName: row.productName, batchNo: row.batchNo })
+        .then((r) => r?.data || r)
+        .catch(() => null);
+      return now ? { ...saved, packing: now.packing || saved.packing, totalShipper: now.totalShipper || saved.totalShipper } : saved;
     }
     const res = await certificateOfAnalysisService.getDetails({
       dispatchId: row.dispatchId,

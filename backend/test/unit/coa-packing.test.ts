@@ -1,6 +1,6 @@
 /** The certificate's Packing from its shipping labels: full and partial shippers */
 import { describe, expect, test } from 'vitest';
-import { packingTextOf } from '../../src/modules/dispatch/domain/coa-packing';
+import { looseLabelsFor, packingTextOf } from '../../src/modules/dispatch/domain/coa-packing';
 
 const label = (packing: string | null, nos: number | null, bundle: number | null, quantity: number | null) => ({ packing, nos, bundle, quantity });
 
@@ -17,5 +17,25 @@ describe('packingTextOf', () => {
     expect(packingTextOf([])).toBe('');
     expect(packingTextOf([label('-', null, null, 500)])).toBe('');
     expect(packingTextOf([label('Box', null, null, 500)])).toBe('Box');
+  });
+});
+
+describe('looseLabelsFor: labels made without a challan', () => {
+  const loose = (quantity: number, nos = 50, bundle = 10, packing = 'Box') => ({ packing, nos, bundle, quantity, boxes: Math.ceil(quantity / (nos * bundle)) });
+  const pieces = (x: { quantity: number | null }[] | null) => x?.map((l) => l.quantity) ?? null;
+  test('the one of exactly its pieces, also with other challans of other pieces', () => {
+    expect(pieces(looseLabelsFor([loose(1200), loose(1000)], 1000, [1200]))).toEqual([1000]);
+    expect(pieces(looseLabelsFor([loose(1200), loose(1000)], 1200, [1000]))).toEqual([1200]);
+  });
+  test('two challans of the same pieces: a label for each, packed alike; else not told', () => {
+    expect(looseLabelsFor([loose(1000)], 1000, [1000])).toBeNull();
+    expect(pieces(looseLabelsFor([loose(1000), loose(1000)], 1000, [1000]))).toEqual([1000]);
+    expect(looseLabelsFor([loose(1000), loose(1000, 100, 10)], 1000, [1000])).toBeNull();
+  });
+  test('several labels adding up to the only challan; never when another waits or they do not add up', () => {
+    expect(pieces(looseLabelsFor([loose(600), loose(400)], 1000, []))).toEqual([600, 400]);
+    expect(looseLabelsFor([loose(600), loose(400)], 1000, [500])).toBeNull();
+    expect(looseLabelsFor([loose(600)], 1000, [])).toBeNull();
+    expect(looseLabelsFor([], 1000, [])).toBeNull();
   });
 });

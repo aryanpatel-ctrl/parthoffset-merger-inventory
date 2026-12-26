@@ -80,6 +80,30 @@ export default function ShippingLabelForm({ id: propId, isReadOnly: propIsReadOn
     setFormData((f) => ({ ...f, senderCompanyName: f.senderCompanyName || company.name || "", billingAddress: f.billingAddress || company.address || "" }));
   }, [company]);
 
+  // Made for a challan (Dispatch list › Shipping label…, ?line=): its receiver, product, batch and pieces filled in; the
+  // product and batch stay that challan's
+  const lineAsked = id ? "" : new URLSearchParams(location.search).get("line") || "";
+  const [dispatchLineId, setDispatchLineId] = useState(null);
+  const ofChallan = Boolean(dispatchLineId);
+  useEffect(() => {
+    if (!lineAsked) return undefined;
+    let live = true;
+    setFetching(true);
+    apiClient.get(`/shipping-label/from-dispatch?line=${encodeURIComponent(lineAsked)}`).then((body) => {
+      const d = body?.data;
+      if (!live || !d) return;
+      setDispatchLineId(d.dispatchLineId);
+      if (d.product) setSelectedProductId(String(d.product));
+      setFormData((f) => ({
+        ...f, companyName: d.companyName || "", productName: d.productName || "", contact: d.contact || "", shippingAddress: d.shippingAddress || f.shippingAddress, billingAddress: f.billingAddress || d.billingAddress || "",
+        quantity: d.quantity ? String(d.quantity) : "",
+      }));
+    }).catch((err) => toast({ title: "Error", description: err?.message || "Could not open the challan.", status: "error", duration: 4000, isClosable: true }))
+      .finally(() => { if (live) setFetching(false); });
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lineAsked]);
+
   const [errors, setErrors] = useState({});
   const [loading, setLoading] = useState(false);
   const [fetching, setFetching] = useState(false);
@@ -297,6 +321,7 @@ export default function ShippingLabelForm({ id: propId, isReadOnly: propIsReadOn
             }
             // Owner 2026-11-21: its product found by id (an older label by its name)
             if (doc.product) setSelectedProductId(String(doc.product));
+            setDispatchLineId(doc.dispatchLineId || null);
             setFormData({
               companyName: doc.companyName || "",
               senderCompanyName: doc.senderCompanyName || company?.name || "",
@@ -608,6 +633,7 @@ export default function ShippingLabelForm({ id: propId, isReadOnly: propIsReadOn
         // Owner 2026-11-21: the client and product by id, beside the names as printed
         ...(selectedClient?._id ? { client: selectedClient._id } : {}),
         ...(selectedProductId ? { product: selectedProductId } : {}),
+        ...(!id && dispatchLineId ? { dispatchLineId } : {}),
         companyName: formData.companyName.trim(),
         senderCompanyName: formData.senderCompanyName ? formData.senderCompanyName.trim() : "",
         contact: formData.contact ? formData.contact.trim() : "",
@@ -720,9 +746,9 @@ export default function ShippingLabelForm({ id: propId, isReadOnly: propIsReadOn
                       placeholder="Batch No"
                       value={formData.contact}
                       maxLength={50}
-                      isReadOnly={isReadOnly}
+                      isReadOnly={isReadOnly || ofChallan}
                       onChange={(e) => {
-                        if (isReadOnly) return;
+                        if (isReadOnly || ofChallan) return;
                         const val = e.target.value.replace(/[^a-zA-Z0-9\s\-\/]/g, "");
                         if (val.length <= 50) {
                           setFormData({ ...formData, contact: val });
@@ -740,7 +766,7 @@ export default function ShippingLabelForm({ id: propId, isReadOnly: propIsReadOn
 
                   <FormControl isRequired isInvalid={!!errors.productName} flex={{ base: "1", md: "1.8" }} minW="180px">
                     <CustomFormLabel>Product Name</CustomFormLabel>
-                    {isReadOnly ? (
+                    {isReadOnly || ofChallan ? (
                       <CustomInput
                         placeholder="Enter Product Name"
                         value={formData.productName}

@@ -41,7 +41,7 @@ import { computeClientSimilarity } from "../utils/pdfChallanParser";
 export const isFromSept1OrLater = () => true;
 
 // Expanded Sub-table for Multi-Batch Products (Job Sheet Pattern)
-const DispatchExpandedBatchTable = ({ row, onCancel, onReturn, onReturns, onPack, onShip, onDeliver }) => {
+const DispatchExpandedBatchTable = ({ row, onCancel, onReturn, onReturns, onPack, onShip, onDeliver, onLabel }) => {
   const batches = Array.isArray(row?.lines) ? row.lines : Array.isArray(row?.batches) ? row.batches : [];
 
   if (batches.length === 0) {
@@ -76,7 +76,7 @@ const DispatchExpandedBatchTable = ({ row, onCancel, onReturn, onReturns, onPack
             <Th color="gray.700" fontSize="10px" textTransform="uppercase" fontStyle="italic" fontWeight="bold" py={1} px={2} whiteSpace="nowrap">Status</Th>
             <Th color="gray.700" fontSize="10px" textTransform="uppercase" fontStyle="italic" fontWeight="bold" py={1} px={2} whiteSpace="nowrap">Invoice</Th>
             <Th color="gray.700" fontSize="10px" textTransform="uppercase" fontStyle="italic" fontWeight="bold" py={1} px={2} whiteSpace="nowrap">Delivery</Th>
-            {(onCancel || onReturn || onReturns || onPack || onDeliver) && <Th py={1} px={2} />}
+            {(onCancel || onReturn || onReturns || onPack || onDeliver || onLabel) && <Th py={1} px={2} />}
           </Tr>
         </Thead>
         <Tbody>
@@ -148,9 +148,10 @@ const DispatchExpandedBatchTable = ({ row, onCancel, onReturn, onReturns, onPack
                   title={b.deliveredAt ? `Received by ${b.receivedBy}${b.damaged ? `, ${b.damaged} damaged` : ""}${b.short ? `, ${b.short} short` : ""}` : undefined}>
                   {b.deliveredAt ? `Delivered ${new Date(b.deliveredAt).toLocaleDateString("en-IN", { day: "2-digit", month: "short" })}${b.damaged || b.short ? " (with loss)" : ""}` : b.dispatchStatus === "dispatched" ? "On its way" : "-"}
                 </Td>
-                {(onCancel || onReturn || onReturns || onPack || onDeliver) && (
-                  <Td py={1} px={2} whiteSpace="nowrap">
+                {(onCancel || onReturn || onReturns || onPack || onDeliver || onLabel) && (
+                  <Td py={1} px={2} whiteSpace="normal" minW="235px" maxW="300px">
                     {b.dispatchId && onDeliver && b.dispatchStatus === "dispatched" && <Text as="button" type="button" fontSize="11px" color="blue.600" textDecoration="underline" mr={3} onClick={() => onDeliver(b)} data-testid={`dispatch-deliver-${b.challanNo}`}>Delivery…</Text>}
+                    {b.lineId && onLabel && b.dispatchStatus === "dispatched" && <Text as="button" type="button" fontSize="11px" color="blue.600" textDecoration="underline" mr={3} onClick={() => onLabel(b)} data-testid={`dispatch-label-${b.challanNo}`}>Shipping label…</Text>}
                     {b.dispatchId && onPack && <Text as="button" type="button" fontSize="11px" color="blue.600" textDecoration="underline" mr={3} onClick={() => onPack(b)} data-testid={`dispatch-pack-${b.challanNo}`}>Packing Slip…</Text>}
                     {b.dispatchId && onShip && <Text as="button" type="button" fontSize="11px" color="blue.600" textDecoration="underline" mr={3} onClick={() => onShip(b)} data-testid={`dispatch-ship-${b.challanNo}`}>Shipment…</Text>}
                     {b.dispatchId && onReturn && <Text as="button" type="button" fontSize="11px" color="blue.600" textDecoration="underline" mr={3} onClick={() => onReturn(b)} data-testid={`dispatch-return-${b.challanNo}`}>Return…</Text>}
@@ -199,6 +200,15 @@ export default function DispatchListing() {
       if (/packed already/.test(why)) navigate("/admin/dispatch/packing-slip", { state: { search: b.challanNo } });
       else await act(() => Promise.reject(err), "", "Can't make the Packing Slip");
     }
+  };
+  // A challan line's shipping label, filled from it (its certificate then says the packing); all of it on labels
+  // already: the last one opens
+  const mayLabel = hasPermission("shippingLabel_create");
+  const openLabel = async (b) => {
+    const filled = await act(() => apiClient.get(`/shipping-label/from-dispatch?line=${b.lineId}`), null, "Can't make the shipping label");
+    if (!filled?.data) return;
+    if (filled.data.quantity > 0) navigate(`/admin/shipping-label/create?line=${b.lineId}`);
+    else navigate(`/admin/shipping-label/view/${filled.data.labelIds[0]}`);
   };
   // A Shipment of a challan (ERPNext: Delivery Note › Create › Shipment, owner 2026-12-02): a new one filled from it (the
   // plant to the customer's ship-to address), not saved until its parcels and value are in
@@ -598,6 +608,7 @@ export default function DispatchListing() {
           const lineItem = {
             id: `${item._id}_l${idx}`,
             dispatchId: item._id,
+            lineId: line._id || line.id || null,
             challanNo: item.challanNo || "-",
             // Its invoice and delivery (owner 2026-12-21, proof of delivery)
             dispatchStatus: item.dispatchStatus,
@@ -1037,10 +1048,11 @@ export default function DispatchListing() {
               showCheckbox={false}
               expandableRows={true}
               isRowExpandable={(row) =>
-                (Array.isArray(row.lines) && row.lines.length > 1) ||
+                // One challan too: its label, delivery, return and cancel are in there
+                (Array.isArray(row.lines) && row.lines.some((l) => l.dispatchId)) ||
                 (Array.isArray(row.batches) && row.batches.length > 1)
               }
-              renderExpandedRow={(row) => <DispatchExpandedBatchTable row={row} onCancel={mayCancel ? setCancelling : null} onReturn={mayReturn ? openReturn : null} onReturns={openReturns} onPack={mayPack ? openPacking : null} onShip={mayPack ? openShipment : null} onDeliver={setDelivering} />}
+              renderExpandedRow={(row) => <DispatchExpandedBatchTable row={row} onCancel={mayCancel ? setCancelling : null} onReturn={mayReturn ? openReturn : null} onReturns={openReturns} onPack={mayPack ? openPacking : null} onShip={mayPack ? openShipment : null} onDeliver={setDelivering} onLabel={mayLabel ? openLabel : null} />}
             />
           )}
         </Box>

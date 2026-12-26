@@ -15,7 +15,7 @@ import { categories, certificatesOfAnalysis, documents, items, paperTypes, proce
 import { SOB } from '../sales/order-flow-hooks';
 import { SobService } from '../sales/sob.service';
 import { DISPATCH_ORDERS_FROM, DispatchService, Scope } from './dispatch.service';
-import { packingTextOf } from './domain/coa-packing';
+import { LooseLabel, looseLabelsFor, packingTextOf } from './domain/coa-packing';
 
 /** The Certificate of Analysis's document type */
 export const COA = 'COA';
@@ -196,16 +196,13 @@ export class CertificateOfAnalysisService {
     };
 
     // The shipping labels of these lines (else, without a dispatch, of the product and batch): packing and shippers
-    const labelWhere = productLines.length
-      ? inArray(shippingLabels.dispatchLineId, productLines.map((l) => l.id))
-      : and(eq(shippingLabels.companyId, sob.companyId), eq(shippingLabels.productId, o.productId),
-        batchesAsked.length ? sql`lower(trim(coalesce(${shippingLabels.contact}, ''))) in ${batchesAsked.map((b) => b.toLowerCase())}` : sql`trim(coalesce(${shippingLabels.contact}, '')) = ''`);
-    const labels = await ctx.tx.select({ packing: shippingLabels.packing, nos: shippingLabels.nos, bundle: shippingLabels.bundle, quantity: shippingLabels.quantity, boxes: shippingLabels.totalBoxes })
-      .from(shippingLabels).where(and(eq(shippingLabels.status, 1), labelWhere)).orderBy(sql`${shippingLabels.createdAt} desc`);
+    const labels = productLines.length ? await this.labelsOf(ctx, productLines)
+      : await this.looseLabels(ctx, { companyId: sob.companyId, orderId: o.id, productId: o.productId, productName: o.productName ?? '' }, batchesAsked);
     const packing = packingTextOf(labels);
-    const labelQty = labels.reduce((t, l) => t + (l.quantity ?? 0), 0);
     const dispatchedQty = productLines.reduce((t, l) => t + l.dispatchQty, 0);
-    const quantity = labelQty > 0 ? String(labelQty) : productLines.length ? `${dispatchedQty} PCS` : '-';
+    // What went on the challan; before it goes, what its labels say
+    const labelQty = labels.reduce((t, l) => t + (l.quantity ?? 0), 0);
+    const quantity = productLines.length ? `${dispatchedQty} PCS` : labelQty > 0 ? String(labelQty) : '-';
     const lineBatches = [...new Set(productLines.map((l) => clean(l.batchNo)).filter(Boolean))];
 
     // The invoice made for the dispatch in the accounts software (0306), else its delivery challan, as the old team's
@@ -219,6 +216,45 @@ export class CertificateOfAnalysisService {
       quantity, packing: packing || '-', totalShipper: labels.length ? String(labels.reduce((t, l) => t + l.boxes, 0)) : '-',
       specs,
     };
+  }
+
+  /** Live labels of a product and batch made without a challan, since its order came in (an older order's are not its) */
+  private async looseLabels(ctx: Ctx, of: { companyId: string; orderId: string; productId: string; productName: string }, batches: string[]): Promise<LooseLabel[]> {
+    return ctx.tx.select({ packing: shippingLabels.packing, nos: shippingLabels.nos, bundle: shippingLabels.bundle, quantity: shippingLabels.quantity, boxes: shippingLabels.totalBoxes })
+      .from(shippingLabels).where(and(eq(shippingLabels.status, 1), eq(shippingLabels.companyId, of.companyId), sql`${shippingLabels.dispatchLineId} is null`,
+        sql`(${shippingLabels.productId} = ${of.productId} or (${shippingLabels.productId} is null and lower(trim(${shippingLabels.productName})) = ${of.productName.trim().toLowerCase()}))`,
+        batches.length ? sql`lower(trim(coalesce(${shippingLabels.contact}, ''))) in ${batches.map((b) => b.trim().toLowerCase())}` : sql`trim(coalesce(${shippingLabels.contact}, '')) in ('', '-')`,
+        sql`${shippingLabels.createdAt} >= (select x.created_at from documents x where x.id = ${of.orderId})`))
+      .orderBy(sql`${shippingLabels.createdAt} desc`);
+  }
+
+  /**
+   * The labels of these dispatched lines: those made for the line itself; for a line with none, those made without a
+   * challan when it is certain they are its (looseLabelsFor). A line left without: none at all, so the certificate never
+   * says the packing of a part as the whole's
+   */
+  private async labelsOf(ctx: Ctx, lines: { id: string; batchNo: string | null; dispatchQty: number }[]): Promise<LooseLabel[]> {
+    const own = await ctx.tx.select({ lineId: shippingLabels.dispatchLineId, packing: shippingLabels.packing, nos: shippingLabels.nos, bundle: shippingLabels.bundle, quantity: shippingLabels.quantity, boxes: shippingLabels.totalBoxes })
+      .from(shippingLabels).where(and(eq(shippingLabels.status, 1), inArray(shippingLabels.dispatchLineId, lines.map((l) => l.id)))).orderBy(sql`${shippingLabels.createdAt} desc`);
+    const out: LooseLabel[] = [];
+    for (const line of lines) {
+      const mine = own.filter((l) => l.lineId === line.id);
+      if (mine.length) { out.push(...mine); continue; }
+      const [of] = (await ctx.tx.execute<{ company_id: string; order_id: string; product_id: string; product_name: string }>(sql`
+        select d.company_id, o.id as order_id, o.product_id, p.name as product_name from dispatch_lines l join dispatches d on d.id = l.dispatch_id
+          join orders_received o on o.id = l.order_id join products p on p.id = o.product_id where l.id = ${line.id}`)).rows;
+      const loose = await this.looseLabels(ctx, { companyId: of.company_id, orderId: of.order_id, productId: of.product_id, productName: of.product_name }, line.batchNo ? [line.batchNo] : []);
+      const others = loose.length ? (await ctx.tx.execute<{ quantity: number }>(sql`
+        select l.quantity from dispatch_lines l join dispatches d on d.id = l.dispatch_id join documents x on x.id = d.id join orders_received o on o.id = l.order_id
+        where l.id <> ${line.id} and d.company_id = ${of.company_id} and x.status = 'dispatched' and o.product_id = ${of.product_id}
+          and lower(trim(coalesce(l.batch_name, ''))) = ${(line.batchNo ?? '').trim().toLowerCase()}
+          and x.created_at >= (select y.created_at from documents y where y.id = ${of.order_id})
+          and not exists (select 1 from shipping_labels s where s.dispatch_line_id = l.id and s.status = 1)`)).rows.map((r) => Number(r.quantity)) : [];
+      const found = looseLabelsFor(loose, line.dispatchQty, others);
+      if (!found) return [];
+      out.push(...found);
+    }
+    return out;
   }
 
   /**

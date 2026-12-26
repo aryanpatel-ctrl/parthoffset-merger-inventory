@@ -107,6 +107,7 @@ export const oldLabel = (l: Label, createdBy: { id: string; name: string; userNa
   partialShipperHandling: text(l.partialShipperHandling),
   status: l.status,
   dispatchId: l.dispatchId,
+  dispatchLineId: l.dispatchLineId,
   dispatchNumber: l.dispatchNumber,
   plantId: l.plantId,
   createdBy: createdBy ? { id: createdBy.id, name: createdBy.name, userName: createdBy.userName } : l.createdBy,

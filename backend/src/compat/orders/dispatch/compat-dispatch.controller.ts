@@ -351,6 +351,7 @@ const pdfFile = (res: Response, file: { fileName: string; content: Buffer }, ext
  *   GET  /shipping-label               the Shipping Labels list (ListingLayout): newest first, search as the current
  *                                      list (company, batch, product, packing, quantity); status none / 1 live, 2 deleted
  *   POST /shipping-label               a new label at the user's plant (plantFor); ?download=true answers its PDF
+ *   GET  /shipping-label/from-dispatch ?line=: a new label of a dispatched line, filled (owner 2026-12-26)
  *   GET  /shipping-label/:id           the form (createdBy with its name)
  *   PUT  /shipping-label/:id           an edit; ?download=true answers the PDF
  *   GET  /shipping-label/:id/download  the PDF: one label per shipper, 8 to an A4 page (the platform's /pdf)
@@ -391,6 +392,17 @@ export class CompatShippingLabelController {
     return oldOk('Shipping labels fetched successfully', mongoIds(page));
   }
 
+  /** What a new label of a dispatched line opens with (?line=): its receiver, product, batch and pieces without a label */
+  @Get('from-dispatch')
+  @RequirePermission(LABEL_CREATE)
+  async fromDispatch(@Auth() who: Principal, @Query('line') line: string) {
+    const out = await readAs(this.db, who, async (ctx) => {
+      const lineId = await platformId(ctx.tx, dispatchLines, line, 'Dispatch line not found');
+      return this.labels.prefill(ctx, lineId, (org) => assertCan(who, LABEL_CREATE, org, 'make shipping labels for this plant'));
+    });
+    return oldOk('Shipping label of a challan', mongoIds({ ...out, client: out.clientId, product: out.productId }));
+  }
+
   @Get(':id/download')
   @RequirePermission(LABEL_READ)
   async download(@Auth() who: Principal, @Param('id') id: string, @Res({ passthrough: true }) res: Response) {
@@ -416,7 +428,7 @@ export class CompatShippingLabelController {
     }
     const made = await runAs(this.db, who, async (ctx) => {
       const plantId = await plantFor(ctx, who, LABEL_CREATE, b.plantId);
-      const l = await this.labels.create(ctx, { ...labelInput(b), ...(await labelIds(ctx, b)), plantId }, (org) => assertCan(who, LABEL_CREATE, org, 'make shipping labels for this plant'));
+      const l = await this.labels.create(ctx, { ...labelInput(b), ...(await labelIds(ctx, b)), plantId, ...(b.dispatchLineId ? { dispatchLineId: await platformId(ctx.tx, dispatchLines, b.dispatchLineId, 'Dispatch line not found') } : {}) }, (org) => assertCan(who, LABEL_CREATE, org, 'make shipping labels for this plant'));
       return { doc: await this.oldOne(ctx, l), pdf: textOf(download) === 'true' ? await this.labels.pdf(ctx, l.id) : null };
     });
     // With ?download=true the current app streams the PDF (200) with the new label's id in a header
