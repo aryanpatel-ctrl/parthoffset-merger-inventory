@@ -9,6 +9,8 @@ export const REASON_KINDS = {
   waste: 'Waste',
   downtime: 'Downtime',
   qc_reject: 'QC reject',
+  // Owner 2026-12-26: whose the sheets in-process QC rejected are (the decision on a rejected lot, 0347)
+  qc_cause: 'QC rejection cause',
   close_short: 'Close short',
   reprint: 'Reprint',
   grn_reject: 'GRN QC reject',

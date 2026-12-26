@@ -13,7 +13,7 @@ import { OrgService } from '../../core/org/org.service';
 import { SettingsService } from '../../core/settings/settings.service';
 import type { Ctx } from '../../db/db.service';
 import {
-  companies, documents, items, stockMovements, jobWorkOrderChoices, jobWorkOrderItems, jobWorkOrderMaterials, jobWorkOrders, jobWorkOrderTools, machineDowntimes, machines, scheduleSlots, stockBalances, storageLocations, suppliers, tools, workOrderOutputMaterials,
+  companies, documents, items, stockMovements, jobWorkOrderChoices, jobWorkOrderItems, jobWorkOrderMaterials, jobWorkOrders, jobWorkOrderTools, machineDowntimes, machines, operationTypes, scheduleSlots, stockBalances, storageLocations, suppliers, tools, workOrderOutputMaterials,
   workOrderOutputs, workOrderRuns, workOrders,
 } from '../../db/schema';
 import { activeReasonsOf, reasonByCode } from '../masters/reason-views';
@@ -195,6 +195,14 @@ export class JobWorkService {
       vehicle: textOf(input.vehicle, 'The vehicle', 60), transporter: textOf(input.transporter, 'The transporter', 120), ewayBill: textOf(input.ewayBill, 'The e-way bill number', 30), note: textOf(input.note, 'The note', 500),
       createdBy: ctx.userId,
     });
+    // What goes with the process's job work (owner 2026-12-26: samples, proofs from the Process Master): on its challan, changed there
+    const [kind] = await ctx.tx.select({ sends: operationTypes.jobWorkSends }).from(operationTypes).where(eq(operationTypes.code, op.operation)).limit(1);
+    const sends = (kind?.sends ?? []).slice(0, 30);
+    if (sends.length) {
+      await ctx.tx.insert(jobWorkOrderItems).values(sends.map((x, i) => ({
+        tenantId: ctx.tenantId, jwoId: id, lineNo: i + 1, description: x.description, quantity: String(x.quantity), unit: x.unit, mustReturn: x.mustReturn, note: 'Process Master',
+      })));
+    }
     await this.audit.record(ctx, { docType: WORK_ORDER, docId: view.id, action: 'update', changes: [{ field: `operation ${seq} job work`, from: null, to: `${doc.label}: ${quantity} ${op.inUnit} to ${supplier.name}` }], reason: source === 'downtime' ? 'From the machine\'s breakdown entry' : 'Placed at a job worker' });
     return this.get(ctx, id);
   }
@@ -280,8 +288,9 @@ export class JobWorkService {
       const line = f.view.mr?.lines.find((l) => l.id === m.mrLineId);
       // Store material with none of it in the job's work in process (the operation not run here): straight from the store
       // on the challan, no issue slip (owner 2026-12-25; ERPNext: Send to Subcontractor from the source warehouse). One
-      // issued to the job already (a run started, a breakdown) goes from work in process
-      const fromStore = m.source === 'wip' && !run && !(m.there > 0);
+      // issued to the job already (a run started in house, a breakdown) goes from work in process; a second order of an
+      // operation run only at job workers (Send more to the job worker) goes from the store too
+      const fromStore = m.source === 'wip' && (!run || run.way === 'job_work') && !(m.there > 0);
       const source = fromStore ? 'store' as const : m.source;
       const issued = m.source === 'floor' || fromStore || !!run || (line?.issuedQty ?? 0) > 0;
       const full = defaultUse(m.planned, f.op.inQty, quantity, m.decimals, Number.POSITIVE_INFINITY);
@@ -787,6 +796,8 @@ export class JobWorkService {
         return { seq: b, label: o?.label ?? String(b), inUnit: o?.inUnit ?? null, outUnit: o?.outUnit ?? null, input: r?.input ?? 0, good: r?.good ?? 0, waste: r?.waste ?? 0, forward: f.qc.get(b)?.forward ?? r?.good ?? 0, done: r?.status === 'done' };
       }),
       materials,
+      // The sheets themselves, the challan's first line (owner 2026-12-26): what the operations before it gave on
+      sheets: { quantity, unit: f.op.inUnit, from: f.op.after.map((b) => `${b} ${f.view.operations.find((x) => x.seq === b)?.label ?? ''}`.trim()), received: received.input, outside },
       // What goes with it (owner 2026-12-25): on a draft as chosen, each line's problem; once sent what went and came back
       goesWith: facts
         ? { chosen: true, materials: facts.goes.materials.map(({ itemId: _i, placeId: _p, ...m }) => m), tools: facts.goes.tools, others: facts.goes.others }

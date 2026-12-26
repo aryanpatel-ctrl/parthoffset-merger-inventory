@@ -54,7 +54,7 @@ import InputMask from "react-input-mask";
 import FormLayout from "../../../Admin/layouts/FormLayout";
 import SectionLayout from "../../../Admin/layouts/SectionLayout";
 import ButtonsLayout from "../../../Admin/layouts/ButtonsLayout";
-import StepReceived from "../components/StepReceived";
+import StepFlow from "../components/StepFlow";
 import CustomFormLabel from "../../../shared/components/forms/CustomFormLabel";
 import { CreatedInfoFields } from "../../../shared/components/forms";
 import CustomInput from "../../../shared/components/forms/CustomInput";
@@ -2152,6 +2152,16 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
           </ModalContent>
         </Modal>
       <FormLayout>
+        <StepFlow
+          path="emboss"
+          id={id}
+          words="emboss block"
+          plateStatus={emboss.plateStatus}
+          vendor={emboss.vendorName}
+          isReadOnly={isReadOnly}
+          onChange={(doc) => { const got = { plateStatus: doc?.plateStatus, embossStatus: doc?.embossStatus }; setEmboss((prev) => ({ ...prev, ...got })); setInitialEmboss((prev) => (prev ? { ...prev, ...got } : prev)); }}
+          rightOf="emboss"
+        />
         {/* Mode Selection */}
         <FormControl mb={4}>
           <RadioGroup
@@ -2917,15 +2927,6 @@ export default function EmbossForm({ id: propId, isReadOnly = false, initialEdit
         )}
 
         {/* Buttons */}
-        <StepReceived
-          path="emboss"
-          id={id}
-          words="emboss block"
-          plateStatus={emboss.plateStatus}
-          vendor={emboss.vendorName}
-          isReadOnly={isReadOnly}
-          onChange={(doc) => { const got = { plateStatus: doc?.plateStatus, embossStatus: doc?.embossStatus }; setEmboss((prev) => ({ ...prev, ...got })); setInitialEmboss((prev) => (prev ? { ...prev, ...got } : prev)); }}
-        />
         <ButtonsLayout>
           {!isReadOnly ? (
             <>

@@ -57,7 +57,7 @@ import { ChevronDownIcon, AttachmentIcon, DownloadIcon, WarningIcon } from "@cha
 import FormLayout from "../../../Admin/layouts/FormLayout";
 import SectionLayout from "../../../Admin/layouts/SectionLayout";
 import ButtonsLayout from "../../../Admin/layouts/ButtonsLayout";
-import StepReceived from "../components/StepReceived";
+import StepFlow from "../components/StepFlow";
 import CustomFormLabel from "../../../shared/components/forms/CustomFormLabel";
 import { CreatedInfoFields } from "../../../shared/components/forms";
 import CustomInput from "../../../shared/components/forms/CustomInput";
@@ -1007,6 +1007,16 @@ export default function DieDrawingForm({ id: propId, isReadOnly = false, initial
       </Helmet>
 
       <FormLayout>
+        <StepFlow
+          path="die-drawing"
+          id={id}
+          words="die"
+          plateStatus={dieDrawing.plateStatus}
+          vendor={dieDrawing.vendorName}
+          isReadOnly={isReadOnly}
+          onChange={(doc) => { const got = { plateStatus: doc?.plateStatus, dieDrawingStatus: doc?.dieDrawingStatus }; setDieDrawing((prev) => ({ ...prev, ...got })); setInitialDieDrawing((prev) => (prev ? { ...prev, ...got } : prev)); }}
+          rightOf="dieDrawing"
+        />
         <FormControl mb={4}>
           <RadioGroup
             onChange={(val) => {
@@ -2040,16 +2050,6 @@ export default function DieDrawingForm({ id: propId, isReadOnly = false, initial
             )}
           </>
         )}
-
-        <StepReceived
-          path="die-drawing"
-          id={id}
-          words="die"
-          plateStatus={dieDrawing.plateStatus}
-          vendor={dieDrawing.vendorName}
-          isReadOnly={isReadOnly}
-          onChange={(doc) => { const got = { plateStatus: doc?.plateStatus, dieDrawingStatus: doc?.dieDrawingStatus }; setDieDrawing((prev) => ({ ...prev, ...got })); setInitialDieDrawing((prev) => (prev ? { ...prev, ...got } : prev)); }}
-        />
         <ButtonsLayout>
           {!isReadOnly ? (
             <>

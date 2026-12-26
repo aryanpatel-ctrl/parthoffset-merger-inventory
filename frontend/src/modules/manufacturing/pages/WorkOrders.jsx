@@ -28,7 +28,7 @@ export default function WorkOrders({ initialTab = "all" }) {
         status="all"
         jobSheetStyle
         columns={[
-          { name: "Work Order", value: "number", render: (w) => <Text as="span" fontWeight="semibold">{w.number}</Text> },
+          { name: "Work Order", value: "number", render: (w) => <Text as="span" fontWeight="semibold">{w.number}{w.makeUpOfNumber ? <Text as="span" fontWeight="normal" color="gray.600">{` (make-up of ${w.makeUpOfNumber})`}</Text> : null}</Text> },
           { name: "Job Plan", value: "jobPlanNumber", render: (w) => w.jobPlanNumber || "-" },
           { name: "Product", value: "productName", render: (w) => w.productName || "-" },
           { name: "To Make", value: "targetQty", render: (w) => Number(w.targetQty || 0).toLocaleString("en-IN") },

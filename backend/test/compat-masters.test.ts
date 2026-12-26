@@ -473,6 +473,13 @@ describe('the Process Master (owner 2026-11-05)', () => {
     // The plant's row left out: taken off; a section not sent stays
     const fewer = (await as(admin).put('/process-master/window_patching', { standards: [{ plantId: null, speedPerHour: 3200 }] })).body.data;
     expect([fewer.standards.map((f: { speedPerHour: number }) => f.speedPerHour), fewer.machines.length, fewer.needsMaterials]).toEqual([[3200], 1, ['films']]);
+    // What goes with its job work (owner 2026-12-26): rows at once; each checked; a section not sent stays
+    const sends = await as(admin).put('/process-master/window_patching', { jobWorkSends: [{ description: 'Approved sample', quantity: 2, unit: 'Nos', mustReturn: true }, { description: 'Window film guide', quantity: 1 }] });
+    expect([sends.status, sends.body.data.jobWorkSends]).toEqual([200, [{ description: 'Approved sample', quantity: 2, unit: 'Nos', mustReturn: true }, { description: 'Window film guide', quantity: 1, unit: 'Nos', mustReturn: true }]]);
+    const bad = await as(admin).put('/process-master/window_patching', { jobWorkSends: [{ description: 'Approved sample', quantity: -1 }] });
+    expect([bad.status, bad.body.message]).toEqual([400, 'Goes with job work row 1: how many is a number above 0 (at most 3 decimals)']);
+    expect((await as(admin).put('/process-master/window_patching', { label: 'Window patching (PET)' })).body.data.jobWorkSends).toHaveLength(2);
+    expect((await as(admin).put('/process-master/window_patching', { jobWorkSends: [] })).body.data.jobWorkSends).toEqual([]);
     // Inactive: out of the list unless asked; active again
     expect((await as(admin).post('/process-master/window_patching/status', { status: 0 })).body.data.status).toBe(0);
     expect((await processes()).rows.map((r: { code: string }) => r.code)).not.toContain('window_patching');

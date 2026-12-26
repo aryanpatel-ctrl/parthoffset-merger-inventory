@@ -25,6 +25,9 @@ export const OPERATION_CODES = ['sheeting', 'printing', 'coating', 'gang_separat
 export const ALWAYS_ON_CODES = ['sheeting', 'printing', 'die_cut', 'packing'] as const;
 const codeList = (codes: readonly string[]) => sql.raw(`array[${codes.map((c) => `'${c}'`).join(', ')}]::text[]`);
 
+/** A thing that goes with a process's job work (a sample, a proof): how many, its unit, whether it comes back */
+export interface JobWorkSend { description: string; quantity: number; unit: string; mustReturn: boolean }
+
 /**
  * The Operation master (report 2026-12-01 item 10; ERPNext: Operation; the Process Master's list): every company's
  * built-in operations (is_builtin: what they do is in code by their code; the factory names them and takes them off
@@ -47,6 +50,8 @@ export const operationTypes = pgTable('operation_types', {
   description: text('description'),
   /** ERPNext Operation's Is Corrective Operation (0240): may rework another step on a corrective Operation Card */
   isCorrectiveOperation: boolean('is_corrective_operation').notNull().default(false),
+  /** What goes with its job work (owner 2026-12-26, 0348): a new job work draft of it starts with these on its challan */
+  jobWorkSends: jsonb('job_work_sends').notNull().default(sql`'[]'::jsonb`).$type<JobWorkSend[]>(),
   status: integer('status').notNull().default(1),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -54,6 +59,7 @@ export const operationTypes = pgTable('operation_types', {
 }, (t) => [
   unique('operation_types_tenant_id').on(t.tenantId, t.id),
   check('operation_types_status', sql`${t.status} in (0, 1)`),
+  check('operation_types_job_work_sends', sql`jsonb_typeof(${t.jobWorkSends}) = 'array' and jsonb_array_length(${t.jobWorkSends}) <= 20`),
   uniqueIndex('operation_types_code').on(t.tenantId, t.code),
   uniqueIndex('operation_types_label').on(t.tenantId, sql`lower(${t.label})`),
   check('operation_types_stage', sql`${t.stage} in ('cut', 'sheet', 'convert', 'piece', 'pack') and (${t.isBuiltin} or ${t.stage} in ('sheet', 'piece')) and (${t.stage} = 'sheet' or not ${t.perSide})`),
@@ -421,7 +427,7 @@ export const toolMoves = pgTable('tool_moves', {
 ]);
 
 /** The reason kinds' codes (modules/masters/domain/floor REASON_KINDS; a test keeps the two the same) */
-export const REASON_CODES = ['waste', 'downtime', 'qc_reject', 'close_short', 'reprint', 'grn_reject', 'rate_change', 'gsm_change', 'stock_adjustment', 'grn_variance',
+export const REASON_CODES = ['waste', 'downtime', 'qc_reject', 'qc_cause', 'close_short', 'reprint', 'grn_reject', 'rate_change', 'gsm_change', 'stock_adjustment', 'grn_variance',
   'mr_purpose', 'mr_supplementary', 'order_close', 'quantity_change', 'process_change', 'artwork_change', 'approval_cancel', 'step_edit', 'die_drawing_change', 'extra_plate', 'record_cancel', 'fg_write_off', 'customer_return', 'mr_cut', 'paper_alternative', 'supply_reassign',
   'floor_role', 'plate_type', 'die_type', 'transport_mode',
   'return_decision', 'return_disposition', 'issue_return_target', 'qc_status', 'issue_type', 'return_type', 'debit_note_type'] as const;

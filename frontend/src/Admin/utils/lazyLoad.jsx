@@ -178,6 +178,7 @@ export const PrintingPlate = lazyPage(() => import("../../modules/process_approv
 export const PrintingPlateForm = lazyPage(() => import("../../modules/process_approval/pages/PrintingPlateUpdateForm"));
 export const CoatingPlateForm = lazyPage(() => import("../../modules/process_approval/pages/CoatingPlateUpdateForm"));
 export const CoatingPlate = lazyPage(() => import("../../modules/process_approval/pages/CoatingPlate"));
+export const VendorStock = lazyPage(() => import("../../modules/process_approval/pages/VendorStock"));
 export const PendingListing = lazyPage(() => import("../../modules/audit/pages/PendingViews/PendingListing"));
 export const AuditLogs = lazyPage(() => import("../../modules/audit/pages/AuditLogs/AuditLogs"));
 export const Notifications = lazyPage(() => import("../../modules/notifications/pages/Notifications"));

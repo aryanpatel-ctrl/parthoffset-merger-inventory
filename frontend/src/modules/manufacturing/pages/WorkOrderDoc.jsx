@@ -45,6 +45,8 @@ export default function WorkOrderDoc() {
   const [finAsk, setFinAsk] = useState(null);
   const [recv, setRecv] = useState({ quantity: "", postingDate: "" });
   const [qcLines, setQcLines] = useState({});
+  // Short by QC's scrap (owner 2026-12-26): made up (a make-up work order) or closed short with a reason
+  const [mu, setMu] = useState({ pieces: "", reason: "" });
 
   const take = useCallback((w) => {
     setWo(w);
@@ -121,6 +123,8 @@ export default function WorkOrderDoc() {
             <FormControl><CustomFormLabel>Customer</CustomFormLabel><CustomInput value={wo.clientName || "-"} isReadOnly /></FormControl>
             <FormControl><CustomFormLabel>Product</CustomFormLabel><CustomInput value={wo.productName || "-"} isReadOnly /></FormControl>
             <FormControl><CustomFormLabel>To make (pcs)</CustomFormLabel><CustomInput value={n(wo.targetQty)} isReadOnly /></FormControl>
+            {wo.makeUpOf && <FormControl><CustomFormLabel>Make-up of</CustomFormLabel>
+              <Link fontSize="0.8rem" color="blue.500" onClick={() => navigate(`/admin/work-order/view/${idOf(wo.makeUpOf)}`)} data-testid="wo-make-up-of">{wo.makeUpOf.number}</Link></FormControl>}
             <FormControl><CustomFormLabel>Due</CustomFormLabel><CustomInput value={formatDate(wo.dueDate)} isReadOnly /></FormControl>
             <FormControl>
               <Tooltip label={`Proposed: ${wo.needByHow}`} hasArrow><span><CustomFormLabel>Material needed by</CustomFormLabel></span></Tooltip>
@@ -264,6 +268,27 @@ export default function WorkOrderDoc() {
               </Table>
             </Box>
 
+            {/* Short by QC's scrap (owner 2026-12-26): what is still to settle and the make-up work orders */}
+            {(fin.shortage?.lines?.length > 0 || fin.shortage?.makeUps?.length > 0) && (
+              <>
+                <Text fontSize="sm" fontWeight="bold" mt={4} mb={1}>Short by QC scrap</Text>
+                <Box overflowX="auto">
+                  <Table size="sm" data-testid="wo-shortage" style={{ width: "100%", minWidth: "max-content" }}>
+                    <Thead><Tr><Th {...th}>Step</Th><Th {...th}>Scrapped</Th><Th {...th}>Pieces short</Th><Th {...th}>Settled</Th></Tr></Thead>
+                    <Tbody>
+                      {(fin.shortage.lines || []).map((l) => (
+                        <Tr key={idOf(l)}><Td {...td}>{`${l.seq} ${l.label}`}</Td><Td {...td}>{`${n(l.scrap)} ${l.unit}`}</Td><Td {...td}>{`${n(l.pieces)} ${fin.shortage.unit}`}</Td><Td {...td} color="gray.500">Not yet</Td></Tr>
+                      ))}
+                      {(fin.shortage.makeUps || []).map((m) => (
+                        <Tr key={idOf(m)}><Td {...td} colSpan={2}>Make-up work order</Td><Td {...td}>{`${n(m.targetQty)} ${fin.shortage.unit}`}</Td>
+                          <Td {...td}><Link color="blue.500" onClick={() => navigate(`/admin/work-order/view/${idOf(m)}`)}>{`${m.number} (${m.status.replace(/_/g, " ")})`}</Link></Td></Tr>
+                      ))}
+                    </Tbody>
+                  </Table>
+                </Box>
+              </>
+            )}
+
             {/* Issued against used, per material (PDF page 26 step 04): the difference should be 0 */}
             <Text fontSize="sm" fontWeight="bold" mt={4} mb={1}>Material reconciliation</Text>
             <Box overflowX="auto">
@@ -314,6 +339,20 @@ export default function WorkOrderDoc() {
             <CustomButton onClick={() => { setRecv({ quantity: String(fin.available || ""), postingDate: new Date().toISOString().slice(0, 10) }); setFinAsk({ kind: "receive" }); }} isDisabled={!!receiveWhy} style={btn} data-testid="wo-receive">Receive finished goods</CustomButton>
           </Tooltip>
         )}
+        {/* Short by QC's scrap: made up or closed short before it completes (owner 2026-12-26) */}
+        {fin && fin.shortage?.lines?.length > 0 && onFloor && (() => {
+          const why = fin.shortage.makeUpWhy || may("workOrder_complete");
+          return (
+            <>
+              <Tooltip label={why} isDisabled={!why} shouldWrapChildren hasArrow>
+                <CustomButton onClick={() => { setMu({ pieces: String(fin.shortage.pieces), reason: "" }); setFinAsk({ kind: "makeUp" }); }} isDisabled={!!why} style={btn} data-testid="wo-make-up">Make up</CustomButton>
+              </Tooltip>
+              <Tooltip label={why} isDisabled={!why} shouldWrapChildren hasArrow>
+                <CustomButton designType={3} onClick={() => { setMu({ pieces: "", reason: "" }); setFinAsk({ kind: "closeShort" }); }} isDisabled={!!why} style={btn} data-testid="wo-close-short">Close short</CustomButton>
+              </Tooltip>
+            </>
+          );
+        })()}
         {fin && wo.status === "running" && !(fin.available > 0) && (
           <Tooltip label={<Box whiteSpace="pre-line">{completeWhy}</Box>} isDisabled={!completeWhy} shouldWrapChildren hasArrow>
             <CustomButton onClick={() => setFinAsk({ kind: "complete" })} isDisabled={!!completeWhy} style={btn} data-testid="wo-complete">Complete</CustomButton>
@@ -414,6 +453,45 @@ export default function WorkOrderDoc() {
         onClose={() => setFinAsk(null)}
         onConfirm={(note) => finish("complete", { note: note || undefined }, `${wo.number} completed`)}
       />
+
+      <ReasonDialog
+        isOpen={finAsk?.kind === "makeUp"}
+        title={`Make up the scrap: ${wo.number}`}
+        prompt={`${n(fin?.shortage?.pieces)} ${fin?.shortage?.unit || "pcs"} short by QC scrap. A make-up work order is made for the same job (its route, tools and the plan's share of the material), Created: send its MR to procurement.`}
+        placeholder="Note (optional)"
+        confirmLabel="Make the make-up work order"
+        colorScheme="blue"
+        minLength={0}
+        validate={() => (!(Number(mu.pieces) > 0) || !Number.isInteger(Number(mu.pieces)) ? "Give the pieces to make up (a whole number)" : "")}
+        onClose={() => setFinAsk(null)}
+        onConfirm={() => finish("make-up", { pieces: Number(mu.pieces) }, "Make-up work order made")}
+      >
+        <FormControl mb={2}><CustomFormLabel>{`Pieces to make up (${fin?.shortage?.unit || "pcs"})`}</CustomFormLabel>
+          <CustomInput type="number" min={1} step={1} value={mu.pieces} onChange={(e) => setMu((x) => ({ ...x, pieces: e.target.value }))} aria-label="Pieces to make up" data-testid="wo-make-up-pieces" /></FormControl>
+      </ReasonDialog>
+
+      <ReasonDialog
+        isOpen={finAsk?.kind === "closeShort"}
+        title={`Close short: ${wo.number}`}
+        prompt={`${n(fin?.shortage?.pieces)} ${fin?.shortage?.unit || "pcs"} short by QC scrap are not made up. Say why.`}
+        placeholder="Note"
+        confirmLabel="Close short"
+        colorScheme="blue"
+        minLength={0}
+        validate={() => (!mu.reason ? "Why is it not made up? Choose a reason" : "")}
+        onClose={() => setFinAsk(null)}
+        onConfirm={(note) => {
+          const r = (fin?.shortage?.closeShortReasons || []).find((x) => x.code === mu.reason);
+          if (r?.needsNote && !note) throw new Error(`"${r.label}" needs a note: say why`);
+          return finish("close-short", { reason: mu.reason, note: note || undefined }, "Closed short");
+        }}
+      >
+        <FormControl mb={2}><CustomFormLabel>Why</CustomFormLabel>
+          <Select size="sm" fontSize="0.8rem" value={mu.reason} onChange={(e) => setMu((x) => ({ ...x, reason: e.target.value }))} aria-label="Why not made up" data-testid="wo-close-short-reason">
+            <option value="">Choose</option>
+            {(fin?.shortage?.closeShortReasons || []).map((r) => <option key={r.code} value={r.code}>{r.label}</option>)}
+          </Select></FormControl>
+      </ReasonDialog>
 
       <ReasonDialog
         isOpen={cancelAsk}

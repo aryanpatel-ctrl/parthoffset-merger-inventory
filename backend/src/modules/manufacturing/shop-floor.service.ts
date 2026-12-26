@@ -25,7 +25,7 @@ import { StockLedgerService } from '../stock/stock-ledger.service';
 import { conditionLabel, TOOL_MOVES, ToolMove } from '../masters/domain/tool-cycle';
 import { OPERATION_TOOLS } from './domain/schedule-rules';
 import { defaultUse, inputFor, inputReady, startWhy } from './domain/shop-floor-rules';
-import { InspectInput, InProcessQcService, OpQc, QueueRow } from './in-process-qc.service';
+import { DecideInput, InspectInput, InProcessQcService, OpQc, QueueRow } from './in-process-qc.service';
 import { FIRST_SHEET_AT_START, START_WAITS_FOR_FLOOR, WORK_ORDER } from './manufacturing-types';
 import { extrasOf, handoversOf, machineDownOf, openJobWorkOf, outsideOf, runKey, runsOf, RunSummary } from './shop-floor-reads';
 import { stillToRun } from './domain/job-work-rules';
@@ -254,7 +254,7 @@ export class ShopFloorService {
       view, runs,
       last: last.map((o) => {
         const q = qc.get(o.seq);
-        return { seq: o.seq, label: o.label, outUnit: o.outUnit, forward: this.forwardOf(view, o.seq, runs, qc), status: runs.get(runKey(woId, o.seq))?.status ?? null, waitingQc: q ? q.pending + q.held + q.rework : 0 };
+        return { seq: o.seq, label: o.label, outUnit: o.outUnit, forward: this.forwardOf(view, o.seq, runs, qc), status: runs.get(runKey(woId, o.seq))?.status ?? null, waitingQc: q ? q.pending + q.held + q.rework + q.rejected : 0 };
       }),
     };
   }
@@ -378,7 +378,7 @@ export class ShopFloorService {
       },
       materials, entries, pauses,
       tools: await this.toolBoard(ctx, view, op),
-      reasons: { downtime: await activeReasonsOf(ctx, 'downtime'), waste: await activeReasonsOf(ctx, 'waste'), closeShort: await activeReasonsOf(ctx, 'close_short') },
+      reasons: { downtime: await activeReasonsOf(ctx, 'downtime'), waste: await activeReasonsOf(ctx, 'waste'), closeShort: await activeReasonsOf(ctx, 'close_short'), qcCause: await activeReasonsOf(ctx, 'qc_cause') },
       recordWhy: !run ? 'Start it first' : atJobWorker ? `It runs at the job worker: receive what comes back on its job work order${jobWork.length ? ` (${jobWork.map((j) => j.number ?? 'a draft').join(', ')})` : ''}` : run.status === 'paused' ? 'It is paused: resume it first' : run.status === 'done' ? 'It is finished' : qcRecordWhy ?? (left <= 0 ? `No ${op.inUnit} ready for it now${op.after.length ? ` (the ones before it give more as they record${op.after.some((b) => qc.get(b)?.gate.lots) ? ' and QC accepts' : ''})` : ''}` : null),
       finishWhy: !run ? 'Start it first' : run.status === 'done' ? 'It is finished' : jobWork.length ? `${jobWork.map((j) => j.number ?? 'A draft job work order').join(', ')} ${jobWork.length === 1 ? 'is' : 'are'} still open: close ${jobWork.length === 1 ? 'it' : 'them'} (or cancel a draft) first` : beforeOpen.length ? `Finish ${beforeOpen.map((b) => `${b} ${this.opOf(view, b).label}`).join(', ')} first: more may still come from it` : !run.entries ? 'Record its output first' : qcFinishWhy,
       // In-process QC (step 9): what the process asks, its form, the first sheet, each lot and the records
@@ -388,9 +388,12 @@ export class ShopFloorService {
         firstSheetAtStart: !run && myQc.gate.firstSheet && slot?.mode !== 'outside' && await this.firstSheetAtStart(ctx, view.plantId),
         template, firstSheet: myQc.firstSheet,
         lots: myQc.lots.map((l) => ({ entryNo: l.entryNo, ...l.standing })),
-        totals: { accepted: myQc.accepted, held: myQc.held, rework: myQc.rework, rejected: myQc.rejected, pending: myQc.pending },
+        totals: { accepted: myQc.accepted, held: myQc.held, rework: myQc.rework, rejected: myQc.rejected, pending: myQc.pending, sorted: myQc.sorted, useAsIs: myQc.useAsIs, scrapped: myQc.scrapped },
         lotsChecked: myQc.gate.lots || myQc.lots.length > 0,
         records: qcAsked ? await this.qc.recordsOf(ctx, woId, seq) : [],
+        // QC's decisions on rejected sheets (owner 2026-12-26), and why a new one can't be made
+        decisions: qcAsked ? await this.qc.decisionsOf(ctx, woId, seq) : [],
+        decideWhy: !ISSUING.includes(view.status) ? `${view.number} is ${view.status.replace(/_/g, ' ')}` : !myQc.rejected ? 'Nothing rejected waits for a decision' : null,
         inspectors: qcAsked ? await this.qc.inspectors(ctx, view.plantId, operatorIds) : [],
         why: !qcAsked ? 'This process asks no in-process QC (Process Master)' : !template ? 'No QC template: set one on the Process Master or make an in-process check list for it (Master › QC Check Lists)'
           : !run ? 'Once it is started' : null,
@@ -728,7 +731,7 @@ export class ShopFloorService {
   }
 
   /** A reason of the kind by its code: active, with its note when it asks for one */
-  private async reasonOf(ctx: Ctx, kind: 'downtime' | 'waste' | 'close_short', code: unknown, note: unknown, ask: string) {
+  private async reasonOf(ctx: Ctx, kind: 'downtime' | 'waste' | 'close_short' | 'qc_cause', code: unknown, note: unknown, ask: string) {
     const r = await reasonByCode(ctx, kind, typeof code === 'string' ? code : null);
     if (!r) throw new DomainError(`${ask} Choose a reason (Master › Reasons)`, 422);
     if (!r.active) throw new DomainError(`"${r.label}" is turned off (Master › Reasons)`, 422);
@@ -964,7 +967,50 @@ export class ShopFloorService {
     return { ...(await this.console(ctx, woId, seq)), inspected: made };
   }
 
-  /** In-process QC's queue (the In-process QC page): first sheets and lots waiting, held, in rework, or done */
+  /**
+   * QC's decision on a lot's rejected sheets (owner 2026-12-26): sorted good, use as is, rework, scrap, with the cause
+   * (Master › Reasons › QC rejection cause); no settings, QC decides each time
+   */
+  async decide(ctx: Ctx, woId: string, seq: number, input: DecideInput) {
+    await this.lock(ctx, woId);
+    const view = await this.workOrders.get(ctx, woId);
+    const op = this.opOf(view, seq);
+    const runs = await runsOf(ctx, [woId]);
+    const qc = (await this.qcOf(ctx, view, runs)).get(seq) as OpQc;
+    const cause = await this.reasonOf(ctx, 'qc_cause', input.cause, input.note, 'Whose are the rejected sheets?');
+    const made = await this.qc.decide(ctx, { id: view.id, number: view.number, status: view.status }, op, qc, input, cause);
+    return { ...(await this.console(ctx, woId, seq)), decided: made };
+  }
+
+  /**
+   * A decision cancelled with why (its rejected wait for a decision again): while its scrap is not settled, its rework
+   * is not checked again yet and what it let go on is not used by the operations after it
+   */
+  async cancelDecision(ctx: Ctx, woId: string, seq: number, id: string, reason: unknown) {
+    const why = typeof reason === 'string' ? reason.trim() : '';
+    if (why.length < MIN_REASON) throw new DomainError(`Say why the decision is cancelled (at least ${MIN_REASON} characters)`, 422);
+    if (why.length > 500) throw new DomainError('The reason is at most 500 characters', 422);
+    await this.lock(ctx, woId);
+    const view = await this.workOrders.get(ctx, woId);
+    const op = this.opOf(view, seq);
+    const d = await this.qc.decisionOf(ctx, woId, id);
+    if (d.seq !== seq) throw new DomainError('Decision not found', 404);
+    if (!ISSUING.includes(view.status)) throw new DomainError(`${view.number} is ${view.status.replace(/_/g, ' ')}: its decisions stay`, 409);
+    const runs = await runsOf(ctx, [woId]);
+    const qc = (await this.qcOf(ctx, view, runs)).get(seq) as OpQc;
+    const lot = qc.lots.find((l) => l.outputId === d.outputId);
+    if (!lot) throw new DomainError('Its output entry is cancelled', 409);
+    if (lot.standing.rework < d.reworkQty) throw new DomainError(`Its ${d.reworkQty} rework ${d.reworkQty === 1 ? 'was' : 'were'} checked again already: the decision stays`, 409);
+    const goes = d.sortedQty + d.useAsIsQty;
+    for (const next of view.operations.filter((o) => o.after.includes(seq))) {
+      const usedNext = runs.get(runKey(woId, next.seq))?.input ?? 0;
+      if (goes > 0 && roundTo(usedNext - (qc.forward - goes), 3) > 0) throw new DomainError(`${next.seq} ${next.label} used ${usedNext} ${next.inUnit} of ${op.label}'s accepted output: the ${goes} it let go on stay`, 409);
+    }
+    await this.qc.cancelDecision(ctx, woId, d, lot.entryNo, why);
+    return this.console(ctx, woId, seq);
+  }
+
+  /** In-process QC's queue (the In-process QC page): first sheets and lots waiting, held, in rework, rejected, or done */
   async qcQueue(ctx: Ctx, query: { tab?: string | null; q?: string | null; page?: number; limit?: number }) {
     return this.qc.queue(ctx, () => this.qcRows(ctx), query);
   }
@@ -978,16 +1024,16 @@ export class ShopFloorService {
       for (const o of v.operations) {
         const q = qc.get(o.seq);
         const run = runs.get(runKey(id, o.seq));
-        if (!q || !run || !(q.gate.firstSheet || q.gate.lots)) continue;
+        if (!q || !run || !(q.gate.firstSheet || q.gate.lots || q.lots.length)) continue;
         const base = { woId: id, woNumber: v.number, productName: v.productName, priority: v.priority, dueDate: v.dueDate, seq: o.seq, label: o.label };
         if (q.gate.firstSheet) {
           const word = q.firstSheet === 'approved' ? 'First sheet approved' : q.firstSheet === 'rejected' ? 'First sheet failed: a new one waits' : 'First sheet waits for QC';
-          out.push({ ...base, id: `${id}|${o.seq}|first`, what: 'First sheet', entryNo: null, good: 0, pending: q.firstSheet === 'approved' ? 0 : 1, accepted: 0, held: 0, rework: 0, rejected: 0, word, tab: q.firstSheet === 'approved' ? 'done' : 'waiting' });
+          out.push({ ...base, id: `${id}|${o.seq}|first`, what: 'First sheet', entryNo: null, good: 0, pending: q.firstSheet === 'approved' ? 0 : 1, accepted: 0, held: 0, rework: 0, rejected: 0, scrapped: 0, word, tab: q.firstSheet === 'approved' ? 'done' : 'waiting' });
         }
         for (const l of q.lots) {
           const st = l.standing;
-          const tab = st.pending > 0 ? 'waiting' : st.held > 0 ? 'held' : st.rework > 0 ? 'rework' : 'done';
-          out.push({ ...base, id: `${id}|${o.seq}|${l.entryNo}`, what: `Entry ${l.entryNo}`, entryNo: l.entryNo, good: st.good, pending: st.pending, accepted: st.accepted, held: st.held, rework: st.rework, rejected: st.rejected, word: st.word, tab });
+          const tab = st.pending > 0 ? 'waiting' : st.held > 0 ? 'held' : st.rework > 0 ? 'rework' : st.rejected > 0 ? 'rejected' : 'done';
+          out.push({ ...base, id: `${id}|${o.seq}|${l.entryNo}`, what: `Entry ${l.entryNo}`, entryNo: l.entryNo, good: st.good, pending: st.pending, accepted: st.accepted, held: st.held, rework: st.rework, rejected: st.rejected, scrapped: st.scrapped, word: st.word, tab });
         }
       }
     }

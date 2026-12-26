@@ -155,6 +155,13 @@ export const BASELINE_REASONS: { kind: ReasonKind; code: string; label: string; 
   { kind: 'qc_reject', code: 'CUTTING', label: 'Cutting or creasing defect', needsNote: false },
   { kind: 'qc_reject', code: 'PASTING', label: 'Pasting defect', needsNote: false },
   { kind: 'qc_reject', code: 'OTHER', label: 'Other', needsNote: true },
+  // Whose the rejected sheets are (owner 2026-12-26: QC's decision on a rejected lot names its cause)
+  { kind: 'qc_cause', code: 'MACHINE', label: 'Our machine', needsNote: false },
+  { kind: 'qc_cause', code: 'OPERATOR', label: 'Our operator', needsNote: false },
+  { kind: 'qc_cause', code: 'STEP_BEFORE', label: 'The step before', needsNote: false },
+  { kind: 'qc_cause', code: 'MATERIAL', label: 'Material (supplier)', needsNote: false },
+  { kind: 'qc_cause', code: 'JOB_WORKER', label: 'Job worker', needsNote: false },
+  { kind: 'qc_cause', code: 'OTHER', label: 'Other', needsNote: true },
   { kind: 'close_short', code: 'PAPER_SHORT', label: 'Paper finished', needsNote: true },
   { kind: 'close_short', code: 'CUSTOMER', label: 'Customer took less', needsNote: true },
   { kind: 'close_short', code: 'OTHER', label: 'Other', needsNote: true },

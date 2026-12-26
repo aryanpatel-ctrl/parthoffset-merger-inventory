@@ -13,8 +13,8 @@ const n = (v) => Number(v || 0).toLocaleString("en-IN");
 
 /**
  * In-process QC (manufacturing step 9; the 40-page PDF pages 11-12, 32): QC's queue across the work orders on the floor.
- * Each run's first sheet waiting for QC, and each lot (an output entry) waiting, held or in rework; done once accounted
- * for. Each row opens its operation on the Shop Floor, where QC fills the form. The Job Sheet Preparation list's look;
+ * Each run's first sheet waiting for QC, and each lot (an output entry) waiting, held, in rework or rejected waiting for
+ * QC's decision (owner 2026-12-26: sorted, used as is, reworked or scrapped); done once accounted for. Each row opens its operation on the Shop Floor, where QC fills the form. The Job Sheet Preparation list's look;
  * urgent first, then due
  */
 export default function InProcessQc() {
@@ -50,7 +50,7 @@ export default function InProcessQc() {
           { name: "Step", value: "seq", render: (r) => `${r.seq} ${r.label}` },
           { name: "Check", value: "what", render: (r) => r.what },
           { name: "Good", value: "good", render: (r) => (r.entryNo ? n(r.good) : "-") },
-          { name: "Accepted / held / rework / rejected", value: "accepted", render: (r) => (r.entryNo ? `${n(r.accepted)} / ${n(r.held)} / ${n(r.rework)} / ${n(r.rejected)}` : "-") },
+          { name: "Accepted / held / rework / rejected / scrapped", value: "accepted", render: (r) => (r.entryNo ? `${n(r.accepted)} / ${n(r.held)} / ${n(r.rework)} / ${n(r.rejected)} / ${n(r.scrapped)}` : "-") },
           { name: "Now", value: "word", render: (r) => <Tag size="sm" variant="solid" bg={qcTabColour(r.tab)} color="white" whiteSpace="nowrap" data-state={r.tab}>{r.word}</Tag> },
         ]}
         extraButtons={<StatusTabs tabs={tabs} tab={tab} onTab={setTab} testId="qc-tabs" />}

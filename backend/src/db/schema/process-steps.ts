@@ -82,6 +82,9 @@ export const processSteps = pgTable('process_steps', {
   requirements: text('requirements'),
   // 0 until it is first sent
   currentRound: integer('current_round').notNull().default(0),
+  // The QC stage after Received (owner 2026-12-26: Details > Sent > Received > QC > Ready): waiting once received, passed
+  // when checked (its tool Ready); null before it is received, and for steps received before the stage (Ready)
+  qcState: text('qc_state'),
   cancelReason: text('cancel_reason'),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -94,6 +97,7 @@ export const processSteps = pgTable('process_steps', {
   check('process_steps_kind', sql`${t.kind} in ('printing_plate', 'coating_plate', 'die_drawing', 'foils', 'emboss')`),
   check('process_steps_artwork', sql`(${t.kind} in ('foils', 'emboss')) = (${t.artworkId} is not null)`),
   check('process_steps_round', sql`${t.currentRound} >= 0`),
+  check('process_steps_qc_state', sql`${t.qcState} is null or ${t.qcState} in ('waiting', 'passed')`),
   check('process_steps_group_kinds', sql`${t.groupId} is null or ${t.kind} in ('foils', 'emboss')`),
   check('process_steps_coating_kind', sql`${t.coatingId} is null or ${t.kind} = 'coating_plate'`),
   index('process_steps_group_fk_idx').on(t.tenantId, t.groupId),
@@ -223,4 +227,68 @@ export const processStepReviews = pgTable('process_step_reviews', {
   foreignKey({ name: 'process_step_reviews_step_fk', columns: [t.tenantId, t.stepId], foreignColumns: [processSteps.tenantId, processSteps.id] }),
   foreignKey({ name: 'process_step_reviews_round_fk', columns: [t.tenantId, t.roundId], foreignColumns: [processStepRounds.tenantId, processStepRounds.id] }),
   foreignKey({ name: 'process_step_reviews_by_fk', columns: [t.tenantId, t.decidedBy], foreignColumns: [users.tenantId, users.id] }),
+]);
+
+/**
+ * A received step's QC (owner 2026-12-26): the pieces checked, how many passed and how many were rejected. Rejected
+ * pieces go back to the vendor for a remake (a new round). Who made the mistake decides whose stock the remake uses: the
+ * vendor's (ours at the vendor stays) or ours (taken from our stock at the vendor). Cancelled when its Received is taken
+ * back
+ */
+export const processStepQc = pgTable('process_step_qc', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  stepId: uuid('step_id').notNull(),
+  roundNo: integer('round_no').notNull(),
+  pieces: integer('pieces').notNull(),
+  passed: integer('passed').notNull(),
+  rejected: integer('rejected').notNull(),
+  // vendor: the vendor remakes from its own; ours: the remake comes out of our stock at the vendor
+  fault: text('fault'),
+  note: text('note'),
+  decidedBy: uuid('decided_by'),
+  decidedAt: timestamp('decided_at', { withTimezone: true }).notNull().defaultNow(),
+  cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+  cancelReason: text('cancel_reason'),
+}, (t) => [
+  unique('process_step_qc_tenant_id').on(t.tenantId, t.id),
+  index('process_step_qc_step').on(t.tenantId, t.stepId),
+  check('process_step_qc_counts', sql`${t.pieces} > 0 and ${t.passed} >= 0 and ${t.rejected} >= 0 and ${t.passed} + ${t.rejected} = ${t.pieces}`),
+  check('process_step_qc_fault', sql`(${t.rejected} = 0 and ${t.fault} is null) or (${t.rejected} > 0 and ${t.fault} in ('vendor', 'ours') and length(coalesce(${t.note}, '')) >= 5)`),
+  check('process_step_qc_note', sql`${t.note} is null or length(${t.note}) <= 500`),
+  foreignKey({ name: 'process_step_qc_step_fk', columns: [t.tenantId, t.stepId], foreignColumns: [processSteps.tenantId, processSteps.id] }),
+  foreignKey({ name: 'process_step_qc_by_fk', columns: [t.tenantId, t.decidedBy], foreignColumns: [users.tenantId, users.id] }),
+  index('process_step_qc_by_fk_idx').on(t.tenantId, t.decidedBy),
+]);
+
+/**
+ * Our stock kept at a tooling vendor (owner 2026-12-26), per kind: blank printing plates, blank coating plates, die
+ * boards, foil and emboss block blanks. Each move signed: added (we bought or sent them), counted (the count put right,
+ * with why), used (a step's pieces, at its send; a remake of our mistake) and returned (a step cancelled or its use
+ * changed). The balance is the sum. A vendor with none added for a kind keeps no count of ours for it
+ */
+export const vendorToolStockMoves = pgTable('vendor_tool_stock_moves', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  supplierId: uuid('supplier_id').notNull(),
+  kind: text('kind').notNull(),
+  quantity: integer('quantity').notNull(),
+  what: text('what').notNull(),
+  stepId: uuid('step_id'),
+  note: text('note'),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('vendor_tool_stock_moves_tenant_id').on(t.tenantId, t.id),
+  index('vendor_tool_stock_moves_vendor').on(t.tenantId, t.supplierId, t.kind),
+  index('vendor_tool_stock_moves_step').on(t.tenantId, t.stepId),
+  check('vendor_tool_stock_moves_kind', sql`${t.kind} in ('printing_plate', 'coating_plate', 'die_drawing', 'foils', 'emboss')`),
+  check('vendor_tool_stock_moves_what', sql`${t.what} in ('added', 'counted', 'used', 'returned')`),
+  check('vendor_tool_stock_moves_quantity', sql`${t.quantity} <> 0 and (${t.what} not in ('added', 'returned') or ${t.quantity} > 0) and (${t.what} <> 'used' or ${t.quantity} < 0)`),
+  check('vendor_tool_stock_moves_step', sql`(${t.what} in ('used', 'returned')) = (${t.stepId} is not null)`),
+  check('vendor_tool_stock_moves_note', sql`${t.note} is null or length(${t.note}) <= 500`),
+  foreignKey({ name: 'vendor_tool_stock_moves_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
+  foreignKey({ name: 'vendor_tool_stock_moves_step_fk', columns: [t.tenantId, t.stepId], foreignColumns: [processSteps.tenantId, processSteps.id] }),
+  foreignKey({ name: 'vendor_tool_stock_moves_by_fk', columns: [t.tenantId, t.createdBy], foreignColumns: [users.tenantId, users.id] }),
+  index('vendor_tool_stock_moves_by_fk_idx').on(t.tenantId, t.createdBy),
 ]);

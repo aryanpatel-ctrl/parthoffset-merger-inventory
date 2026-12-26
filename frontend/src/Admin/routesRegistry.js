@@ -133,6 +133,8 @@ export const ROUTES = [
   ...crud("die-drawing", P.DieDrawing, P.DieDrawingForm, "dieDrawing"),
   ...crud("printing-plate", P.PrintingPlate, P.PrintingPlateForm, "printingPlate"),
   ...crud("coating-plate", P.CoatingPlate, P.CoatingPlateForm, "coatingPlate"),
+  // Our stock kept at tooling vendors (owner 2026-12-26): blank plates, die boards, block blanks
+  { path: "/vendor-stock", component: P.VendorStock, permission: ["supplier_read", "vendor_read", "printingPlate_read", "coatingPlate_read", "dieDrawing_read", "foils_read", "emboss_read"], title: "Stock at vendors" },
 
   { path: "/audit-logs", component: P.AuditLogs, permission: "deletelogs_read" },
   { path: "/process-inks", component: P.ProcessInks, permission: "inventorySettings_read", title: "Process Inks" },

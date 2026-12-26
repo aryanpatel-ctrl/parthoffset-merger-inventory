@@ -5,7 +5,7 @@ import { diff } from '../../core/audit/diff';
 import { DomainError } from '../../core/domain-error';
 import { masterName, optionalText, statusOf, textOf } from '../../common/fields';
 import { Ctx } from '../../db/db.service';
-import { operationRequirements, operationSubOperations, operationTypes, qcCheckLists } from '../../db/schema';
+import { JobWorkSend, operationRequirements, operationSubOperations, operationTypes, qcCheckLists } from '../../db/schema';
 import { EXECUTION_LABELS, EXECUTIONS, Execution, ALWAYS_ON, BUILT_IN_CATALOGUE, calculatedMaterial, CUSTOM_STAGES, CustomStage, isBuiltInKind, NEEDED_MATERIALS, NEEDED_TOOLS, neededMaterialLabel, neededToolLabel, OperationCatalogue, OperationDef, operationKindOf, OperationNeeds, STAGE_LABELS, Stage } from './domain/operations';
 
 export interface SubOperationInput { subOperation?: unknown; timeInMins?: unknown; description?: unknown }
@@ -235,6 +235,35 @@ export class OperationTypesService {
       await ctx.tx.insert(operationSubOperations).values(rows.map((r, i) => ({ tenantId: ctx.tenantId, operationTypeId: parent.id, lineNo: i + 1, subOperation: r.subOperation, timeInMins: String(r.timeInMins), description: r.description })));
     }
     await this.audit.record(ctx, { docType: TYPE, docId: parent.id, action: 'update', reason: optionalText(reason, 'Reason'), changes: [{ field: 'subOperations', from: before.map(words), to: rows.map(words) }] });
+  }
+
+  /**
+   * What goes with a process's job work, all at once (owner 2026-12-26): each thing (an approved sample, a colour proof,
+   * a cutting guide) how many, its unit and whether it comes back. A new job work draft of the process starts with them
+   */
+  async setJobWorkSends(ctx: Ctx, code: string, input: unknown, reason?: string) {
+    if (!Array.isArray(input)) throw new DomainError('What goes with its job work is a list of rows', 422);
+    if (input.length > 20) throw new DomainError('At most 20 things go with a process\'s job work', 422);
+    const kinds = await this.catalogue(ctx);
+    const op = operationKindOf(code, kinds, { forNew: false });
+    const [row] = await ctx.tx.select({ id: operationTypes.id, was: operationTypes.jobWorkSends }).from(operationTypes).where(eq(operationTypes.code, op)).limit(1);
+    if (!row) throw new DomainError(`There is no process "${code}"`, 404);
+    const list: JobWorkSend[] = (input as Record<string, unknown>[]).map((r, i) => {
+      const at = `Goes with job work row ${i + 1}`;
+      const description = textOf(r?.description);
+      if (!description || description.length < 2) throw new DomainError(`${at}: say what goes (at least 2 characters)`, 422);
+      if (description.length > 200) throw new DomainError(`${at}: what goes in at most 200 characters`, 422);
+      const quantity = r?.quantity === undefined || r?.quantity === null || r?.quantity === '' ? 1 : Number(r.quantity);
+      if (!Number.isFinite(quantity) || quantity <= 0 || Math.round(quantity * 1000) / 1000 !== quantity) throw new DomainError(`${at}: how many is a number above 0 (at most 3 decimals)`, 422);
+      const unit = textOf(r?.unit) || 'Nos';
+      if (unit.length > 20) throw new DomainError(`${at}: its unit in at most 20 characters`, 422);
+      return { description, quantity, unit, mustReturn: r?.mustReturn === undefined || r?.mustReturn === null ? true : r.mustReturn === true || r.mustReturn === 'true' };
+    });
+    const words = (x: JobWorkSend) => `${x.description} ${x.quantity} ${x.unit}${x.mustReturn ? ' (comes back)' : ''}`;
+    const before = (row.was ?? []).map(words);
+    if (JSON.stringify(before) === JSON.stringify(list.map(words))) return;
+    await ctx.tx.update(operationTypes).set({ jobWorkSends: list, updatedAt: new Date() }).where(eq(operationTypes.id, row.id));
+    await this.audit.record(ctx, { docType: TYPE, docId: row.id, action: 'update', reason: optionalText(reason, 'Reason'), changes: [{ field: 'goes with job work', from: before, to: list.map(words) }] });
   }
 
   private async assertFree(ctx: Ctx, label: string, code: string, exceptId?: string) {

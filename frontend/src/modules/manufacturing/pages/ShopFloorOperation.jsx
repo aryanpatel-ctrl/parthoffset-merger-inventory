@@ -35,7 +35,9 @@ const select = { size: "sm", fontSize: "0.8rem" };
  * downtime reason and Resume, Floor supply when the floor lacks its inks or glue, and Finish once the ones before it are
  * done (input left unused asks why). Each entry can be cancelled with why while it is not finished. In-process QC
  * (step 9): where the process asks it, First sheet QC before any output, and each entry inspected (accepted, held,
- * rework, rejected; held and rework checked again); only accepted goes on to the next operation. Material beyond the
+ * rework, rejected; held and rework checked again); only accepted goes on to the next operation. Rejected sheets are
+ * decided (owner 2026-12-26): sorted good, used as is (with why), rework or scrap, with the cause; scrap is made up or
+ * closed short on the Work Order. Material beyond the
  * plan (step 12; PDF pages 23, 26, 29): Extra material asked with why and approved (or rejected) by the extra-issue right,
  * its draft slip made for the store; Return unused back to the store (or quarantine, damaged); Handover to the next
  * operator or shift with the unused material counted, a difference waiting to be resolved (found or lost). Each output
@@ -63,6 +65,9 @@ export default function ShopFloorOperation() {
   const [back, setBack] = useState({});
   const [hand, setHand] = useState({ toOperatorId: "", toShiftId: "", meterReading: "", counts: {} });
   const [settle, setSettle] = useState(null);
+  // Rejected sheets (owner 2026-12-26): QC's decision on a lot's rejected, and a decision taken back
+  const [rej, setRej] = useState(null);
+  const [undoDec, setUndoDec] = useState(null);
 
   const load = useCallback(() => apiClient.get(`/shop-floor/${woId}/${seq}`).then((res) => setC(res.data)).catch(() => setC(false)), [woId, seq]);
   useEffect(() => { load(); }, [load]);
@@ -143,6 +148,14 @@ export default function ShopFloorOperation() {
       quantity: left, accepted: String(left), held: "0", rework: "0", rejected: "0", holdReason: "",
     });
   };
+  // QC decides each time (no settings): by default all the rejected scrapped, changed by QC
+  const decWhy = noQcRight || q.decideWhy || "";
+  const openRej = (entryNo) => {
+    const lot = lotOf(entryNo);
+    setRej({ entryNo, sorted: "0", useAsIs: "0", rework: "0", scrap: String(lot?.rejected || 0), cause: "", concession: "" });
+  };
+  const rejLeft = rej ? lotOf(rej.entryNo)?.rejected || 0 : 0;
+  const rejCause = rej ? (c.reasons.qcCause || []).find((r) => r.code === rej.cause) : null;
   const qcLeft = (() => {
     if (!qc || qc.kind === "first_sheet") return 0;
     const lot = lotOf(qc.entryNo);
@@ -187,6 +200,9 @@ export default function ShopFloorOperation() {
   // A lot waits for QC and nothing more is ready to record (or it comes from a job worker): QC is the next step (owner 2026-12-25)
   const qcLot = lotsQc ? (q.lots || []).find((l) => l.pending > 0) : null;
   const qcNext = !!qcLot && open && (atJobWorker || !(Number(c.inputLeft) > 0));
+  // Rejected sheets wait for QC's decision: the next step once nothing more is to record (owner 2026-12-26)
+  const rejLot = lotsQc && !qcLot ? (q.lots || []).find((l) => l.rejected > 0 && !(l.held > 0) && !(l.rework > 0)) : null;
+  const rejNext = !!rejLot && open && (atJobWorker || !(Number(c.inputLeft) > 0));
   const primary = plannedOut ? { label: "Make job work draft", why: jwWhy, go: () => setAsk("jobwork"), testId: "op-job-work-make" }
     : !run ? { label: "Start", why: startWhy, go: openStart, testId: "op-start" }
     : open && q.firstSheetNeeded && q.firstSheet !== "approved" ? { label: "First sheet QC", why: qcWhy, go: () => openQc("first_sheet"), testId: "op-qc-first-sheet" }
@@ -195,6 +211,7 @@ export default function ShopFloorOperation() {
         : { label: "Resume", why: `Its machine is down (${downOpen.number}): it resumes once maintenance releases it`, go: resume, testId: "op-resume" })
       : run.status === "paused" ? { label: "Resume", why: noRight, go: resume, testId: "op-resume", busy: true }
         : qcNext ? { label: `QC entry ${qcLot.entryNo}`, why: qcWhy, go: () => openQc("lot", qcLot.entryNo), testId: "op-qc-next" }
+        : rejNext ? { label: `Decide rejected (entry ${rejLot.entryNo})`, why: decWhy, go: () => openRej(rejLot.entryNo), testId: "op-qc-decide-next" }
         : canFinish ? { label: "Finish", why: "", go: () => { setShortReason(""); setAsk("finish"); }, testId: "op-finish" }
           : run.status === "running" ? { label: "Record output", why: recordWhy, go: openEntry, testId: "op-record" }
             : returnable ? { label: "Return unused", why: returnWhy, go: openBack, testId: "op-return" }
@@ -320,6 +337,11 @@ export default function ShopFloorOperation() {
                           <CustomButton onClick={() => openQc("recheck", e.entryNo)} isDisabled={!!qcWhy} style={btn} data-testid={`op-qc-recheck-${e.entryNo}`}>Check again</CustomButton>
                         </Tooltip>
                       )}
+                      {!e.cancelledAt && lotsQc && lotOf(e.entryNo)?.rejected > 0 && (
+                        <Tooltip label={decWhy} isDisabled={!decWhy} shouldWrapChildren hasArrow>
+                          <CustomButton onClick={() => openRej(e.entryNo)} isDisabled={!!decWhy} style={btn} data-testid={`op-qc-decide-${e.entryNo}`}>Decide rejected</CustomButton>
+                        </Tooltip>
+                      )}
                       {!e.cancelledAt && run && run.status !== "done" && may && <CustomButton designType={3} onClick={() => setCancelNo(e.entryNo)} style={btn} data-testid={`op-cancel-entry-${e.entryNo}`}>Cancel</CustomButton>}
                     </HStack>
                   </Td>
@@ -337,8 +359,8 @@ export default function ShopFloorOperation() {
               <FormControl><CustomFormLabel>Template</CustomFormLabel><CustomInput value={q.template ? `${q.template.name} v${q.template.version}` : "None set"} isReadOnly /></FormControl>
               <FormControl><CustomFormLabel>Checks</CustomFormLabel><CustomInput value={[q.firstSheetNeeded && "First sheet", q.lotsNeeded ? "Each lot" : lotsQc && "Each lot back from the job worker"].filter(Boolean).join(", ")} isReadOnly /></FormControl>
               {q.firstSheetNeeded && <FormControl><CustomFormLabel>First sheet</CustomFormLabel><CustomInput value={{ waiting: "Waits for QC", approved: "Approved", rejected: "Failed: a new sheet waits", not_needed: "-" }[q.firstSheet] || "-"} isReadOnly data-testid="op-qc-first" /></FormControl>}
-              {lotsQc && <FormControl gridColumn={{ lg: "span 2" }}><CustomFormLabel>{`Accepted / held / rework / rejected / waiting (${op.outUnit})`}</CustomFormLabel>
-                <CustomInput value={`${n(q.totals.accepted)} / ${n(q.totals.held)} / ${n(q.totals.rework)} / ${n(q.totals.rejected)} / ${n(q.totals.pending)}`} isReadOnly data-testid="op-qc-totals" /></FormControl>}
+              {lotsQc && <FormControl gridColumn={{ lg: "span 2" }}><CustomFormLabel>{`Accepted / held / rework / rejected / scrapped / waiting (${op.outUnit})`}</CustomFormLabel>
+                <CustomInput value={`${n(q.totals.accepted)} / ${n(q.totals.held)} / ${n(q.totals.rework)} / ${n(q.totals.rejected)} / ${n(q.totals.scrapped)} / ${n(q.totals.pending)}`} isReadOnly data-testid="op-qc-totals" /></FormControl>}
             </SimpleGrid>
             {(q.records || []).length > 0 && (
               <Box overflowX="auto" mt={2}>
@@ -359,6 +381,29 @@ export default function ShopFloorOperation() {
                   </Tbody>
                 </Table>
               </Box>
+            )}
+            {(q.decisions || []).length > 0 && (
+              <>
+                <Text fontSize="sm" fontWeight="bold" mt={3} mb={1}>Rejected: decided</Text>
+                <Box overflowX="auto">
+                  <Table size="sm" data-testid="op-qc-decisions" style={{ width: "100%" }}>
+                    <Thead><Tr><Th {...th}>When</Th><Th {...th}>Entry</Th><Th {...th}>Rejected</Th><Th {...th}>Sorted good</Th><Th {...th}>Used as is</Th><Th {...th}>Rework</Th><Th {...th}>Scrap</Th><Th {...th}>Cause</Th><Th {...th}>Scrap settled</Th><Th {...th}>By</Th><Th {...th}>Note</Th><Th {...th}></Th></Tr></Thead>
+                    <Tbody>
+                      {q.decisions.map((d) => (
+                        <Tr key={idOf(d)} color={d.cancelledAt ? "gray.400" : undefined}>
+                          <Td {...td}>{when(d.createdAt)}</Td><Td {...td}>{d.entryNo}</Td><Td {...td}>{n(d.quantity)}</Td><Td {...td}>{n(d.sorted)}</Td>
+                          <Td {...td}>{d.useAsIs ? `${n(d.useAsIs)} (${d.concession})` : "-"}</Td><Td {...td}>{n(d.rework)}</Td><Td {...td}>{n(d.scrap)}</Td><Td {...td}>{d.cause}</Td>
+                          <Td {...td}>{d.cancelledAt ? `Cancelled: ${d.cancelReason}` : !d.scrap ? "-" : d.shortage === "make_up"
+                            ? <Link color="blue.500" onClick={() => navigate(`/admin/work-order/view/${idOf({ id: d.makeUpWoId })}`)}>{`Made up: ${d.makeUpNumber}`}</Link>
+                            : d.shortage === "close_short" ? `Closed short: ${d.shortReason}${d.shortNote ? `, ${d.shortNote}` : ""}` : "Not yet (Work Order: Make up or Close short)"}</Td>
+                          <Td {...td}>{d.byName || "-"}</Td><Td {...td}>{d.note || "-"}</Td>
+                          <Td {...td}>{!d.cancelledAt && !d.shortage && mayQc && <CustomButton designType={3} onClick={() => setUndoDec(d)} style={btn} data-testid={`op-qc-decision-cancel-${d.entryNo}`}>Cancel</CustomButton>}</Td>
+                        </Tr>
+                      ))}
+                    </Tbody>
+                  </Table>
+                </Box>
+              </>
             )}
           </>
         )}
@@ -879,6 +924,65 @@ export default function ShopFloorOperation() {
           </Box>
         )}
       </ReasonDialog>
+
+      {/* Rejected sheets (owner 2026-12-26): QC splits them, names the cause; no settings */}
+      <ReasonDialog
+        isOpen={!!rej}
+        title={rej ? `Rejected of entry ${rej.entryNo}: ${op.seq} ${op.label}` : ""}
+        prompt={`${n(rejLeft)} ${op.outUnit} rejected wait for a decision. Sorted good and used as is go on; rework is checked again; scrap leaves the job short (made up or closed short on the Work Order).`}
+        placeholder="Note (optional)"
+        confirmLabel="Save decision"
+        colorScheme="blue"
+        minLength={0}
+        validate={() => {
+          if (!rej.cause) return "Whose are the rejected sheets? Choose the cause";
+          const sum = ["sorted", "useAsIs", "rework", "scrap"].reduce((t, k) => t + (Number(rej[k]) || 0), 0);
+          if (sum <= 0) return "Give how many are sorted good, used as is, reworked or scrapped";
+          if (sum > rejLeft) return `Sorted good, use as is, rework and scrap make ${sum}: only ${rejLeft} wait for a decision`;
+          if (Number(rej.useAsIs) > 0 && rej.concession.trim().length < 3) return "Say why it is used as is (the concession)";
+          return "";
+        }}
+        onClose={() => setRej(null)}
+        onConfirm={async (note) => {
+          if (rejCause?.needsNote && !note) throw new Error(`"${rejCause.label}" needs a note: say what happened`);
+          const sum = ["sorted", "useAsIs", "rework", "scrap"].reduce((t, k) => t + (Number(rej[k]) || 0), 0);
+          await post("qc/decision", {
+            entryNo: rej.entryNo, quantity: sum, sorted: Number(rej.sorted) || 0, useAsIs: Number(rej.useAsIs) || 0, rework: Number(rej.rework) || 0, scrap: Number(rej.scrap) || 0,
+            cause: rej.cause, concession: rej.concession || null, note: note || null,
+          });
+          setRej(null);
+        }}
+      >
+        {rej && (
+          <Box mb={2}>
+            <SimpleGrid columns={4} spacing={2} mb={2}>
+              {[["sorted", "Sorted good"], ["useAsIs", "Use as is"], ["rework", "Rework"], ["scrap", "Scrap"]].filter(([k]) => k !== "rework" || q.reworkAllowed).map(([k, label]) => (
+                <FormControl key={k}><CustomFormLabel>{label}</CustomFormLabel>
+                  <CustomInput type="number" min={0} value={rej[k]} onChange={(e) => setRej((x) => ({ ...x, [k]: e.target.value }))} aria-label={label} data-testid={`rej-${k}`} /></FormControl>
+              ))}
+            </SimpleGrid>
+            <FormControl mb={2}><CustomFormLabel>Cause</CustomFormLabel>
+              <Select {...select} value={rej.cause} onChange={(e) => setRej((x) => ({ ...x, cause: e.target.value }))} aria-label="Cause" data-testid="rej-cause">
+                <option value="">Choose</option>
+                {(c.reasons.qcCause || []).map((r) => <option key={r.code} value={r.code}>{r.label}</option>)}
+              </Select></FormControl>
+            {Number(rej.useAsIs) > 0 && (
+              <FormControl mb={2}><CustomFormLabel>Why used as is</CustomFormLabel><CustomInput value={rej.concession} onChange={(e) => setRej((x) => ({ ...x, concession: e.target.value }))} aria-label="Why used as is" data-testid="rej-concession" /></FormControl>
+            )}
+          </Box>
+        )}
+      </ReasonDialog>
+
+      <ReasonDialog
+        isOpen={!!undoDec}
+        title={undoDec ? `Cancel the decision on entry ${undoDec.entryNo}?` : ""}
+        prompt="Its rejected wait for a decision again. Say why."
+        placeholder="e.g. Counted the sorted twice"
+        confirmLabel="Cancel the decision"
+        closeLabel="Back"
+        onClose={() => setUndoDec(null)}
+        onConfirm={async (reason) => { await post(`qc/decision/${idOf(undoDec)}/cancel`, { reason }); setUndoDec(null); }}
+      />
 
       <ReasonDialog
         isOpen={cancelNo !== null}

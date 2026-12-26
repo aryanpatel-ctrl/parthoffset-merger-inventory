@@ -18,6 +18,7 @@ import { StockLedgerService } from '../stock/stock-ledger.service';
 import { FG_RECEIPT, FINAL_QC, WORK_ORDER } from './manufacturing-types';
 import { lineAdjustmentsOf, openJobWorkOf } from './shop-floor-reads';
 import { ShopFloorService } from './shop-floor.service';
+import { WorkOrderService } from './work-order.service';
 
 export interface ReceiveInput { quantity?: unknown; postingDate?: string | null }
 export interface FinalQcInput { lines?: { lineNo?: unknown; accepted?: unknown; rejected?: unknown; reason?: unknown }[]; note?: unknown }
@@ -80,6 +81,7 @@ export class CompletionService {
     private readonly items: ItemsService,
     private readonly mrs: MrService,
     private readonly settings: SettingsService,
+    private readonly workOrders: WorkOrderService,
   ) {}
 
   private async lock(ctx: Ctx, woId: string) {
@@ -139,6 +141,8 @@ export class CompletionService {
     return {
       lastOperations: last, forward, received, available, finalQc, accepted, rejected, waitingQc: waitingQc.reduce((t, r) => t + r.quantity, 0),
       target: view.targetQty, receipts, reconciliation, receiveWhy,
+      // Short by QC's scrap (owner 2026-12-26): what is still to settle, the make-up work orders, Make up / Close short's why
+      shortage: await this.workOrders.shortage(ctx, woId),
       completeWhy: status !== 'running' ? (status === 'completed' || status === 'closed' ? `It is ${status} already` : 'Once it runs on the shop floor') : (await this.completeWhy(ctx, view, { done, available, received })).join('\n') || null,
       closeWhy: status !== 'completed' ? (status === 'closed' ? 'It is closed already' : 'Once it is completed') : waitingQc.length ? `Final QC first: ${waitingQc.map((r) => r.number).join(', ')}` : null,
     };
@@ -160,6 +164,9 @@ export class CompletionService {
     if (asked) out.push(`${asked} extra material ask${asked === 1 ? '' : 's'} still wait${asked === 1 ? 's' : ''} for approval`);
     const disputed = (await ctx.tx.execute<{ n: number }>(sql`select count(*)::int as n from work_order_handovers where wo_id = ${view.id} and status = 'open'`)).rows[0].n;
     if (disputed) out.push('A shift handover difference is still open');
+    // QC's scrap (owner 2026-12-26): made up by a make-up work order or closed short with a reason first
+    const short = await this.workOrders.shortage(ctx, view.id);
+    if (short.lines.length) out.push(`${short.pieces} ${short.unit} short by QC scrap (${short.lines.map((l) => `${l.scrap} ${l.unit} at ${l.seq} ${l.label}`).join(', ')}): make it up or close it short first`);
     const unused = (await ctx.tx.execute<{ name: string; q: string; uom: string }>(sql`
       select i.name, sum(b.quantity) as q, i.stock_uom as uom from stock_balances b join storage_locations l on l.id = b.storage_location_id join items i on i.id = b.item_id
       where b.special_stock = 'job' and b.special_ref = ${view.id} and b.quantity > 0 and l.kind in ('wip', 'vendor') group by i.name, i.stock_uom`)).rows;

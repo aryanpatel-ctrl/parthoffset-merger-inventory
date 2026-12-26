@@ -18,8 +18,9 @@ import { OutboxService } from '../../core/events/outbox.service';
 import { SettingsService } from '../../core/settings/settings.service';
 import { Ctx } from '../../db/db.service';
 import {
-  changeLog, documents, items, processStepResponses, processStepReviews, processStepRounds, processSteps, processStepTokens, suppliers, tenants, tools, users,
+  changeLog, documents, items, processStepQc, processStepResponses, processStepReviews, processStepRounds, processSteps, processStepTokens, suppliers, tenants, tools, users,
 } from '../../db/schema';
+import { VendorStockService } from './vendor-stock.service';
 import type { DrawingType, RoundSnapshot, StepDetails } from '../../db/schema/process-steps';
 import { TOOL_KINDS } from '../masters/domain/production-masters';
 import { idOf, optionalText } from '../../common/fields';
@@ -33,7 +34,7 @@ import { inScope, DataScope } from '../../core/authz/data-scope';
 import { SobService } from '../sales/sob.service';
 import {
   assertKindAllows, CANCEL_BEFORE_SENT, checkDetails, checkFile, CLOSED_STATUSES, defaultDetails, designersIn, DRAFT_KINDS, drawingTypeOf, emailsOf, isRepeat, modesOf, needs, needsNone, normalDetails,
-  platesForCoating, platesOf, NOT_SENT, plateStatusOf, recipientsOf, RecipientKind, REVIEW_ACTION, reviewOf, reusableTool, RowProcess, sidesOf, STEP_KINDS, StepKind, stepKindOf, toolForRepeat, withMode,
+  piecesOf, platesForCoating, platesOf, NOT_SENT, plateStatusOf, qcOf, QC_FAULTS, stageOf, VENDOR_STOCK, recipientsOf, RecipientKind, REVIEW_ACTION, reviewOf, reusableTool, RowProcess, sidesOf, STEP_KINDS, StepKind, stepKindOf, toolForRepeat, withMode,
 } from './domain/process-step-rules';
 import { linkPathOf, newSecret } from './domain/tokens';
 import { reuseBlockedWhy } from '../masters/domain/tool-cycle';
@@ -203,6 +204,7 @@ export class ProcessStepsService {
     private readonly suppliers: SuppliersService,
     private readonly machines: MachinesService,
     private readonly tools: ToolsService,
+    private readonly stock: VendorStockService,
   ) {}
 
   /** The sheet's artworks with their SOBs' process and orders' figures (now) */
@@ -455,6 +457,8 @@ export class ProcessStepsService {
     // An entry's other steps follow its vendor, designer and mode (the old team's sibling sync), and its draft
     if (row.groupId === id) await this.membersFollow(ctx, id);
     if (input.complete) return this.markDone(ctx, id, { note: optionalText(input.reason, 'Reason') });
+    // Its pieces, extra plates or vendor changed: our stock at the vendor follows
+    await this.stock.syncStep(ctx, id);
     return this.get(ctx, id);
   }
 
@@ -482,12 +486,16 @@ export class ProcessStepsService {
       }
       const want = main.doc.status === 'pending' ? 'pending' : CLOSED.includes(main.doc.status) ? 'done' : 'draft';
       const why = reason ?? `With ${main.doc.label}`;
+      const doneNow = want === 'done' && NOT_SENT_YET.includes(st.doc.status);
       if (want === 'draft' && st.doc.status === 'pending') await this.docs.transition(ctx, { id: m.id, action: 'group_draft', reason: why });
-      else if (want === 'done' && NOT_SENT_YET.includes(st.doc.status)) {
+      else if (doneNow) {
         await this.docs.transition(ctx, { id: m.id, action: 'group_done', reason: why });
-        await this.toolFromStep(ctx, m.id);
       } else if (want === 'draft' && st.doc.status === 'done') await this.docs.transition(ctx, { id: m.id, action: 'group_undo', reason: why });
       else if (want === 'pending' && st.doc.status === 'draft') await this.docs.transition(ctx, { id: m.id, action: 'group_leave', reason: why });
+      // Its QC is the entry's (owner 2026-12-26): its tool Ready with the entry's first step's
+      const qcState = want === 'done' ? main.row.qcState : null;
+      if (st.row.qcState !== qcState) await ctx.tx.update(processSteps).set({ qcState, updatedAt: new Date() }).where(eq(processSteps.id, m.id));
+      if (want === 'done' && qcState !== 'waiting' && (doneNow || st.row.qcState === 'waiting')) await this.toolFromStep(ctx, m.id);
     }
   }
 
@@ -614,6 +622,8 @@ export class ProcessStepsService {
       changes: [...diff(row, after, ['supplierId', 'designerId', 'fileUrl', 'fileName', 'requirements', 'currentRound']), { field: 'sent', from: null, to: { round: roundNo, recipients: recipients.map((r) => `${r.email} (${r.kind})`) } }],
     });
     await this.docs.transition(ctx, { id, action: 'send' });
+    // Its pieces out of our stock at the vendor (owner 2026-12-26), when we keep some there
+    await this.stock.syncStep(ctx, id);
 
     const code = await this.tenantCode(ctx);
     const links: SentLink[] = issued.map((r) => ({ email: r.email, kind: r.kind, linkPath: linkPathOf(code, r.secret.raw), expiresAt: expiresAt.toISOString() }));
@@ -634,10 +644,74 @@ export class ProcessStepsService {
     if (st.row.groupId && st.row.groupId !== id) throw new DomainError(`${st.doc.label} goes with its entry: mark the entry's first step received`, 409);
     const note = optionalText(input.note, 'Note', 500);
     await this.docs.transition(ctx, { id, action: 'mark_done', reason: note ?? undefined });
-    await ctx.tx.update(processSteps).set({ updatedAt: new Date() }).where(eq(processSteps.id, id));
-    await this.toolFromStep(ctx, id);
+    // Received goes to QC (owner 2026-12-26: Details > Sent > Received > QC > Ready): its tool is Ready once checked. A
+    // repeat makes nothing new (the die or block of an earlier job): nothing to check
+    const qcState = isRepeat(st.row.details) ? 'passed' : 'waiting';
+    await ctx.tx.update(processSteps).set({ qcState, updatedAt: new Date() }).where(eq(processSteps.id, id));
+    if (qcState === 'passed') await this.toolFromStep(ctx, id);
     const [g] = await ctx.tx.select({ groupId: processSteps.groupId }).from(processSteps).where(eq(processSteps.id, id));
     if (g.groupId === id) await this.membersFollow(ctx, id);
+    // Received by phone without a send: its pieces out of our stock now
+    await this.stock.syncStep(ctx, id);
+    return this.get(ctx, id);
+  }
+
+  /** A step's tool To inspect (new with the setting on, or brought back into use) is Ready once its QC passed */
+  private async readyAfterQc(ctx: Ctx, stepId: string, label: string) {
+    const [t] = await ctx.tx.select({ id: tools.id, condition: tools.condition }).from(processSteps).innerJoin(tools, eq(tools.id, processSteps.toolId)).where(eq(processSteps.id, stepId)).limit(1);
+    if (t?.condition === 'inspect') await this.tools.move(ctx, t.id, 'inspect_ok', { note: `${label}: passed its QC` });
+  }
+
+  /** The pieces a received step's QC checks: a remake's rejected pieces, else every piece the step has made */
+  private async qcPieces(ctx: Ctx, row: { id: string; details: StepDetails; currentRound: number }) {
+    const [last] = await ctx.tx.select({ roundNo: processStepQc.roundNo, rejected: processStepQc.rejected }).from(processStepQc)
+      .where(and(eq(processStepQc.stepId, row.id), isNull(processStepQc.cancelledAt))).orderBy(desc(processStepQc.decidedAt)).limit(1);
+    if (last && last.rejected > 0 && last.roundNo < row.currentRound) return last.rejected;
+    return Math.max(1, piecesOf(row.details));
+  }
+
+  /**
+   * The QC of what came in (owner 2026-12-26): the pieces passed and rejected. All passed: Ready, its tool into the
+   * Tool master. Some rejected: whose mistake and what is wrong, and they go back to the vendor for a remake (a new
+   * round; the step is Sent again, received and checked again). The vendor's mistake: it remakes from its own, our stock
+   * at the vendor stays; ours: the remake is taken from our stock there
+   */
+  async qc(ctx: Ctx, id: string, input: { passed?: unknown; rejected?: unknown; fault?: unknown; note?: unknown }) {
+    const st = await this.locked(ctx, id);
+    const { row, doc } = st;
+    if (row.groupId && row.groupId !== id) throw new DomainError(`${doc.label} goes with its entry: check the entry's first step`, 409);
+    if (doc.status !== 'done' || row.qcState !== 'waiting') {
+      throw new DomainError(doc.status === 'done' ? `${doc.label} is checked already (Ready)` : `${doc.label} is ${label(doc.status)}: it is checked once it is received`, 409);
+    }
+    const pieces = await this.qcPieces(ctx, row);
+    const q = qcOf(pieces, input);
+    await ctx.tx.insert(processStepQc).values({ tenantId: ctx.tenantId, stepId: id, roundNo: row.currentRound, pieces, ...q, decidedBy: ctx.userId });
+    const piece = VENDOR_STOCK[row.kind].piece;
+    const words = (n: number) => `${n} ${piece}${n === 1 ? '' : 's'}`;
+    if (!q.rejected) {
+      await ctx.tx.update(processSteps).set({ qcState: 'passed', updatedAt: new Date() }).where(eq(processSteps.id, id));
+      await this.audit.record(ctx, { docType: PS, docId: id, action: 'update', changes: [{ field: 'QC', from: 'waiting', to: `passed: ${words(q.passed)}` }], reason: q.note ?? undefined });
+      await this.toolFromStep(ctx, id);
+      if (row.groupId === id) await this.membersFollow(ctx, id);
+      // The QC was its inspection: its tool (and its entry's) Ready, not To inspect
+      for (const s of [id, ...(row.groupId === id ? (await this.membersOf(ctx, id)).map((m) => m.id) : [])]) await this.readyAfterQc(ctx, s, doc.label);
+      return this.get(ctx, id);
+    }
+    // The rejected pieces back to the vendor: a new round with what is wrong, nothing emailed (a remake is asked by phone)
+    const roundNo = row.currentRound + 1;
+    const fault = QC_FAULTS[q.fault as keyof typeof QC_FAULTS];
+    const requirements = `Remake ${words(q.rejected)} (${fault.toLowerCase()}): ${q.note}`.slice(0, 2000);
+    const [prev] = await ctx.tx.select({ supplierName: processStepRounds.supplierName }).from(processStepRounds).where(and(eq(processStepRounds.stepId, id), eq(processStepRounds.roundNo, row.currentRound))).limit(1);
+    const vendor = row.supplierId ? await this.suppliers.get(ctx, row.supplierId) : null;
+    await ctx.tx.insert(processStepRounds).values({
+      tenantId: ctx.tenantId, stepId: id, roundNo, supplierId: row.supplierId, supplierName: vendor?.name ?? prev?.supplierName ?? null,
+      fileUrl: row.fileUrl ?? '', fileName: row.fileName, requirements, snapshot: await this.snapshotOf(ctx, row), sentBy: ctx.userId,
+    });
+    await ctx.tx.update(processSteps).set({ currentRound: roundNo, qcState: null, updatedAt: new Date() }).where(eq(processSteps.id, id));
+    await this.audit.record(ctx, { docType: PS, docId: id, action: 'update', changes: [{ field: 'QC', from: 'waiting', to: `${words(q.passed)} passed, ${words(q.rejected)} rejected: ${fault}` }, { field: 'currentRound', from: row.currentRound, to: roundNo }], reason: q.note ?? undefined });
+    await this.docs.transition(ctx, { id, action: 'qc_reject', reason: requirements });
+    if (row.groupId === id) await this.membersFollow(ctx, id, `${doc.label}: sent back for a remake`);
+    await this.stock.syncStep(ctx, id);
     return this.get(ctx, id);
   }
 
@@ -697,8 +771,12 @@ export class ProcessStepsService {
       await this.tools.setStatus(ctx, t.id, 0, `${doc.label}: its Received taken back`);
     }
     await this.docs.transition(ctx, { id, action: row.currentRound ? await this.undoActionOf(ctx, id, row.currentRound) : 'undo_done_unsent', reason });
-    await ctx.tx.update(processSteps).set({ updatedAt: new Date() }).where(eq(processSteps.id, id));
+    // Its QC of this receipt goes with it (a rejection of an earlier round stays: that remake was asked for)
+    await ctx.tx.update(processStepQc).set({ cancelledAt: new Date(), cancelReason: `Received taken back: ${reason}`.slice(0, 500) })
+      .where(and(eq(processStepQc.stepId, id), eq(processStepQc.roundNo, row.currentRound), eq(processStepQc.rejected, 0), isNull(processStepQc.cancelledAt)));
+    await ctx.tx.update(processSteps).set({ qcState: null, updatedAt: new Date() }).where(eq(processSteps.id, id));
     if (row.groupId === id) await this.membersFollow(ctx, id, `${doc.label}: its Received taken back`);
+    await this.stock.syncStep(ctx, id);
     return this.get(ctx, id);
   }
 
@@ -731,7 +809,12 @@ export class ProcessStepsService {
     await this.docs.transition(ctx, { id, action: REVIEW_ACTION[decision], reason: comments ?? undefined });
     await ctx.tx.update(processSteps).set({ updatedAt: new Date() }).where(eq(processSteps.id, id));
     // The die approved goes into the Tool master, as a received one (a repeat order finds it)
-    if (decision === 'approved') await this.toolFromStep(ctx, id);
+    // The designer's approval is a die drawing's QC (owner 2026-12-26: Received > QC > Ready)
+    if (decision === 'approved') {
+      await ctx.tx.insert(processStepQc).values({ tenantId: ctx.tenantId, stepId: id, roundNo: current.roundNo, pieces: 1, passed: 1, rejected: 0, note: comments ?? 'Approved by the designer', decidedBy: ctx.userId });
+      await ctx.tx.update(processSteps).set({ qcState: 'passed' }).where(eq(processSteps.id, id));
+      await this.toolFromStep(ctx, id);
+    }
     const to = await ctx.tx.select({ email: processStepTokens.email, kind: processStepTokens.kind }).from(processStepTokens).where(eq(processStepTokens.roundId, current.id)).orderBy(asc(processStepTokens.createdAt));
     await this.outbox.publish(ctx, {
       type: PS_REVIEW, docType: PS, docId: id,
@@ -830,6 +913,8 @@ export class ProcessStepsService {
     await this.docs.transition(ctx, { id, action: 'cancel', reason });
     await this.revoke(ctx, eq(processStepTokens.stepId, id), 'cancelled');
     await ctx.tx.update(processSteps).set({ cancelReason: reason.trim(), updatedAt: new Date() }).where(eq(processSteps.id, id));
+    // What it took of our stock at the vendor goes back
+    await this.stock.syncStep(ctx, id);
   }
 
   /** Cancelled with a reason from any open status (the current app's cancel-pending); every link stops */
@@ -1071,6 +1156,15 @@ export class ProcessStepsService {
         };
       }),
       flow: await this.docs.flow(ctx, id),
+      // The one flow (owner 2026-12-26): Details > Sent > Received > QC > Ready; its QC and our stock at its vendor
+      stage: stageOf(row.kind, doc.status, row.qcState),
+      qc: {
+        state: row.qcState, piece: VENDOR_STOCK[row.kind].piece, pieces: doc.status === 'done' && row.qcState === 'waiting' ? await this.qcPieces(ctx, row) : null,
+        checks: (await ctx.tx.select({ id: processStepQc.id, roundNo: processStepQc.roundNo, pieces: processStepQc.pieces, passed: processStepQc.passed, rejected: processStepQc.rejected, fault: processStepQc.fault, note: processStepQc.note, decidedAt: processStepQc.decidedAt, byName: users.name, cancelledAt: processStepQc.cancelledAt, cancelReason: processStepQc.cancelReason })
+          .from(processStepQc).leftJoin(users, eq(users.id, processStepQc.decidedBy)).where(eq(processStepQc.stepId, id)).orderBy(asc(processStepQc.decidedAt)))
+          .map((c) => ({ ...c, faultWord: c.fault ? QC_FAULTS[c.fault as keyof typeof QC_FAULTS] : null })),
+      },
+      vendorStock: await this.stock.ofStep(ctx, { id, kind: row.kind, supplierId: row.supplierId }),
     };
   }
 
@@ -1132,7 +1226,7 @@ export class ProcessStepsService {
     const base = ctx.tx.select({
       id: processSteps.id, number: documents.number, status: documents.status, kind: processSteps.kind, sheetId: processSteps.sheetId, sheetNumber: sheetNo,
       artworkId: processSteps.artworkId, artworkNumber: artworkNo, supplierName: suppliers.name, toolId: processSteps.toolId, toolCode: tools.code,
-      currentRound: processSteps.currentRound, cancelReason: processSteps.cancelReason, createdAt: processSteps.createdAt, updatedAt: processSteps.updatedAt,
+      currentRound: processSteps.currentRound, cancelReason: processSteps.cancelReason, createdAt: processSteps.createdAt, updatedAt: processSteps.updatedAt, qcState: processSteps.qcState,
       // The list (a page, or every row for its export) shows what the process approval reports showed, and the step's
       // own vendor, machine, designer, details and last file (the current screens' list columns read them)
       ...(paging ? {

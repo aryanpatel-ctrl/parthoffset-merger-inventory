@@ -542,3 +542,74 @@ export const designersIn = (d: StepDetails): (string | null)[] => {
 
 /** Each kind's report download in the current app (reports/domain/export-columns.ts) */
 export const EXPORT_SHEET_OF_KIND = { printing_plate: 'printingPlate', coating_plate: 'coatingPlate', die_drawing: 'dieDrawing', foils: 'foils', emboss: 'emboss' } as const satisfies Record<StepKind, string>;
+
+// ---------------------------------------------------------------------------------------------------------------
+// QC after Received and our stock at the vendor (owner 2026-12-26)
+
+/** What our stock of each kind at a tooling vendor is: the blanks its pieces are made of */
+export const VENDOR_STOCK = {
+  printing_plate: { label: 'Blank printing plates', piece: 'plate' },
+  coating_plate: { label: 'Blank coating plates', piece: 'plate' },
+  die_drawing: { label: 'Die boards', piece: 'die' },
+  foils: { label: 'Foil block blanks', piece: 'block' },
+  emboss: { label: 'Emboss block blanks', piece: 'block' },
+} as const satisfies Record<StepKind, { label: string; piece: string }>;
+
+export const QC_FAULTS = { vendor: 'The vendor\'s mistake', ours: 'Our mistake' } as const;
+export type QcFault = keyof typeof QC_FAULTS;
+
+/**
+ * The pieces a step has the vendor make: a printing plate's front and back plates, a coating plate's plates, one die,
+ * a foils block for each side it is on, one emboss block. Extra plates are counted on their own (extraPiecesOf)
+ */
+export const piecesOf = (d: StepDetails): number => {
+  switch (d.kind) {
+    case 'printing_plate': return Math.max(0, Number(d.frontPlates) || 0) + Math.max(0, Number(d.backPlates) || 0);
+    case 'coating_plate': return Math.max(0, Number(d.plates) || 0);
+    case 'foils': return Math.max(1, (d.front?.on ? 1 : 0) + (d.back?.on ? 1 : 0));
+    default: return 1;
+  }
+};
+
+/**
+ * Extra plates made out of our stock: every extra line except one the vendor got wrong (its reason VENDOR_MISTAKE: the
+ * vendor makes it again from its own)
+ */
+export const extraPiecesOf = (d: StepDetails): number => {
+  const ours = (reason: string | null | undefined) => !/^vendor[_ ]mistake\b/i.test(String(reason ?? '').trim());
+  if (d.kind === 'printing_plate') return (d.extras ?? []).filter((e) => ours(e.reason)).reduce((t, e) => t + Math.max(1, Number(e.qty) || 1), 0);
+  if (d.kind === 'coating_plate') return (d.extras ?? []).filter((e) => ours(e.reason)).reduce((t, e) => t + Math.max(0, Number(e.count) || 0), 0);
+  return 0;
+};
+
+/** A QC's figures, checked: the pieces passed and rejected add up; a rejection says whose mistake and why */
+export const qcOf = (pieces: number, input: { passed?: unknown; rejected?: unknown; fault?: unknown; note?: unknown }) => {
+  const whole = (v: unknown, what: string) => {
+    const n = v === undefined || v === null || v === '' ? 0 : Number(v);
+    if (!Number.isInteger(n) || n < 0) throw new DomainError(`${what} is a whole number, 0 or more`, 422);
+    return n;
+  };
+  const rejected = whole(input.rejected, 'Rejected');
+  const passed = input.passed === undefined || input.passed === null || input.passed === '' ? pieces - rejected : whole(input.passed, 'Passed');
+  if (passed + rejected !== pieces) throw new DomainError(`Passed and rejected add up to the ${pieces} piece${pieces === 1 ? '' : 's'} received (${passed} + ${rejected})`, 422);
+  const note = typeof input.note === 'string' ? input.note.trim() || null : null;
+  if (note && note.length > 500) throw new DomainError('The note is at most 500 characters', 422);
+  if (!rejected) return { passed, rejected, fault: null, note };
+  if (input.fault !== 'vendor' && input.fault !== 'ours') throw new DomainError('Whose mistake is it: the vendor\'s (it remakes from its own) or ours (the remake uses our stock at the vendor)?', 422);
+  if (!note || note.length < 5) throw new DomainError('What is wrong with the rejected pieces? Say it (at least 5 characters)', 422);
+  return { passed, rejected, fault: input.fault as QcFault, note };
+};
+
+/**
+ * Where a step stands on the one flow of the five kinds (owner 2026-12-26): 1 Details (not sent), 2 Sent (with the
+ * vendor, a remake too), 3 Received (to check: QC), 6 every step done (Ready; a tool reused, a step received before QC
+ * came); 0 cancelled. A die drawing answered by the vendor is received: the designer's decision is its QC
+ */
+export const stageOf = (kind: StepKind, status: string, qcState: string | null): number => {
+  if (status === 'cancelled') return 0;
+  if (status === 'pending' || status === 'draft') return 1;
+  if (status === 'responded' && kind === 'die_drawing') return 3;
+  if (status === 'done') return qcState === 'waiting' ? 3 : 6;
+  if (status === 'approved' || status === 'reused') return 6;
+  return 2;
+};

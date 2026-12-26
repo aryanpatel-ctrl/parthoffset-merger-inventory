@@ -10,7 +10,7 @@ import { MIN_REASON } from '../../core/documents/lifecycle';
 import { DomainError } from '../../core/domain-error';
 import { SettingsService } from '../../core/settings/settings.service';
 import type { Ctx } from '../../db/db.service';
-import { clients, companies, documents, jobSheetRows, jobSheets, machines, ordersReceived, products, scheduleSlots, shifts, toolReservations, workOrderIssues, workOrderOperations, workOrderRuns, workOrders } from '../../db/schema';
+import { clients, companies, documents, jobSheetRows, jobSheets, machines, ordersReceived, products, scheduleSlots, shifts, toolReservations, workOrderIssues, workOrderOperations, workOrderQcDecisions, workOrderRuns, workOrders } from '../../db/schema';
 import { qualified } from '../../db/sql-helpers';
 import { ItemsService } from '../masters/items.service';
 import { OperationTypesService } from '../masters/operation-types.service';
@@ -21,6 +21,8 @@ import { MaterialIssueService } from '../stock/material-issue.service';
 import { MrService } from '../stock/mr.service';
 import { linesDiffer, mrLineWord, needByProblem, Priority, PRIORITIES, proposedNeedBy, releaseChecks, RELEASE_LATE_RULES, TOOL_STATES, TOOL_TABS, ToolState, toolState, WO_STEPS } from './domain/work-order-rules';
 import { InProcessQcService } from './in-process-qc.service';
+import { makeUpShare } from './domain/in-process-qc-rules';
+import { activeReasonsOf, reasonByCode } from '../masters/reason-views';
 import { OPERATION_TOOLS } from './domain/schedule-rules';
 import { JobPlanService } from './job-plan.service';
 import { lineAdjustmentsOf, runKey, runsOf, RunSummary } from './shop-floor-reads';
@@ -60,6 +62,11 @@ const day = (d: string | null | undefined) => {
  */
 /** Why an operation placed at a job worker has no issue slip (owner 2026-12-25) */
 const OUTSIDE_NO_ISSUE = 'Its store material goes straight from the store with the sheets on the job work challan (Make job work)';
+/** The units counted whole (a make-up work order's sheets are rounded up to whole sheets) */
+const WHOLE_UNIT = /^(sheets?|pcs|nos|pieces?)$/i;
+/** A make-up work order's link from the one it makes up (owner 2026-12-26) */
+export const MADE_UP_AS = 'made_up_as';
+export interface ShortInput { pieces?: unknown; reason?: unknown; note?: unknown }
 
 @Injectable()
 export class WorkOrderService {
@@ -82,7 +89,7 @@ export class WorkOrderService {
   /** The live work order of a plan (not cancelled), if any: the plan's button opens it instead of making a second */
   async liveOf(ctx: Ctx, jobPlanId: string): Promise<{ id: string; number: string | null } | null> {
     const [row] = await ctx.tx.select({ id: workOrders.id, number: documents.number }).from(workOrders).innerJoin(documents, eq(documents.id, workOrders.id))
-      .where(and(eq(workOrders.jobPlanId, jobPlanId), isNull(workOrders.cancelledAt))).limit(1);
+      .where(and(eq(workOrders.jobPlanId, jobPlanId), isNull(workOrders.cancelledAt), isNull(workOrders.makeUpOf))).limit(1);
     return row ? { id: row.id, number: this.docs.labelOf(WORK_ORDER, row.number) } : null;
   }
 
@@ -132,12 +139,15 @@ export class WorkOrderService {
     return this.get(ctx, id);
   }
 
-  /** The plan's lines as MR lines (an item twice: each its own line, by the plan's line number) */
-  private async planLines(ctx: Ctx, jobPlanId: string) {
+  /**
+   * The plan's lines as MR lines (an item twice: each its own line, by the plan's line number). For a make-up work order
+   * (its target below the plan's) each line's share of its target, rounded up (whole sheets)
+   */
+  private async planLines(ctx: Ctx, jobPlanId: string, target?: number) {
     const plan = await this.plans.get(ctx, jobPlanId);
     const seen = plan.lines.reduce((m, l) => m.set(l.itemId as string, (m.get(l.itemId as string) ?? 0) + 1), new Map<string, number>());
     return plan.lines.map((l, i) => ({
-      itemId: l.itemId as string, quantity: l.quantity as number, uom: l.unit, name: l.itemName ?? KIND_WORDS[l.kind] ?? l.kind,
+      itemId: l.itemId as string, quantity: makeUpShare(l.quantity as number, target ?? plan.targetQty, plan.targetQty, WHOLE_UNIT.test(l.unit)), uom: l.unit, name: l.itemName ?? KIND_WORDS[l.kind] ?? l.kind,
       specification: (seen.get(l.itemId as string) ?? 0) > 1 ? `plan line ${i + 1}` : '',
     }));
   }
@@ -146,7 +156,7 @@ export class WorkOrderService {
   private async makeMr(ctx: Ctx, id: string) {
     const wo = await this.header(ctx, id);
     const label = (await this.docs.get(ctx, id)).label;
-    const lines = await this.planLines(ctx, wo.jobPlanId);
+    const lines = await this.planLines(ctx, wo.jobPlanId, wo.targetQty);
     await this.mrs.create(ctx, {
       mrType: 'job', plantId: wo.plantId, jobDocId: id, requiredBy: wo.needBy, urgency: URGENCY[wo.priority], remarks: `Material for ${label}`,
       lines: lines.map(({ itemId, quantity, uom, specification }) => ({ itemId, quantity, uom, specification })),
@@ -237,7 +247,82 @@ export class WorkOrderService {
     await this.docs.transition(ctx, { id, action: 'cancel', reason: why });
     await ctx.tx.update(workOrders).set({ cancelledAt: new Date() }).where(eq(workOrders.id, id));
     await this.dropSlots(ctx, id, `Cancelled: ${why}`);
+    // A make-up work order cancelled: the scrap it made up is short again (made up again or closed short)
+    await ctx.tx.update(workOrderQcDecisions).set({ shortage: null, makeUpWoId: null, settledAt: null, settledBy: null }).where(eq(workOrderQcDecisions.makeUpWoId, id));
     return this.get(ctx, id);
+  }
+
+  // ------------------------------------------------------------------ short by QC scrap (owner 2026-12-26)
+
+  /** What QC's scrap leaves the work order short, not settled yet, and why Make up / Close short can't be pressed */
+  async shortage(ctx: Ctx, id: string) {
+    const wo = await this.header(ctx, id);
+    const doc = await this.docs.get(ctx, id);
+    const ops = await ctx.tx.select({ seq: workOrderOperations.seq, operation: workOrderOperations.operation, outQty: workOrderOperations.outQty, outUnit: workOrderOperations.outUnit })
+      .from(workOrderOperations).where(eq(workOrderOperations.woId, id)).orderBy(asc(workOrderOperations.seq));
+    const kinds = await this.opTypes.catalogue(ctx);
+    const short = await this.qc.shortageOf(ctx, id, ops.map((o) => ({ ...o, label: kinds.has(o.operation) ? kinds.label(o.operation) : o.operation })));
+    const why = !ISSUING.includes(doc.status) ? `${doc.label} is ${doc.status.replace(/_/g, ' ')}: scrap is settled while it runs` : !short.lines.length ? 'Nothing scrapped by QC is still to settle' : null;
+    const made = await ctx.tx.select({ id: workOrders.id, number: documents.number, status: documents.status, targetQty: workOrders.targetQty })
+      .from(workOrders).innerJoin(documents, eq(documents.id, workOrders.id)).where(eq(workOrders.makeUpOf, id)).orderBy(asc(workOrders.createdAt));
+    return {
+      ...short, makeUpWhy: why, closeShortWhy: why, makeUps: made.map((m) => ({ ...m, number: this.docs.labelOf(WORK_ORDER, m.number) })), makeUpOf: wo.makeUpOf,
+      closeShortReasons: short.lines.length ? await activeReasonsOf(ctx, 'close_short') : [],
+    };
+  }
+
+  /**
+   * Make up (owner 2026-12-26): QC's scrap not settled yet made up by a make-up work order for the same job: the same
+   * plan, route and tools, its target the pieces short (another given), each operation's figures and its MR's lines
+   * the plan's share of it. Created, as any work order: its MR goes to procurement, it is placed, released and run.
+   * The scrap is settled by it (cancelling it makes it short again)
+   */
+  async makeUp(ctx: Ctx, id: string, input: ShortInput) {
+    await ctx.tx.execute(sql`select id from documents where id = ${id} for update`);
+    const short = await this.shortage(ctx, id);
+    if (short.makeUpWhy) throw new DomainError(short.makeUpWhy, 409);
+    const pieces = input.pieces === undefined || input.pieces === null || input.pieces === '' ? short.pieces : Number(input.pieces);
+    if (!Number.isInteger(pieces) || pieces <= 0) throw new DomainError(`The pieces to make up are a whole number above 0 (${short.pieces} short)`, 422);
+    const wo = await this.header(ctx, id);
+    const label = (await this.docs.get(ctx, id)).label;
+    const plan = await this.plans.get(ctx, wo.jobPlanId);
+    if (pieces > plan.targetQty) throw new DomainError(`At most the plan's ${plan.targetQty} pieces are made up (${pieces} given)`, 422);
+    // Its material is needed now (the job is short already)
+    const today = await this.today(ctx, wo.companyId);
+    const need = proposedNeedBy(today, 0, today);
+    const newId = randomUUID();
+    await this.docs.register(ctx, { id: newId, docType: WORK_ORDER, companyId: wo.companyId, plantId: wo.plantId, from: { id, relation: MADE_UP_AS }, reason: `Make-up of ${label}: ${short.pieces} ${short.unit} short by QC scrap` });
+    await ctx.tx.insert(workOrders).values({
+      id: newId, tenantId: ctx.tenantId, companyId: wo.companyId, plantId: wo.plantId, jobPlanId: wo.jobPlanId, jobSheetId: wo.jobSheetId, sheetRevision: wo.sheetRevision,
+      orderId: wo.orderId, targetQty: pieces, dueDate: wo.dueDate, priority: wo.priority, needBy: need.needBy, needByProposed: need.needBy, standardDays: 0, makeUpOf: id,
+      notes: `Make-up of ${label}: ${short.lines.map((l) => `${l.scrap} ${l.unit} scrapped at ${l.seq} ${l.label}`).join('; ')}`, createdBy: ctx.userId,
+    });
+    const ops = await ctx.tx.select().from(workOrderOperations).where(eq(workOrderOperations.woId, id)).orderBy(asc(workOrderOperations.seq));
+    await ctx.tx.insert(workOrderOperations).values(ops.map((o) => ({
+      tenantId: ctx.tenantId, woId: newId, seq: o.seq, operation: o.operation, after: o.after,
+      inQty: makeUpShare(o.inQty, pieces, plan.targetQty, true), inUnit: o.inUnit, outQty: makeUpShare(o.outQty, pieces, plan.targetQty, true), outUnit: o.outUnit,
+    })));
+    await this.makeMr(ctx, newId);
+    await this.qc.settle(ctx, short.lines.map((l) => l.id), { shortage: 'make_up', makeUpWoId: newId });
+    const made = (await this.docs.get(ctx, newId)).label;
+    await this.audit.record(ctx, { docType: WORK_ORDER, docId: id, action: 'update', changes: [{ field: 'QC scrap', from: `${short.pieces} ${short.unit} short`, to: `made up by ${made}` }], reason: `${made}: ${pieces} ${short.unit}` });
+    return { ...(await this.shortage(ctx, id)), made: { id: newId, number: made } };
+  }
+
+  /** Close short (owner 2026-12-26): QC's scrap not settled yet is not made up, with a reason (Master › Reasons › Close short) */
+  async closeShort(ctx: Ctx, id: string, input: ShortInput) {
+    await ctx.tx.execute(sql`select id from documents where id = ${id} for update`);
+    const short = await this.shortage(ctx, id);
+    if (short.closeShortWhy) throw new DomainError(short.closeShortWhy, 409);
+    const r = await reasonByCode(ctx, 'close_short', typeof input.reason === 'string' ? input.reason : null);
+    if (!r) throw new DomainError(`Why is it not made up (${short.pieces} ${short.unit} short)? Choose a reason (Master › Reasons › Close short)`, 422);
+    if (!r.active) throw new DomainError(`"${r.label}" is turned off (Master › Reasons)`, 422);
+    const note = typeof input.note === 'string' ? input.note.trim() : '';
+    if (note.length > 500) throw new DomainError('The note is at most 500 characters', 422);
+    if (r.needsNote && !note) throw new DomainError(`"${r.label}" needs a note: say why`, 422);
+    await this.qc.settle(ctx, short.lines.map((l) => l.id), { shortage: 'close_short', reasonId: r.id, note: note || null });
+    await this.audit.record(ctx, { docType: WORK_ORDER, docId: id, action: 'update', changes: [{ field: 'QC scrap', from: `${short.pieces} ${short.unit} short`, to: 'closed short' }], reason: `${r.label}${note ? `: ${note}` : ''}` });
+    return this.shortage(ctx, id);
   }
 
   /** Its slots taken off the board (all, or those given) and their tools freed: cancelled with why, kept as history */
@@ -413,7 +498,7 @@ export class WorkOrderService {
       if (doc.status !== 'created') throw new DomainError(`${doc.label} is ${doc.status.replace(/_/g, ' ')}: its MR is not changed now`, 409);
       if (e.stage === 'create' && await this.liveMr(ctx, e.jobDocId)) throw new DomainError(`${doc.label} has its MR already: one MR a work order`, 409);
       const wo = await this.header(ctx, e.jobDocId);
-      const planned = await this.planLines(ctx, wo.jobPlanId);
+      const planned = await this.planLines(ctx, wo.jobPlanId, wo.targetQty);
       const inStock = await Promise.all(planned.map(async (p) => ({ ...p, quantity: await this.items.toStockUnits(ctx, p.itemId, p.quantity, p.uom) })));
       const differ = linesDiffer(inStock, e.lines);
       if (differ.length) throw new DomainError(`${doc.label}'s MR asks what its plan says (a change is a new plan): ${differ.join('; ')}`, 422);
@@ -657,7 +742,9 @@ export class WorkOrderService {
       id: wo.id, number: doc.label, status: doc.status, companyId: wo.companyId, plantId: wo.plantId,
       jobPlanId: wo.jobPlanId, jobPlanNumber: planDoc.label, jobSheetId: wo.jobSheetId, jobSheetNumber: sheetDoc.label, sheetRevision: wo.sheetRevision,
       orderId: wo.orderId, orderNumber: order?.number ?? null, productName: order?.productName ?? null, clientName: order?.clientName ?? null,
-      targetQty: wo.targetQty, dueDate: wo.dueDate, priority: wo.priority, needBy: wo.needBy, needByProposed: wo.needByProposed, standardDays: wo.standardDays, needByReason: wo.needByReason,
+      targetQty: wo.targetQty, dueDate: wo.dueDate, priority: wo.priority, needBy: wo.needBy,
+      // A make-up work order (owner 2026-12-26): the one whose QC scrap it makes up
+      makeUpOf: wo.makeUpOf ? { id: wo.makeUpOf, number: (await this.docs.get(ctx, wo.makeUpOf)).label } : null, needByProposed: wo.needByProposed, standardDays: wo.standardDays, needByReason: wo.needByReason,
       needByHow: proposedNeedBy(wo.dueDate, wo.standardDays, wo.needByProposed).how, notes: wo.notes, createdBy: wo.createdBy, createdAt: wo.createdAt, cancelledAt: wo.cancelledAt,
       steps: WO_STEPS, operations, nextStarts,
       mr: mr ? {
@@ -703,6 +790,8 @@ export class WorkOrderService {
       id: workOrders.id, number: documents.number, status: documents.status, jobPlanNumber: planNo, jobSheetNumber: sheetNo, productName,
       targetQty: workOrders.targetQty, dueDate: workOrders.dueDate, needBy: workOrders.needBy, priority: workOrders.priority, createdAt: workOrders.createdAt,
       operations, placed, ends,
+      // A make-up work order: the one it makes up (owner 2026-12-26)
+      makeUpOfNumber: sql<string | null>`(select d2.number from documents d2 where d2.id = ${qualified(workOrders.makeUpOf)})`,
     }).from(workOrders).innerJoin(documents, eq(documents.id, workOrders.id)).where(filter)
       // The planner's order (?order=plan): urgent, then high, then the earliest due; otherwise the newest first
       .orderBy(...(query.order === 'plan'

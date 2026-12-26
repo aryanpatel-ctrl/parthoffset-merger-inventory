@@ -5,10 +5,10 @@ import { paged } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
 import { DomainError } from '../../core/domain-error';
 import type { Ctx } from '../../db/db.service';
-import { documents, floorPeople, ordersReceived, products, workOrderInspections, workOrderOutputs, workOrderRuns, workOrders } from '../../db/schema';
+import { documents, floorPeople, ordersReceived, products, users, workOrderInspections, workOrderOutputs, workOrderQcDecisions, workOrderRuns, workOrders } from '../../db/schema';
 import { OperationTypesService } from '../masters/operation-types.service';
 import { QcCheckListService } from '../masters/qc-check-list.service';
-import { LotRecord, LotStanding, lotStanding, markPoints, QcKind, qcFinishWhy, RECHECK_FROM, RecheckFrom, splitWhy, TemplatePoint } from './domain/in-process-qc-rules';
+import { decisionWhy, LotDecision, LotRecord, LotStanding, lotStanding, markPoints, piecesShort, QcKind, qcFinishWhy, RECHECK_FROM, RecheckFrom, splitWhy, TemplatePoint } from './domain/in-process-qc-rules';
 import { QC_EVERY_PROCESS, WORK_ORDER } from './manufacturing-types';
 import { SettingsService } from '../../core/settings/settings.service';
 
@@ -25,7 +25,12 @@ export interface OpQc {
   /** What goes on to the operations after it: accepted (under lot QC) or good */
   forward: number;
   accepted: number; held: number; rework: number; rejected: number; pending: number;
+  /** What QC's decisions on rejected sheets made (owner 2026-12-26): found good on sorting, used as is, scrapped */
+  sorted: number; useAsIs: number; scrapped: number;
 }
+
+/** QC's decision on a lot's rejected sheets (owner 2026-12-26): how many, split; the cause (QC rejection cause reason code) */
+export interface DecideInput { entryNo?: unknown; quantity?: unknown; sorted?: unknown; useAsIs?: unknown; rework?: unknown; scrap?: unknown; cause?: unknown; concession?: unknown; note?: unknown }
 
 export interface InspectInput {
   kind?: unknown; entryNo?: unknown; from?: unknown; quantity?: unknown; inspectorId?: string | null;
@@ -95,6 +100,8 @@ export class InProcessQcService {
     const recs = await ctx.tx.select().from(workOrderInspections).where(and(eq(workOrderInspections.woId, woId), isNull(workOrderInspections.cancelledAt))).orderBy(asc(workOrderInspections.createdAt));
     const outputs = await ctx.tx.select({ id: workOrderOutputs.id, seq: workOrderOutputs.seq, entryNo: workOrderOutputs.entryNo, good: workOrderOutputs.goodQty, operatorId: workOrderOutputs.operatorId, jobWorkId: workOrderOutputs.jobWorkId })
       .from(workOrderOutputs).where(and(eq(workOrderOutputs.woId, woId), isNull(workOrderOutputs.cancelledAt))).orderBy(asc(workOrderOutputs.entryNo));
+    const decided = await ctx.tx.select({ outputId: workOrderQcDecisions.outputId, quantity: workOrderQcDecisions.quantity, sorted: workOrderQcDecisions.sortedQty, useAsIs: workOrderQcDecisions.useAsIsQty, rework: workOrderQcDecisions.reworkQty, scrap: workOrderQcDecisions.scrapQty })
+      .from(workOrderQcDecisions).where(and(eq(workOrderQcDecisions.woId, woId), isNull(workOrderQcDecisions.cancelledAt)));
     const kinds = await this.opTypes.catalogue(ctx);
     // A started run keeps the QC it was started with (a later change of the Process Master leaves it)
     const runIds = ops.map((o) => o.runId).filter((x): x is string => !!x);
@@ -112,12 +119,13 @@ export class InProcessQcService {
         outputId: x.id, entryNo: x.entryNo, operatorId: x.operatorId, jobWorkId: x.jobWorkId,
         standing: lotStanding(x.good, mine.filter((r) => r.outputId === x.id && r.kind !== 'first_sheet').map((r): LotRecord => ({
           kind: r.kind as 'lot' | 'recheck', fromBucket: r.fromBucket as RecheckFrom | null, quantity: r.quantity, accepted: r.acceptedQty, held: r.heldQty, rework: r.reworkQty, rejected: r.rejectedQty,
-        }))),
+        })), decided.filter((d) => d.outputId === x.id) as LotDecision[]),
       }));
-      const sum = (k: 'accepted' | 'held' | 'rework' | 'rejected' | 'pending') => lots.reduce((t, l) => t + l.standing[k], 0);
+      const sum = (k: 'accepted' | 'held' | 'rework' | 'rejected' | 'pending' | 'sorted' | 'useAsIs' | 'scrapped') => lots.reduce((t, l) => t + l.standing[k], 0);
       // What goes on: every good piece, less what of its lots QC has not accepted (yet)
       const notAccepted = lots.reduce((t, l) => t + l.standing.good - l.standing.accepted, 0);
-      out.set(o.seq, { gate, firstSheet, lots, forward: Math.max(0, o.good - notAccepted), accepted: sum('accepted'), held: sum('held'), rework: sum('rework'), rejected: sum('rejected'), pending: sum('pending') });
+      out.set(o.seq, { gate, firstSheet, lots, forward: Math.max(0, o.good - notAccepted), accepted: sum('accepted'), held: sum('held'), rework: sum('rework'), rejected: sum('rejected'), pending: sum('pending'),
+        sorted: sum('sorted'), useAsIs: sum('useAsIs'), scrapped: sum('scrapped') });
     }
     return out;
   }
@@ -215,14 +223,109 @@ export class InProcessQcService {
     return rows;
   }
 
-  /** An output entry cancelled: its QC records go with it */
+  /** An output entry cancelled: its QC records and decisions go with it (a decision whose scrap is settled keeps the entry) */
   async cancelWithEntry(ctx: Ctx, outputId: string) {
+    const [settled] = await ctx.tx.select({ id: workOrderQcDecisions.id }).from(workOrderQcDecisions)
+      .where(and(eq(workOrderQcDecisions.outputId, outputId), isNull(workOrderQcDecisions.cancelledAt), sql`${workOrderQcDecisions.shortage} is not null`)).limit(1);
+    if (settled) throw new DomainError('Its scrap is settled already (made up or closed short): the entry stays', 409);
     await ctx.tx.update(workOrderInspections).set({ cancelledAt: new Date() }).where(and(eq(workOrderInspections.outputId, outputId), isNull(workOrderInspections.cancelledAt)));
+    await ctx.tx.update(workOrderQcDecisions).set({ cancelledAt: new Date(), cancelledBy: ctx.userId, cancelReason: 'Its output entry was cancelled' })
+      .where(and(eq(workOrderQcDecisions.outputId, outputId), isNull(workOrderQcDecisions.cancelledAt)));
+  }
+
+  // ------------------------------------------------------------------ rejected sheets: QC's decision (owner 2026-12-26)
+
+  /**
+   * QC's decision on a lot's rejected sheets (at its first check or a recheck): how many of the rejected not decided yet,
+   * split into sorted good (accepted: found good on sorting), use as is (accepted under a concession, with why), rework
+   * (back to rework, checked again) and scrap, with the cause (Master › Reasons › QC rejection cause). No settings: QC
+   * decides each time. Scrap leaves the job short: made up or closed short (the work order can't complete before)
+   */
+  async decide(ctx: Ctx, wo: { id: string; number: string; status: string }, op: { seq: number; label: string }, qc: OpQc, input: DecideInput, cause: { id: string; label: string }) {
+    if (!['released', 'running'].includes(wo.status)) throw new DomainError(`${wo.number} is ${wo.status.replace(/_/g, ' ')}: rejected sheets are decided while it runs`, 409);
+    const no = Number(input.entryNo);
+    const lot = qc.lots.find((l) => l.entryNo === no);
+    if (!lot) throw new DomainError(`${op.label} has no entry ${input.entryNo ?? ''} under QC`, 404);
+    const [run] = await ctx.tx.select({ id: workOrderRuns.id }).from(workOrderRuns).where(and(eq(workOrderRuns.woId, wo.id), eq(workOrderRuns.seq, op.seq))).limit(1);
+    if (!run) throw new DomainError(`${op.label} is not started`, 409);
+    const split = {
+      quantity: intOf(input.quantity) || lot.standing.rejected,
+      sorted: intOf(input.sorted), useAsIs: intOf(input.useAsIs), rework: intOf(input.rework), scrap: intOf(input.scrap),
+    };
+    const concession = textOf(input.concession);
+    const why = decisionWhy({ available: lot.standing.rejected, ...split, concession, reworkAllowed: qc.gate.reworkAllowed });
+    if (why) throw new DomainError(why, 422);
+    const [rec] = await ctx.tx.insert(workOrderQcDecisions).values({
+      tenantId: ctx.tenantId, runId: run.id, woId: wo.id, seq: op.seq, outputId: lot.outputId, quantity: split.quantity,
+      sortedQty: split.sorted, useAsIsQty: split.useAsIs, reworkQty: split.rework, scrapQty: split.scrap, causeId: cause.id,
+      concession: split.useAsIs > 0 ? concession : null, note: textOf(input.note), createdBy: ctx.userId,
+    }).returning({ id: workOrderQcDecisions.id });
+    const words = decisionWords(split);
+    await this.audit.record(ctx, { docType: WORK_ORDER, docId: wo.id, action: 'update', changes: [{ field: `operation ${op.seq} entry ${lot.entryNo} rejected`, from: String(split.quantity), to: words }],
+      reason: `Cause: ${cause.label}${split.useAsIs && concession ? `; used as is: ${concession}` : ''}${textOf(input.note) ? `; ${textOf(input.note)}` : ''}` });
+    return { id: rec.id, words };
+  }
+
+  /** A decision as it stands (not cancelled), for its cancel */
+  async decisionOf(ctx: Ctx, woId: string, id: string) {
+    const [d] = await ctx.tx.select().from(workOrderQcDecisions).where(and(eq(workOrderQcDecisions.id, id), eq(workOrderQcDecisions.woId, woId))).limit(1);
+    if (!d) throw new DomainError('Decision not found', 404);
+    if (d.cancelledAt) throw new DomainError('The decision is cancelled already', 409);
+    return d;
+  }
+
+  /** A decision cancelled with why (its rejected wait for a decision again); the caller checks nothing rests on it */
+  async cancelDecision(ctx: Ctx, woId: string, d: typeof workOrderQcDecisions.$inferSelect, entryNo: number, reason: string) {
+    if (d.shortage) throw new DomainError(`Its scrap is ${d.shortage === 'make_up' ? 'made up' : 'closed short'} already: the decision stays`, 409);
+    await ctx.tx.update(workOrderQcDecisions).set({ cancelledAt: new Date(), cancelledBy: ctx.userId, cancelReason: reason }).where(eq(workOrderQcDecisions.id, d.id));
+    await this.audit.record(ctx, { docType: WORK_ORDER, docId: woId, action: 'update', changes: [{ field: `operation ${d.seq} entry ${entryNo} rejected`, from: decisionWords({ sorted: d.sortedQty, useAsIs: d.useAsIsQty, rework: d.reworkQty, scrap: d.scrapQty }), to: 'decision cancelled' }], reason });
+  }
+
+  /** The decisions of a work order (an operation's when seq is given), newest first, with their cause and how their scrap was settled */
+  async decisionsOf(ctx: Ctx, woId: string, seq?: number) {
+    const cause = sql<string>`(select r.label from reasons r where r.id = ${qualified(workOrderQcDecisions.causeId)})`;
+    const shortWhy = sql<string | null>`(select r.label from reasons r where r.id = ${qualified(workOrderQcDecisions.shortReasonId)})`;
+    const makeUp = sql<string | null>`(select d.number from documents d where d.id = ${qualified(workOrderQcDecisions.makeUpWoId)})`;
+    const entryNo = sql<number>`(select o.entry_no from work_order_outputs o where o.id = ${qualified(workOrderQcDecisions.outputId)})`;
+    return ctx.tx.select({
+      id: workOrderQcDecisions.id, seq: workOrderQcDecisions.seq, entryNo, quantity: workOrderQcDecisions.quantity, sorted: workOrderQcDecisions.sortedQty, useAsIs: workOrderQcDecisions.useAsIsQty,
+      rework: workOrderQcDecisions.reworkQty, scrap: workOrderQcDecisions.scrapQty, cause, concession: workOrderQcDecisions.concession, note: workOrderQcDecisions.note,
+      shortage: workOrderQcDecisions.shortage, shortReason: shortWhy, shortNote: workOrderQcDecisions.shortNote, makeUpWoId: workOrderQcDecisions.makeUpWoId, makeUpNumber: makeUp,
+      byName: users.name, createdAt: workOrderQcDecisions.createdAt, cancelledAt: workOrderQcDecisions.cancelledAt, cancelReason: workOrderQcDecisions.cancelReason,
+    }).from(workOrderQcDecisions).leftJoin(users, eq(users.id, workOrderQcDecisions.createdBy))
+      .where(and(eq(workOrderQcDecisions.woId, woId), seq === undefined ? undefined : eq(workOrderQcDecisions.seq, seq))).orderBy(sql`${workOrderQcDecisions.createdAt} desc`);
+  }
+
+  /**
+   * The job short by QC's scrap, not settled yet (owner 2026-12-26): each decision with scrap neither made up nor closed
+   * short, and the finished pieces it leaves the job short (its sheets at the operation as the last operation's output)
+   */
+  async shortageOf(ctx: Ctx, woId: string, ops: { seq: number; label: string; outQty: number; outUnit: string }[]) {
+    const rows = await ctx.tx.select({ id: workOrderQcDecisions.id, seq: workOrderQcDecisions.seq, scrap: workOrderQcDecisions.scrapQty }).from(workOrderQcDecisions)
+      .where(and(eq(workOrderQcDecisions.woId, woId), isNull(workOrderQcDecisions.cancelledAt), isNull(workOrderQcDecisions.shortage), sql`${workOrderQcDecisions.scrapQty} > 0`))
+      .orderBy(asc(workOrderQcDecisions.createdAt));
+    const last = ops.at(-1);
+    const lines = rows.map((r) => {
+      const op = ops.find((o) => o.seq === r.seq);
+      return { id: r.id, seq: r.seq, label: op?.label ?? String(r.seq), scrap: r.scrap, unit: op?.outUnit ?? '', pieces: piecesShort(r.scrap, op?.outQty ?? 0, last?.outQty ?? 0) };
+    });
+    return { lines, pieces: lines.reduce((t, l) => t + l.pieces, 0), unit: last?.outUnit ?? 'pcs' };
+  }
+
+  /** Scrap settled: closed short with a reason, or made up by a make-up work order */
+  async settle(ctx: Ctx, ids: string[], how: { shortage: 'make_up'; makeUpWoId: string } | { shortage: 'close_short'; reasonId: string; note: string | null }) {
+    if (!ids.length) return;
+    await ctx.tx.update(workOrderQcDecisions).set({
+      shortage: how.shortage, settledAt: new Date(), settledBy: ctx.userId,
+      makeUpWoId: how.shortage === 'make_up' ? how.makeUpWoId : null,
+      shortReasonId: how.shortage === 'close_short' ? how.reasonId : null, shortNote: how.shortage === 'close_short' ? how.note : null,
+    }).where(and(inArray(workOrderQcDecisions.id, ids), isNull(workOrderQcDecisions.shortage), isNull(workOrderQcDecisions.cancelledAt)));
   }
 
   /**
    * The In-process QC page (QC's queue): across the released and running work orders, each run's first sheet waiting,
-   * and each lot waiting, held or in rework; done: accounted for. ?tab= waiting / held / rework / done; ?q= a word
+   * and each lot waiting, held, in rework or rejected waiting for a decision; done: accounted for. ?tab= waiting / held /
+   * rework / rejected / done; ?q= a word
    */
   async queue(ctx: Ctx, rowsOf: () => Promise<QueueRow[]>, query: { tab?: string | null; q?: string | null; page?: number; limit?: number }) {
     const all = await rowsOf();
@@ -241,10 +344,14 @@ export class InProcessQcService {
   }
 }
 
-export const QUEUE_TABS = ['waiting', 'held', 'rework', 'done'] as const;
+/** A decision in words: "12 sorted good, 3 used as is, 5 rework, 10 scrap" */
+export const decisionWords = (d: { sorted: number; useAsIs: number; rework: number; scrap: number }) =>
+  [d.sorted && `${d.sorted} sorted good`, d.useAsIs && `${d.useAsIs} used as is`, d.rework && `${d.rework} rework`, d.scrap && `${d.scrap} scrap`].filter(Boolean).join(', ');
+
+export const QUEUE_TABS = ['waiting', 'held', 'rework', 'rejected', 'done'] as const;
 export type QueueTab = (typeof QUEUE_TABS)[number];
 export interface QueueRow {
   id: string; woId: string; woNumber: string; productName: string | null; priority: string; dueDate: string;
   seq: number; label: string; what: string; entryNo: number | null; good: number; pending: number; accepted: number; held: number; rework: number; rejected: number;
-  word: string; tab: QueueTab;
+  scrapped: number; word: string; tab: QueueTab;
 }

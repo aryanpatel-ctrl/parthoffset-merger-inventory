@@ -1807,7 +1807,7 @@ describe('the Work Order made once from an approved Job Plan, with its process o
     await qc({ kind: 'recheck', entryNo: 1, from: 'held', accepted: 60, rework: 30, rejected: 10 });
     expect(await refusal(qc({ kind: 'recheck', entryNo: 1, from: 'held', accepted: 1 }))).toBe('Nothing of it is left to check again');
     const reworked = await qc({ kind: 'recheck', entryNo: 1, from: 'rework', accepted: 28, rejected: 2 });
-    expect([reworked.qc.lots[0].word, reworked.qc.totals]).toEqual(['988 accepted, 12 rejected', { accepted: 988, held: 0, rework: 0, rejected: 12, pending: 0 }]);
+    expect([reworked.qc.lots[0].word, reworked.qc.totals]).toEqual(['Rejected: decide (988 accepted, 12 rejected)', { accepted: 988, held: 0, rework: 0, rejected: 12, pending: 0, sorted: 0, useAsIs: 0, scrapped: 0 }]);
 
     // A second lot cancelled with its entry: its QC goes with it, and what goes on drops back
     await inT((ctx) => floor().record(ctx, wo.id, op2.seq, { good: 50 }));
@@ -1825,15 +1825,70 @@ describe('the Work Order made once from an approved Job Plan, with its process o
 
     // QC's queue: the lot done, the first sheet approved
     const queue = await inT((ctx) => floor().qcQueue(ctx, {}));
-    expect(queue.data.filter((r) => r.woId === wo.id).map((r) => [r.what, r.tab, r.word])).toEqual([['First sheet', 'done', 'First sheet approved'], ['Entry 1', 'done', '988 accepted, 12 rejected']]);
+    expect(queue.data.filter((r) => r.woId === wo.id).map((r) => [r.what, r.tab, r.word])).toEqual([['First sheet', 'done', 'First sheet approved'], ['Entry 1', 'rejected', 'Rejected: decide (988 accepted, 12 rejected)']]);
     // Over the API: the right is QC's own (the maker has none of it)
     const url = `/compat/admin/shop-floor/${legacyId(wo.id)}/${op2.seq}/qc`;
     expect((await http().post(url).set(as('maker')).send({ kind: 'lot', entryNo: 1 })).status).toBe(403);
-    expect((await http().get('/compat/admin/shop-floor/qc-queue?tab=done').set(as('maker'))).body.data.counts.done).toBeGreaterThanOrEqual(2);
+    expect((await http().get('/compat/admin/shop-floor/qc-queue?tab=done').set(as('maker'))).body.data.counts.done).toBeGreaterThanOrEqual(1);
+
+    // Rejected sheets (owner 2026-12-26): every one decided before the step finishes; QC decides, no settings
+    expect(await refusal(inT((ctx) => floor().finish(ctx, wo.id, op2.seq, { reason: 'PAPER_SHORT' })))).toBe('Printing can\'t finish yet. QC first: 12 rejected wait for a decision (entry 1)');
+    const decide = (input: Record<string, unknown>) => inT((ctx) => floor().decide(ctx, wo.id, op2.seq, { entryNo: 1, ...input }));
+    expect(await refusal(decide({ sorted: 12 }))).toMatch(/Whose are the rejected sheets\? Choose a reason/);
+    expect(await refusal(decide({ sorted: 5, scrap: 5, cause: 'MACHINE' }))).toMatch(/add up to 10: they must make the 12 rejected/);
+    expect(await refusal(decide({ sorted: 10, useAsIs: 2, cause: 'MACHINE' }))).toBe('Say why it is used as is (the concession, at least 3 characters)');
+    expect(await refusal(decide({ quantity: 13, sorted: 13, cause: 'MACHINE' }))).toBe('Only 12 rejected wait for a decision (13 given)');
+    expect(await refusal(decide({ scrap: 12, cause: 'OTHER' }))).toMatch(/needs a note/);
+    // Over the API: QC's right
+    expect((await http().post(`${url}/decision`).set(as('maker')).send({ entryNo: 1, scrap: 12, cause: 'MACHINE' })).status).toBe(403);
+    // 12 rejected: 4 found good on sorting, 2 used as is (the customer's OK), 3 to rework, 3 scrap; our machine
+    let d = await decide({ sorted: 4, useAsIs: 2, rework: 3, scrap: 3, cause: 'MACHINE', concession: 'Customer accepts a light shade' });
+    expect([d.decided.words, d.qc.lots[0].word, d.qc.totals, d.qc.decideWhy]).toEqual(['4 sorted good, 2 used as is, 3 rework, 3 scrap', 'Rework (994 accepted (2 used as is), 3 in rework, 3 scrapped)',
+      { accepted: 994, held: 0, rework: 3, rejected: 0, pending: 0, sorted: 4, useAsIs: 2, scrapped: 3 }, 'Nothing rejected waits for a decision']);
+    expect(d.qc.decisions.map((x) => [x.entryNo, x.quantity, x.cause, x.concession, x.shortage])).toEqual([[1, 12, 'Our machine', 'Customer accepts a light shade', null]]);
+    expect((await inT((ctx) => floor().console(ctx, wo.id, op3.seq))).beforeForward[0].forward).toBe(994);
+    expect(await refusal(decide({ scrap: 1, cause: 'MACHINE' }))).toBe('Nothing rejected on this lot waits for a decision');
+    // A mistake: cancelled with why (nothing rests on it yet), decided again
+    expect(await refusal(inT((ctx) => floor().cancelDecision(ctx, wo.id, op2.seq, d.qc.decisions[0].id, 'x')))).toMatch(/Say why the decision is cancelled/);
+    const undone = await inT((ctx) => floor().cancelDecision(ctx, wo.id, op2.seq, d.qc.decisions[0].id, 'counted the sorted twice'));
+    expect([undone.qc.totals.rejected, undone.qc.totals.accepted, undone.qc.decisions[0].cancelReason]).toEqual([12, 988, 'counted the sorted twice']);
+    d = await decide({ sorted: 4, useAsIs: 2, rework: 3, scrap: 3, cause: 'MACHINE', concession: 'Customer accepts a light shade' });
+    // The rework is checked again as any rework: 2 pass, 1 rejected, which waits for its own decision
+    await qc({ kind: 'recheck', entryNo: 1, from: 'rework', accepted: 2, rejected: 1 });
+    expect(await refusal(inT((ctx) => floor().cancelDecision(ctx, wo.id, op2.seq, d.qc.decisions[0].id, 'changed my mind')))).toBe('Its 3 rework were checked again already: the decision stays');
+    expect(await refusal(inT((ctx) => floor().finish(ctx, wo.id, op2.seq, { reason: 'PAPER_SHORT' })))).toBe('Printing can\'t finish yet. QC first: 1 rejected wait for a decision (entry 1)');
+    d = await decide({ scrap: 1, cause: 'OPERATOR' });
+    expect([d.qc.lots[0].word, d.qc.totals.scrapped, d.qc.totals.accepted]).toEqual(['996 accepted (2 used as is), 4 scrapped', 4, 996]);
 
     // Now finished: what is left of its input with why
     const done = await inT((ctx) => floor().finish(ctx, wo.id, op2.seq, { reason: 'PAPER_SHORT', note: 'rest kept' }));
     expect(done.run?.status).toBe('done');
+
+    // The scrap leaves the job short: the work order can't complete before it is made up or closed short
+    const lastOp = job.ops[job.ops.length - 1];
+    const perSheet = lastOp.outQty / op2.outQty;
+    let short = await inT((ctx) => orders().shortage(ctx, wo.id));
+    expect([short.lines.map((l) => [l.seq, l.scrap]), short.pieces, short.makeUpWhy]).toEqual([[[op2.seq, 3], [op2.seq, 1]], Math.ceil(3 * perSheet - 1e-9) + Math.ceil(1 * perSheet - 1e-9), null]);
+    expect((await inT((ctx) => app.get(CompletionService).view(ctx, wo.id))).completeWhy).toMatch(new RegExp(`${short.pieces} ${lastOp.outUnit} short by QC scrap \\(3 ${op2.outUnit} at ${op2.seq} Printing, 1 ${op2.outUnit} at ${op2.seq} Printing\\): make it up or close it short first`));
+    // Make up: a make-up work order for the same job, its target the pieces short, its operations and MR the plan's share
+    const plan = await inT((ctx) => app.get(JobPlanService).get(ctx, wo.jobPlanId));
+    const made = await inT((ctx) => orders().makeUp(ctx, wo.id, {}));
+    const mu = await inT((ctx) => orders().get(ctx, made.made.id));
+    expect([mu.status, mu.targetQty, mu.makeUpOf?.id, mu.jobPlanId, mu.orderId, mu.mr?.status, made.lines.length, made.makeUps.map((x) => x.id)]).toEqual(['created', short.pieces, wo.id, wo.jobPlanId, wo.orderId, 'draft', 0, [made.made.id]]);
+    expect(mu.operations.map((o) => [o.seq, o.inQty])).toEqual(job.ops.map((o) => [o.seq, Math.ceil((o.inQty * short.pieces) / plan.targetQty - 1e-9)]));
+    expect(mu.mr?.lines.length).toBe(plan.lines.length);
+    expect((await inT((ctx) => app.get(WorkOrderService).liveOf(ctx, wo.jobPlanId)))?.id).toBe(wo.id);
+    expect((await inT((ctx) => floor().console(ctx, wo.id, op2.seq))).qc.decisions.filter((x) => !x.cancelledAt).map((x) => [x.shortage, x.makeUpNumber])).toEqual([['make_up', mu.number], ['make_up', mu.number]]);
+    expect(await refusal(inT((ctx) => orders().makeUp(ctx, wo.id, {})))).toBe('Nothing scrapped by QC is still to settle');
+    // The make-up cancelled: short again; closed short with a reason instead
+    await inT((ctx) => orders().cancel(ctx, mu.id, 'customer takes fewer'));
+    short = await inT((ctx) => orders().shortage(ctx, wo.id));
+    expect(short.lines.length).toBe(2);
+    expect(await refusal(inT((ctx) => orders().closeShort(ctx, wo.id, {})))).toMatch(/Why is it not made up .* Choose a reason/);
+    expect(await refusal(inT((ctx) => orders().closeShort(ctx, wo.id, { reason: 'CUSTOMER' })))).toBe('"Customer took less" needs a note: say why');
+    short = await inT((ctx) => orders().closeShort(ctx, wo.id, { reason: 'CUSTOMER', note: 'agreed on the call' }));
+    expect([short.lines.length, short.makeUpWhy]).toEqual([0, 'Nothing scrapped by QC is still to settle']);
+    expect((await inT((ctx) => app.get(CompletionService).view(ctx, wo.id))).completeWhy ?? '').not.toMatch(/short by QC scrap/);
     await inT((ctx) => app.get(OperationTypesService).setNeeds(ctx, 'printing', { inProcessCheck: false, firstPieceCheck: false }));
   });
 
@@ -1972,6 +2027,11 @@ describe('the Work Order made once from an approved Job Plan, with its process o
     expect(await inStore()).toBe(roundTo(10 - share - 1, 3));
     // Nothing went through work in process
     expect((await owner.query(`select count(*)::int as n from stock_movements m join storage_locations l on l.id = m.storage_location_id where m.item_id = $1 and l.kind = 'wip'`, [filmId])).rows[0].n).toBe(0);
+    // A second order while the first is out (Send more to the job worker): its film from the store too, its share for 200
+    const more = await inT((ctx) => jw().create(ctx, { woId: wo.id, seq: op3.seq, quantity: 200 }));
+    const film1 = (more.goesWith as { materials: Mat[] }).materials.find((m) => m.itemName === 'BOPP film for JWF')!;
+    expect([film1.source, film1.send, film1.share, film1.there, film1.why, more.sendWhy]).toEqual(['store', true, roundTo((10 * 200) / op3.inQty, 3), roundTo(10 - share - 1, 3), null, null]);
+    await inT((ctx) => jw().cancel(ctx, more.id, 'one order is enough for now'));
     // Back: all good, through QC, closed; the job worker used its share, the one more goes back to the store it left
     const R = op3.outQty / op3.inQty;
     await inT((ctx) => jw().receive(ctx, draft.id, { good: 700 * R }));
@@ -2070,7 +2130,14 @@ describe('the Work Order made once from an approved Job Plan, with its process o
     expect(await inT((ctx) => app.get(IssueCheckService).mrIssueDifferences(ctx))).toEqual([]);
 
     // The rest on a second order to the same job worker: the plate is there already, it stays there for it
+    // The Process Master's "goes with job work" (owner 2026-12-26): a new draft starts with them; the sheets are its first line
+    const types = () => app.get(OperationTypesService);
+    expect(await refusal(inT((ctx) => types().setJobWorkSends(ctx, 'printing', [{ description: 'x' }])))).toBe('Goes with job work row 1: say what goes (at least 2 characters)');
+    await inT((ctx) => types().setJobWorkSends(ctx, 'printing', [{ description: 'Colour proof', quantity: 1, unit: 'Nos', mustReturn: false }]));
     const b = await inT((ctx) => jw().create(ctx, { woId: wo.id, seq: op2.seq, quantity: 100 }));
+    expect([goes(b).others.map((o) => [o.description, o.quantity, o.unit, o.mustReturn]), b.sheets]).toEqual([[['Colour proof', 1, 'Nos', false]], { quantity: 100, unit: op2.inUnit, from: [`${op1.seq} ${op1.label}`], received: 0, outside: 0 }]);
+    expect(a.sheets).toMatchObject({ quantity: 600, from: [`${op1.seq} ${op1.label}`] });
+    await inT((ctx) => types().setJobWorkSends(ctx, 'printing', []));
     const there = goes(b).tools.find((x) => x.toolId === plateTool)!;
     expect([there.ready, there.says, b.sendWhy]).toEqual([true, `At ${printer.name} on ${sent.label} already: it stays there for this one`, null]);
     const bSent = await inT((ctx) => jw().send(ctx, b.id));

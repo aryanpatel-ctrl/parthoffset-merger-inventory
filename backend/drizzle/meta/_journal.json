@@ -2213,6 +2213,27 @@
       "when": 1798277146170,
       "tag": "0346_job_work_from_store",
       "breakpoints": true
+    },
+    {
+      "idx": 347,
+      "version": "7",
+      "when": 1798277206170,
+      "tag": "0347_qc_rejection_decision",
+      "breakpoints": true
+    },
+    {
+      "idx": 348,
+      "version": "7",
+      "when": 1798277266170,
+      "tag": "0348_job_work_sends",
+      "breakpoints": true
+    },
+    {
+      "idx": 349,
+      "version": "7",
+      "when": 1798277326170,
+      "tag": "0349_tool_qc_vendor_stock",
+      "breakpoints": true
     }
   ]
 }

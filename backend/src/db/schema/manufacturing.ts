@@ -159,6 +159,8 @@ export const workOrders = pgTable('work_orders', {
   /** Closed: every finished goods receipt decided by Final QC; nothing changes after */
   closedAt: timestamp('closed_at', { withTimezone: true }),
   closedBy: uuid('closed_by'),
+  /** A make-up work order (0347): the one whose QC scrap it makes up (same plan and job, its own target and MR) */
+  makeUpOf: uuid('make_up_of'),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
@@ -166,7 +168,9 @@ export const workOrders = pgTable('work_orders', {
   unique('work_orders_tenant_id').on(t.tenantId, t.id),
   check('work_orders_complete_note', sql`${t.completeNote} is null or length(${t.completeNote}) between 5 and 500`),
   // Once a plan (the PDF: job_revision_id is unique on work_order); a cancelled one makes room for the next
-  uniqueIndex('work_orders_one_live').on(t.tenantId, t.jobPlanId).where(sql`${t.cancelledAt} is null`),
+  // Once a plan; a make-up work order (0347) is besides it
+  uniqueIndex('work_orders_one_live').on(t.tenantId, t.jobPlanId).where(sql`${t.cancelledAt} is null and ${t.makeUpOf} is null`),
+  index('work_orders_make_up_fk_idx').on(t.tenantId, t.makeUpOf),
   index('work_orders_job_plan_fk_idx').on(t.tenantId, t.jobPlanId),
   index('work_orders_job_sheet_fk_idx').on(t.tenantId, t.jobSheetId),
   index('work_orders_order_fk_idx').on(t.tenantId, t.orderId),
@@ -179,6 +183,7 @@ export const workOrders = pgTable('work_orders', {
   foreignKey({ name: 'work_orders_job_plan_fk', columns: [t.tenantId, t.jobPlanId], foreignColumns: [jobPlans.tenantId, jobPlans.id] }),
   foreignKey({ name: 'work_orders_job_sheet_fk', columns: [t.tenantId, t.jobSheetId], foreignColumns: [jobSheets.tenantId, jobSheets.id] }),
   foreignKey({ name: 'work_orders_order_fk', columns: [t.tenantId, t.orderId], foreignColumns: [ordersReceived.tenantId, ordersReceived.id] }),
+  foreignKey({ name: 'work_orders_make_up_fk', columns: [t.tenantId, t.makeUpOf], foreignColumns: [t.tenantId, t.id] }),
 ]);
 
 /**
@@ -500,6 +505,68 @@ export const workOrderInspections = pgTable('work_order_inspections', {
   index('work_order_inspections_output_fk_idx').on(t.tenantId, t.outputId),
   index('work_order_inspections_template_fk_idx').on(t.tenantId, t.templateId),
   index('work_order_inspections_inspector_fk_idx').on(t.tenantId, t.inspectorId),
+]);
+
+/**
+ * A decision on rejected sheets (owner 2026-12-26; 0347): every sheet QC rejected on a lot is decided, at the first check
+ * or a recheck. Its quantity (taken from the lot's rejected not decided yet) is split into sorted good (found good on
+ * sorting: accepted), use as is (accepted under a concession, with why), rework (back to rework: checked again) and scrap,
+ * with the cause (Master › Reasons › QC rejection cause). Its scrap leaves the job short: settled by a make-up work order
+ * (shortage make_up) or closed short with a reason (Master › Reasons › Close short). Cancelled with why while nothing
+ * rests on it; cancelled with its output entry
+ */
+export const workOrderQcDecisions = pgTable('work_order_qc_decisions', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  runId: uuid('run_id').notNull(),
+  woId: uuid('wo_id').notNull(),
+  seq: integer('seq').notNull(),
+  outputId: uuid('output_id').notNull(),
+  quantity: integer('quantity').notNull(),
+  sortedQty: integer('sorted_qty').notNull().default(0),
+  useAsIsQty: integer('use_as_is_qty').notNull().default(0),
+  reworkQty: integer('rework_qty').notNull().default(0),
+  scrapQty: integer('scrap_qty').notNull().default(0),
+  causeId: uuid('cause_id').notNull(),
+  /** Why it is used as is (the concession) */
+  concession: text('concession'),
+  note: text('note'),
+  /** How its scrap is settled: make_up (a make-up work order) or close_short (with a reason); null: not yet */
+  shortage: text('shortage').$type<'make_up' | 'close_short'>(),
+  shortReasonId: uuid('short_reason_id'),
+  shortNote: text('short_note'),
+  makeUpWoId: uuid('make_up_wo_id'),
+  settledBy: uuid('settled_by'),
+  settledAt: timestamp('settled_at', { withTimezone: true }),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+  cancelledBy: uuid('cancelled_by'),
+  cancelReason: text('cancel_reason'),
+}, (t) => [
+  unique('work_order_qc_decisions_tenant_id').on(t.tenantId, t.id),
+  check('work_order_qc_decisions_figures', sql`${t.seq} > 0 and ${t.quantity} > 0 and ${t.sortedQty} >= 0 and ${t.useAsIsQty} >= 0 and ${t.reworkQty} >= 0 and ${t.scrapQty} >= 0
+		and ${t.sortedQty} + ${t.useAsIsQty} + ${t.reworkQty} + ${t.scrapQty} = ${t.quantity}
+		and (${t.useAsIsQty} = 0 or ${t.concession} is not null)`),
+  check('work_order_qc_decisions_shortage', sql`(${t.shortage} is null or (${t.scrapQty} > 0 and ${t.settledAt} is not null))
+		and (${t.shortage} is null or ${t.shortage} in ('make_up', 'close_short'))
+		and ((${t.shortage} = 'make_up') = (${t.makeUpWoId} is not null))
+		and ((${t.shortage} = 'close_short') = (${t.shortReasonId} is not null))`),
+  check('work_order_qc_decisions_texts', sql`(${t.concession} is null or length(${t.concession}) between 3 and 500)
+		and (${t.note} is null or length(${t.note}) <= 500) and (${t.shortNote} is null or length(${t.shortNote}) <= 500)
+		and (${t.cancelReason} is null or length(${t.cancelReason}) <= 500)`),
+  foreignKey({ name: 'work_order_qc_decisions_run_fk', columns: [t.tenantId, t.runId], foreignColumns: [workOrderRuns.tenantId, workOrderRuns.id] }).onDelete('cascade'),
+  foreignKey({ name: 'work_order_qc_decisions_wo_fk', columns: [t.tenantId, t.woId], foreignColumns: [workOrders.tenantId, workOrders.id] }).onDelete('cascade'),
+  foreignKey({ name: 'work_order_qc_decisions_output_fk', columns: [t.tenantId, t.outputId], foreignColumns: [workOrderOutputs.tenantId, workOrderOutputs.id] }).onDelete('cascade'),
+  foreignKey({ name: 'work_order_qc_decisions_cause_fk', columns: [t.tenantId, t.causeId], foreignColumns: [reasons.tenantId, reasons.id] }),
+  foreignKey({ name: 'work_order_qc_decisions_short_reason_fk', columns: [t.tenantId, t.shortReasonId], foreignColumns: [reasons.tenantId, reasons.id] }),
+  foreignKey({ name: 'work_order_qc_decisions_make_up_fk', columns: [t.tenantId, t.makeUpWoId], foreignColumns: [workOrders.tenantId, workOrders.id] }),
+  index('work_order_qc_decisions_run_fk_idx').on(t.tenantId, t.runId),
+  index('work_order_qc_decisions_wo_fk_idx').on(t.tenantId, t.woId),
+  index('work_order_qc_decisions_output_fk_idx').on(t.tenantId, t.outputId),
+  index('work_order_qc_decisions_cause_fk_idx').on(t.tenantId, t.causeId),
+  index('work_order_qc_decisions_short_reason_fk_idx').on(t.tenantId, t.shortReasonId),
+  index('work_order_qc_decisions_make_up_fk_idx').on(t.tenantId, t.makeUpWoId),
 ]);
 
 /**

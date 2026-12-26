@@ -136,6 +136,7 @@ export default function DieDrawing() {
                         value: "dieDrawingStatus",
                         width: "140px",
                         render: (row) => {
+                            if (row.stage === 3) return <span data-testid="list-qc-to-do" style={{ color: "#FFA800", fontSize: "11px", fontWeight: "bold" }}>QC to do</span>;
                             let color = "";
                             const s = (row.dieDrawingStatus || "pending").toLowerCase();
                             switch (s) {

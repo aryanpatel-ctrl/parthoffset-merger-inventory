@@ -33,6 +33,7 @@ import { SuppliersService } from '../src/modules/masters/suppliers.service';
 import { ToolsService } from '../src/modules/masters/tools.service';
 import { hashOf, newSecret } from '../src/modules/process-steps/domain/tokens';
 import { ProcessStepsService, SendInput, SentLink } from '../src/modules/process-steps/process-steps.service';
+import { VendorStockService } from '../src/modules/process-steps/vendor-stock.service';
 import { JobSheetInput, JobSheetService } from '../src/modules/production/job-sheet.service';
 import { OrderFlowService } from '../src/modules/sales/order-flow.service';
 import { OrderInput, OrdersService } from '../src/modules/sales/orders.service';
@@ -88,6 +89,8 @@ const one = async (sheetId: string, kind: string) => (await make(sheetId, kind))
 const get = (id: string) => inT((ctx) => steps().get(ctx, id));
 const send = (id: string, input: SendInput = {}) => inT((ctx) => steps().send(ctx, id, { supplierId: t.ajanta, sendToVendor: true, fileUrl: PDF, ...input }));
 const cancel = (id: string, reason = 'not needed now') => inT((ctx) => steps().cancel(ctx, id, reason));
+/** Received, then its QC passed (owner 2026-12-26: Received > QC > Ready): its tool Ready */
+const receivedOk = async (id: string, note = 'received') => { await inT((ctx) => steps().markDone(ctx, id, { note })); return inT((ctx) => steps().qc(ctx, id, {})); };
 const tokenOf = (links: SentLink[], kind = 'vendor') => (links.find((l) => l.kind === kind) as SentLink).linkPath.split('/').at(-1) as string;
 const view = (token: string, company = 'parth') => http().get(`/api/public/process-step/${company}/${token}`);
 const respond = (token: string, body: Record<string, unknown> = { answer: 'ready', message: 'Plates ready, dispatch today' }) => http().post(`/api/public/process-step/parth/${token}/response`).send(body);
@@ -588,7 +591,7 @@ describe('reusable tools', () => {
     const foils = await one((await plan([{ artworkId: first.aw, ups: 6, productionQty: 10000 }])).id, 'foils');
     await send(foils.id, { fileUrl: DRIVE });
     // Received: its block goes into the Tool master by itself, coded with the step's number (owner 2026-11-19)
-    const received = await inT((ctx) => steps().markDone(ctx, foils.id, { note: 'block received' }));
+    const received = await receivedOk(foils.id, 'block received');
     const tool = await inT((ctx) => app.get(ToolsService).get(ctx, received.toolId as string));
     expect([tool.kind, tool.code, tool.ups, tool.productId, tool.sourceStepId]).toEqual(['foils_block', foils.number, null, t.product, foils.id]);
     expect(await refusal(inT((ctx) => steps().registerTool(ctx, foils.id, { code: 'FB-7' })))).toBe(`${foils.number} already has its tool ${foils.number}`);
@@ -612,14 +615,14 @@ describe('reusable tools', () => {
   test('a printing plate received goes into the Tool master by itself (owner 2026-11-19); taken back it leaves use, received again it is back; a repeat order reuses it; an older sheet\'s shared plate too, for its first product', async () => {
     const first = await fullOrder({ artworkNumber: 'PNT-41' });
     const plate = await one((await plan([{ artworkId: first.aw, ups: 6, productionQty: 10000 }])).id, 'printing_plate');
-    const done = await inT((ctx) => steps().markDone(ctx, plate.id, { note: 'plates received' }));
+    const done = await receivedOk(plate.id, 'plates received');
     const tool = await inT((ctx) => app.get(ToolsService).get(ctx, done.toolId as string));
     expect([tool.kind, tool.code, tool.ups, tool.productId, tool.artworkNumber, tool.status]).toEqual(['printing_plate', plate.number, 6, t.product, 'PNT-41', 1]);
     // A wrong Received taken back: its plate leaves use; received again: the same plate, active
     const back = await inT((ctx) => steps().undoDone(ctx, plate.id, 'wrong job, not in yet'));
     expect([back.status, back.toolId]).toEqual(['pending', null]);
     expect((await inT((ctx) => app.get(ToolsService).get(ctx, tool.id))).status).toBe(0);
-    const again = await inT((ctx) => steps().markDone(ctx, plate.id, {}));
+    const again = await receivedOk(plate.id);
     expect([again.toolId, (await inT((ctx) => app.get(ToolsService).get(ctx, tool.id))).status]).toEqual([tool.id, 1]);
     // A repeat order of the design at the same UPS reuses the plate (no vendor); then its Received can't be taken back
     const repeat = await fullOrder({ artworkKind: 'repeat', artworkNumber: 'PNT-41' });
@@ -637,7 +640,7 @@ describe('reusable tools', () => {
     const vals = cols.map((c) => ({ line_no: 2, order_id: b.order.id, sob_id: b.sobId, artwork_id: b.aw, ups: 2, production_qty: 5000 } as Record<string, unknown>)[c] ?? row[c]);
     await owner.query(`insert into job_sheet_rows (${cols.join(', ')}) values (${cols.map((_, i) => `$${i + 1}`).join(', ')})`, vals);
     const shared = await one(ganged.id, 'printing_plate');
-    const got = await inT((ctx) => steps().markDone(ctx, shared.id, { note: 'plates received' }));
+    const got = await receivedOk(shared.id, 'plates received');
     const sharedTool = await inT((ctx) => app.get(ToolsService).get(ctx, got.toolId as string));
     expect([sharedTool.code, sharedTool.productId, sharedTool.ups, sharedTool.remark]).toEqual([shared.number, t.product, 6, `Shared on ${ganged.number} with Pantop 20 carton`]);
   });
@@ -990,7 +993,9 @@ describe('Process Approval made to work as the old team\'s (owner 2026-12-24: "m
     const form = screen('foils');
     expect((await form.put(foils.id, { foilsStatus: 'draft', reference: '250610-B', modeFront: 'new' })).body.data).toMatchObject({ foilsStatus: 'draft', reference: '250610-B' });
     const done = await form.put(foils.id, { foilsStatus: 'complete' });
-    expect([done.body.data.foilsStatus, (await get(foils.id)).status, (await get(foils.id)).toolId === null]).toEqual(['complete', 'done', false]);
+    // Received: to QC first (owner 2026-12-26), its block Ready once checked
+    expect([done.body.data.foilsStatus, (await get(foils.id)).status, (await get(foils.id)).toolId === null, done.body.data.stage]).toEqual(['complete', 'done', true, 3]);
+    expect((await inT((ctx) => steps().qc(ctx, foils.id, {}))).toolId === null).toBe(false);
     // The die drawing's Repeat: with the earlier job's reference, kept after a reload; nothing goes to a vendor
     const die = await one(sheet.id, 'die_drawing');
     const dd = screen('die-drawing');
@@ -1138,6 +1143,99 @@ describe('Process Approval made to work as the old team\'s (owner 2026-12-24: "m
     await inT((ctx) => sheets().reopen(ctx, sheet.id, 'one more look'));
     await inT((ctx) => sheets().complete(ctx, sheet.id, NO_PDF));
     expect((await get(plate.id)).status).toBe('sent');
+  });
+});
+
+describe('one flow Details > Sent > Received > QC > Ready, and our stock at the vendor (owner 2026-12-26)', () => {
+  const stock = () => app.get(VendorStockService);
+  const balance = async (supplierId = t.ajanta, kind = 'printing_plate') => (await inT((ctx) => stock().balance(ctx, supplierId, kind as never))).balance;
+  const qc = (id: string, input: Record<string, unknown>) => inT((ctx) => steps().qc(ctx, id, input));
+
+  test('500 blank plates at the vendor; a job of 4 leaves 496; a plate rejected at QC: the vendor\'s mistake keeps 496, ours makes 495; Ready once all pass; extras, a count, a cancel and a short stock', async () => {
+    // The setting on: a new tool would wait To inspect; its QC is that inspection, so it is Ready once passed
+    await inT((ctx) => app.get(SettingsService).set(ctx, 'tools.received_inspection', true));
+    await inT((ctx) => stock().add(ctx, { supplierId: t.ajanta, kind: 'printing_plate', quantity: 500, note: 'CTP plates bought, kept at Ajanta' }));
+    expect(await balance()).toBe(500);
+    const plate = await one((await plan([{ artworkId: (await order()).aw, ups: 4, productionQty: 10000 }])).id, 'printing_plate');
+    expect([plate.stage, plate.qc.state, plate.vendorStock]).toEqual([1, null, { label: 'Blank printing plates', tracked: false, balance: 0, usedHere: 0, supplierName: null }]);
+    // Sent: its 4 plates out of our 500
+    await send(plate.id);
+    const sent = await get(plate.id);
+    expect([sent.stage, sent.vendorStock]).toEqual([2, { label: 'Blank printing plates', tracked: true, balance: 496, usedHere: 4, supplierName: 'Ajanta Plates' }]);
+    // Received: to QC, its tool not yet made
+    const received = await inT((ctx) => steps().markDone(ctx, plate.id, { note: 'plates in' }));
+    expect([received.stage, received.qc.state, received.qc.pieces, received.toolId]).toEqual([3, 'waiting', 4, null]);
+    expect(await refusal(qc(plate.id, { passed: 4, rejected: 1 }))).toBe('Passed and rejected add up to the 4 pieces received (4 + 1)');
+    expect(await refusal(qc(plate.id, { rejected: 1 }))).toBe('Whose mistake is it: the vendor\'s (it remakes from its own) or ours (the remake uses our stock at the vendor)?');
+    expect(await refusal(qc(plate.id, { rejected: 1, fault: 'vendor', note: 'bad' }))).toBe('What is wrong with the rejected pieces? Say it (at least 5 characters)');
+    // One rejected, the vendor's mistake: back to the vendor for a remake (round 2), our stock stays 496
+    const remake = await qc(plate.id, { rejected: 1, fault: 'vendor', note: 'Magenta plate scratched' });
+    expect([remake.status, remake.stage, remake.currentRound, remake.qc.state, remake.vendorStock.balance]).toEqual(['sent', 2, 2, null, 496]);
+    expect(remake.rounds.at(-1)).toMatchObject({ roundNo: 2, requirements: 'Remake 1 plate (the vendor\'s mistake): Magenta plate scratched', links: [] });
+    // Back: only the remade one is checked; rejected again, our mistake this time (wrong gripper given): 495
+    expect((await inT((ctx) => steps().markDone(ctx, plate.id, {}))).qc.pieces).toBe(1);
+    const ours = await qc(plate.id, { passed: 0, rejected: 1, fault: 'ours', note: 'We gave the wrong gripper' });
+    expect([ours.currentRound, ours.vendorStock.balance, ours.vendorStock.usedHere]).toEqual([3, 495, 5]);
+    // Back again, passed: Ready, its plate in the Tool master, Ready to use
+    await inT((ctx) => steps().markDone(ctx, plate.id, {}));
+    const ready = await qc(plate.id, { passed: 1 });
+    expect([ready.stage, ready.qc.state, ready.toolId !== null, (await inT((ctx) => app.get(ToolsService).get(ctx, ready.toolId as string))).condition]).toEqual([6, 'passed', true, 'ready']);
+    expect(ready.qc.checks.map((c) => [c.roundNo, c.pieces, c.passed, c.rejected, c.fault])).toEqual([[1, 4, 3, 1, 'vendor'], [2, 1, 0, 1, 'ours'], [3, 1, 1, 0, null]]);
+    expect(await refusal(qc(plate.id, {}))).toBe(`${plate.number} is checked already (Ready)`);
+    // Extra plates use our stock too, except one the vendor got wrong
+    const extra = (reason: string) => ({ date: localToday('Asia/Kolkata'), side: 'front', colour: 'k', reason });
+    await inT((ctx) => steps().update(ctx, plate.id, { details: { extras: [extra('WRONG_GRIPPER'), extra('VENDOR_MISTAKE: dot gain')] }, reason: 'two extra plates' }));
+    expect(await balance()).toBe(494);
+    // The count put right at the vendor, with why
+    expect(await refusal(inT((ctx) => stock().count(ctx, { supplierId: t.ajanta, kind: 'printing_plate', count: 490 })))).toBe('Why does the count differ? Say it (at least 5 characters)');
+    await inT((ctx) => stock().count(ctx, { supplierId: t.ajanta, kind: 'printing_plate', count: 490, note: 'Counted at Ajanta: 4 bent' }));
+    expect(await balance()).toBe(490);
+    // Another job sent and cancelled: its plates come back to our stock
+    const second = await one((await plan([{ artworkId: (await order()).aw, ups: 4, productionQty: 10000 }])).id, 'printing_plate');
+    await send(second.id);
+    expect(await balance()).toBe(486);
+    await cancel(second.id, 'order on hold');
+    expect(await balance()).toBe(490);
+    // A vendor with none of ours: its own plates, nothing counted
+    const third = await one((await plan([{ artworkId: (await order()).aw, ups: 4, productionQty: 10000 }])).id, 'printing_plate');
+    await send(third.id, { supplierId: t.shiv, sendToVendor: false, emailRecipients: { sendToManual: true, manualEmail: 'hetnpatel2004+prepress-parthoffset-in@gmail.com' } });
+    expect((await get(third.id)).vendorStock).toMatchObject({ tracked: false, usedHere: 0, supplierName: 'Shiv Dies' });
+    // Short: refused, said how many are there
+    await inT((ctx) => stock().count(ctx, { supplierId: t.ajanta, kind: 'printing_plate', count: 2, note: 'Most taken back to our store' }));
+    const fourth = await one((await plan([{ artworkId: (await order()).aw, ups: 4, productionQty: 10000 }])).id, 'printing_plate');
+    expect(await refusal(send(fourth.id))).toBe(`Our blank printing plates at Ajanta Plates: 2 left, 4 more needed for ${fourth.number}. Add them on Process Approval › Stock at vendors first`);
+    const moves = await inT((ctx) => stock().history(ctx, t.ajanta, 'printing_plate'));
+    expect([moves.balance, moves.moves.map((m) => [m.what, m.quantity])]).toEqual([2, [['counted', -488], ['returned', 4], ['used', -4], ['counted', -4], ['used', -1], ['used', -1], ['used', -4], ['added', 500]]]);
+    // Its Received taken back after the check: the check goes with it, its plate out of use
+    const back = await inT((ctx) => steps().undoDone(ctx, plate.id, 'counted wrong, not all in'));
+    expect([back.stage, back.qc.state, back.qc.checks.at(-1)?.cancelledAt !== null, back.toolId]).toEqual([2, null, true, null]);
+  });
+
+  test('a die drawing: the designer\'s approval is its QC; foils received by its form waits for QC; over the screens: the QC and Stock at vendors, with their rights', async () => {
+    const o = await fullOrder();
+    const sheet = await plan([{ artworkId: o.aw, ups: 6, productionQty: 10000 }]);
+    const die = await one(sheet.id, 'die_drawing');
+    const sent = await inT((ctx) => steps().send(ctx, die.id, { supplierId: t.shiv, sendToVendor: false, emailRecipients: { sendToManual: true, manualEmail: 'hetnpatel2004+prepress-parthoffset-in@gmail.com' }, fileUrl: 'https://files.example/die.pdf' }));
+    await respond(tokenOf(sent.links, 'manual'));
+    expect((await get(die.id)).stage).toBe(3);
+    const approved = await inT((ctx) => steps().review(ctx, die.id, { action: 'Approved' }));
+    expect([approved.stage, approved.qc.state, approved.qc.checks.map((c) => [c.passed, c.rejected]), approved.toolId !== null]).toEqual([6, 'passed', [[1, 0]], true]);
+
+    // The plate page's QC button and the Stock at vendors page
+    expect((await http().post('/compat/admin/vendor-stock/add').set(as('admin')).send({ supplierId: legacyId(t.ajanta), kind: 'printing_plate', quantity: 10 })).body.data.balance).toBe(10);
+    const plate = await one(sheet.id, 'printing_plate');
+    await send(plate.id);
+    await inT((ctx) => steps().markDone(ctx, plate.id, {}));
+    const screen = http().post(`/compat/admin/printing-plate/${legacyId(plate.id)}/qc`);
+    const rejected = await screen.set(as('plates')).send({ rejected: 2, fault: 'vendor', note: 'Cyan and black plates scratched' });
+    expect([rejected.status, rejected.body.data.stage, rejected.body.data.plateStatus, rejected.body.data.qc.checks.length]).toEqual([200, 2, 'Sent to Vendor', 1]);
+    const page = await http().get('/compat/admin/vendor-stock').set(as('plates'));
+    expect([page.status, page.body.data.rows.find((r: { supplierName: string }) => r.supplierName === 'Ajanta Plates'), page.body.data.vendors.map((v: { name: string }) => v.name)]).toEqual([200, expect.objectContaining({ stockLabel: 'Blank printing plates', balance: 6, added: 10, used: 4 }), expect.arrayContaining(['Ajanta Plates', 'Shiv Dies'])]);
+    expect((await http().post('/compat/admin/vendor-stock/add').set(as('plates')).send({ supplierId: legacyId(t.shiv), kind: 'die_drawing', quantity: 20 })).status).toBe(403);
+    const added = await http().post('/compat/admin/vendor-stock/add').set(as('admin')).send({ supplierId: legacyId(t.shiv), kind: 'die_drawing', quantity: 20, note: 'Die boards at Shiv' });
+    expect([added.status, added.body.data.balance, added.body.message]).toEqual([200, 20, 'Die boards at Shiv Dies: 20']);
+    const history = await http().get(`/compat/admin/vendor-stock/${legacyId(t.shiv)}/die_drawing`).set(as('admin'));
+    expect(history.body.data.moves.map((m: { word: string; quantity: number }) => [m.word, m.quantity])).toEqual([['Added', 20]]);
   });
 });
 

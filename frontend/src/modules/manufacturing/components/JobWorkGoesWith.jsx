@@ -84,6 +84,25 @@ export default function JobWorkGoesWith({ j, id, may, onChange, onDirty }) {
         )}
       </HStack>
 
+      {j.sheets && (
+        <>
+          <Text fontSize="xs" fontWeight="600" mb={1}>Sheets</Text>
+          <Box overflowX="auto" mb={3}>
+            <Table size="sm" data-testid="jwo-sheets" style={{ width: "100%", minWidth: "max-content" }}>
+              <Thead><Tr><Th {...th}>What</Th><Th {...th}>From</Th><Th {...th}>{draft ? "Goes" : "Sent"}</Th>{!draft && <><Th {...th}>Back</Th><Th {...th}>At the job worker</Th></>}</Tr></Thead>
+              <Tbody>
+                <Tr data-testid="jwo-sheets-line">
+                  <Td {...td}>{`${j.wo?.productName || "The job"}: ${j.op?.label || ""} to do`}</Td>
+                  <Td {...td}>{j.sheets.from.length ? j.sheets.from.join(", ") : "Store (first step)"}</Td>
+                  <Td {...td}>{n(j.sheets.quantity)} {j.sheets.unit}</Td>
+                  {!draft && <><Td {...td}>{n(j.sheets.received)} {j.sheets.unit}</Td><Td {...td}>{n(j.sheets.outside)} {j.sheets.unit}</Td></>}
+                </Tr>
+              </Tbody>
+            </Table>
+          </Box>
+        </>
+      )}
+
       <Text fontSize="xs" fontWeight="600" mb={1}>Material</Text>
       <Box overflowX="auto">
         <Table size="sm" data-testid="jwo-materials" style={{ width: "100%", minWidth: "max-content" }}>

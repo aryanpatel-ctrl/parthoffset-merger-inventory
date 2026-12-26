@@ -231,6 +231,24 @@ export class CompatWorkOrderController {
   }
 
   /** Completed { note? (why, when fewer pieces than the target) } */
+  /** Short by QC's scrap (owner 2026-12-26): made up by a make-up work order { pieces? (the pieces short) } */
+  @Post(':id/make-up')
+  @HttpCode(200)
+  @RequirePermission(COMPLETE_RIGHT)
+  async makeUp(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const out = await runAs(this.db, who, async (ctx) => this.orders.makeUp(ctx, await ownedDoc(this.docs, ctx, who, id, WORK_ORDER, COMPLETE_RIGHT, NOT_FOUND), { pieces: body?.pieces }));
+    return oldOk(`${out.made.number} made to make up the scrap: send its MR`, mongoIds(out));
+  }
+
+  /** Short by QC's scrap, not made up { reason (Close short code), note? } */
+  @Post(':id/close-short')
+  @HttpCode(200)
+  @RequirePermission(COMPLETE_RIGHT)
+  async closeShort(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const out = await runAs(this.db, who, async (ctx) => this.orders.closeShort(ctx, await ownedDoc(this.docs, ctx, who, id, WORK_ORDER, COMPLETE_RIGHT, NOT_FOUND), { reason: body?.reason, note: body?.note }));
+    return oldOk('Closed short', mongoIds(out));
+  }
+
   @Post(':id/complete')
   @HttpCode(200)
   @RequirePermission(COMPLETE_RIGHT)

@@ -102,6 +102,7 @@ export default function Breadcumb() {
       "diedrawingreport": "Die Drawing Report",
       "printingplatereport": "Printing Plate Report",
       "coatingplatereport": "Coating Plate Report",
+      "vendor-stock": "Stock at vendors",
     };
     if (objectIdPattern.test(crumb)) return breadCumb;
     if (displayNameMap[crumb]) return displayNameMap[crumb];

@@ -60,6 +60,8 @@ export const QC_TABS = {
   waiting: { label: "Waiting for QC", color: "#F6AD55" },
   held: { label: "Held", color: "#FFA800" },
   rework: { label: "Rework", color: "#8950FC" },
+  // Rejected sheets waiting for QC's decision (owner 2026-12-26)
+  rejected: { label: "Rejected: to decide", color: "#F64E60" },
   done: { label: "Done", color: "#0BB783" },
 };
 export const qcTabColour = (tab = "") => QC_TABS[tab]?.color || "#6c757d";

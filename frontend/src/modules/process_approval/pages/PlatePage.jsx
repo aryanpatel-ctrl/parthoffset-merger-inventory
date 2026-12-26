@@ -16,6 +16,7 @@ import { useStyledToast as useToast } from "../../../hooks/useCustomToast";
 import { isDesignerUser, useDesignerChoice, useMayEditCompleted } from "../../../shared/roleRules";
 import { useUser } from "../../../Admin/context/UserContext";
 import { getSobIdDisplay } from "../../../utils/dataUtils";
+import { StepQcDialog, StepQcPanel } from "../components/StepQc";
 
 /**
  * A Printing Plate or Coating Plate (owner 2026-12-25: the old forms removed; "make like the inventory step flow UI"):
@@ -67,24 +68,22 @@ const omit = (o, keys) => Object.fromEntries(Object.entries(o).filter(([key]) =>
 const isUrl = (v) => { try { return ["http:", "https:"].includes(new URL(String(v).trim()).protocol); } catch { return false; } };
 
 /**
- * The step the plate is at (1 Details … 5 Tool ready; 6 = every step done; 0 cancelled): not sent 1, sent 2, the vendor
- * answered 3, received with its tool still to inspect 5 (Received done), its tool ready 6
+ * The step the plate is at, on the one flow of the five kinds (owner 2026-12-26: 1 Details, 2 Sent, 3 Received, 4 QC,
+ * 5 Ready; 6 = every step done; 0 cancelled), from the server's stage: not sent 1; with the vendor (a remake too) 2;
+ * received, to check 4 (QC); checked 6, or 5 while its tool is to inspect (the setting on) or damaged
  */
 const stepOf = (p, toolCondition) => {
   if (!p) return 1;
-  const s = p.plateStatus;
-  if (s === "Cancelled" || Number(p.status) === 3) return 0;
-  // Received is Ready (owner 2026-12-25): it stays at Ready only while its tool is to inspect (the setting on) or damaged
-  if (s === "Done") return toolCondition === "inspect" || toolCondition === "damaged" ? 5 : 6;
-  if (s === "Vendor Response Received") return 3;
-  if (SENT.includes(s)) return 2;
-  return 1;
+  if (p.plateStatus === "Cancelled" || Number(p.status) === 3 || p.stage === 0) return 0;
+  const stage = p.stage ?? (p.plateStatus === "Done" ? 6 : SENT.includes(p.plateStatus) || p.plateStatus === "Vendor Response Received" ? 2 : 1);
+  if (stage === 3) return 4;
+  if (stage === 6) return toolCondition === "inspect" || toolCondition === "damaged" ? 5 : 6;
+  return stage;
 };
 /** The last step a cancelled plate had reached (those stay clickable) */
 const reachedOf = (p) => {
   const logs = p?.plateLogs || [];
-  if (logs.some((l) => l.action === "Marked Received")) return 4;
-  if ((p?.vendorResponses || []).length) return 3;
+  if (logs.some((l) => l.action === "Marked Received")) return 3;
   if (logs.some((l) => /^Sent to Vendor/.test(l.action || ""))) return 2;
   return 1;
 };
@@ -169,6 +168,7 @@ export default function PlatePage({ kind, id: propId, isReadOnly = false, initia
   const status = p.plateStatus;
   const cancelled = currentStep === 0;
   const received = status === "Done";
+  const toQc = currentStep === 4;
   const mayEdit = !isReadOnly && hasPermission(`${k.right}_update`);
   const detailsOpen = mayEdit && !received && !cancelled;
   // After receipt the server takes extra plates from who may change completed steps (completedStep_edit)
@@ -277,7 +277,7 @@ export default function PlatePage({ kind, id: propId, isReadOnly = false, initia
     take(docOf(res));
     setAsk(null);
     onSaved?.();
-    toast({ title: "Received", description: `${p.number}: the ${k.words} came in. Its tool is in Master › Tools`, status: "success", duration: 4000, isClosable: true });
+    toast({ title: "Received", description: `${p.number}: the ${k.words} came in. Check it next (QC)`, status: "success", duration: 4000, isClosable: true });
   };
   const takeBack = async (reason) => {
     const res = await apiClient.post(`/${k.path}/${id}/undo-received`, { reason });
@@ -329,6 +329,7 @@ export default function PlatePage({ kind, id: propId, isReadOnly = false, initia
   const nextStep = cancelled || isReadOnly ? null
     : !received && currentStep === 1 ? { label: "Send to vendor", onClick: sendNow, tooltip: noRight, isDisabled: !!noRight, testId: "plate-send" }
       : !received ? { label: "Mark received", onClick: () => setAsk("received"), tooltip: noRight, isDisabled: !!noRight, testId: "plate-received" }
+        : toQc ? { label: "QC check", onClick: () => setAsk("qc"), tooltip: noRight, isDisabled: !!noRight, testId: "plate-qc" }
         : toolCondition === "inspect" || toolCondition === "damaged"
           ? { label: toolCondition === "damaged" ? "Repaired" : "Inspect tool", onClick: () => { setInspectResult("inspect_ok"); setAsk("tool"); }, tooltip: hasPermission("machine_update") ? "" : "You do not have the right to move tools (machine_update)", isDisabled: !hasPermission("machine_update"), testId: "plate-inspect" }
           : null;
@@ -344,24 +345,22 @@ export default function PlatePage({ kind, id: propId, isReadOnly = false, initia
     onClose && { label: "Close", onClick: onClose, testId: "plate-close" },
   ].filter(Boolean);
 
-  // ---------------------------------------------------------------- the steps
-  const noReply = !replies.length && (received || cancelled);
+  // ---------------------------------------------------------------- the steps (one flow for the five kinds, owner 2026-12-26)
   const steps = [
     { step: 1, label: "Details" },
     { step: 2, label: "Sent" },
-    // Received without a vendor reply (ordered by phone): that step had none. Short labels keep the bar on one line at 1280
-    { step: 3, label: noReply ? "No reply" : "Reply" },
-    { step: 4, label: "Received" },
+    { step: 3, label: "Received" },
+    { step: 4, label: "QC" },
     { step: 5, label: "Ready" },
   ];
-  const lastReply = replies[replies.length - 1];
+  const lastCheck = (p.qc?.checks || []).filter((c) => !c.cancelledAt).at(-1);
   const metaOf = (s) => (s === 1 ? { at: p.createdAt, by: p.createdBy?.name }
     : s === 2 ? { at: sendLogs.at(-1)?.timestamp, by: sendLogs.at(-1)?.performedByName }
-      : s === 3 ? { at: lastReply?.receivedAt, by: lastReply?.emailFrom }
-        : s === 4 ? { at: receivedLog?.timestamp, by: receivedLog?.performedByName } : { at: tool?.updatedAt });
+      : s === 3 ? { at: receivedLog?.timestamp, by: receivedLog?.performedByName }
+        : s === 4 ? { at: lastCheck?.decidedAt, by: lastCheck?.byName } : { at: tool?.updatedAt });
   // What the page shows: the step clicked, else where it stands now (what is asked at it with what it follows from)
   const viewed = stepView.viewStep;
-  const shown = viewed ? [viewed] : cancelled ? [1, 2] : currentStep === 1 ? [1, 2] : currentStep <= 3 ? [2, 3] : [4, 5];
+  const shown = viewed ? [viewed] : cancelled ? [1, 2] : currentStep === 1 ? [1, 2] : currentStep === 2 ? [2, 3] : currentStep === 4 ? [3, 4] : [4, 5];
 
   // ---------------------------------------------------------------- sections
   const input = (testId, value, onChange, props = {}) => <Input {...ctl} value={value} onChange={(e) => onChange(e.target.value)} data-testid={testId} {...props} />;
@@ -435,6 +434,8 @@ export default function PlatePage({ kind, id: propId, isReadOnly = false, initia
         [{ name: "requirements", label: "Requirements", value: send.requirements, type: "custom", fullWidth: true,
           render: () => <Textarea {...ctl} h="auto" rows={2} value={send.requirements} onChange={(e) => setS("requirements", e.target.value)} data-testid="plate-requirements" /> }],
       ]} />
+      {/* Our stock at the vendor (owner 2026-12-26): what this one takes, what is left */}
+      {p.vendorStock?.tracked && <Box mt={3}><StepQcPanel step={{ ...p, qc: { ...p.qc, checks: [] } }} /></Box>}
     </FieldSection>
   );
 
@@ -484,7 +485,13 @@ export default function PlatePage({ kind, id: propId, isReadOnly = false, initia
       ) : <Text fontSize="12px" color={ERP.light}>{received ? "No tool registered for it." : "Its tool is registered in Master › Tools once it is received."}</Text>}
     </FieldSection>
   );
-  const bodies = { 1: detailsSection, 2: sendSection, 3: replySection, 4: receivedSection, 5: toolSection };
+  const qcSection = (
+    <FieldSection label="QC" key="qc" data-testid="plate-section-qc">
+      {p.qc?.checks?.length || p.vendorStock?.tracked ? <StepQcPanel step={p} />
+        : <Text fontSize="12px" color={ERP.light}>{toQc ? `${p.qc?.pieces || totalPlates} to check: QC check` : received ? "Received before QC was a step." : "Checked once it is received."}</Text>}
+    </FieldSection>
+  );
+  const bodies = { 1: [detailsSection], 2: [sendSection, replySection], 3: [receivedSection], 4: [qcSection], 5: [toolSection] };
 
   const extrasSection = (
     <FieldSection label={extraTotal ? `Extra plates (${extraTotal})` : "Extra plates"} data-testid="plate-section-extras">
@@ -566,7 +573,7 @@ export default function PlatePage({ kind, id: propId, isReadOnly = false, initia
         breadcrumbs={[{ label: "Process Approval" }, { label: k.title, to: k.list }]}
         title={p.number}
         subtitle={[k.title, p.jobCardNo?.jobCardNo].filter(Boolean).join(" · ")}
-        indicator={<Box as="span" data-testid="plate-status"><StatusIndicator indicator={{ label: status, color: STATUS_TONE[status] || "gray" }} size="md" /></Box>}
+        indicator={<Box as="span" data-testid="plate-status"><StatusIndicator indicator={toQc ? { label: "QC to do", color: "orange" } : { label: status, color: STATUS_TONE[status] || "gray" }} size="md" /></Box>}
         primaryAction={primaryAction}
         extraActions={extraActions}
         busy={busy}
@@ -579,7 +586,7 @@ export default function PlatePage({ kind, id: propId, isReadOnly = false, initia
         meta={meta}
         sideBelow={popup ? null : <FlowConnections id={id} />}
       >
-        {shown.map((s) => bodies[s])}
+        {shown.flatMap((s) => bodies[s])}
         {extrasSection}
         {historySection}
       </DocPage>
@@ -587,7 +594,7 @@ export default function PlatePage({ kind, id: propId, isReadOnly = false, initia
       <ReasonDialog
         isOpen={ask === "received"}
         title={`Mark received: ${p.number}`}
-        prompt={`The ${k.words} came in. Its tool goes into Master › Tools${changed ? "; the changes on the page are saved first" : ""}.`}
+        prompt={`The ${k.words} came in. It is checked next (QC); its tool goes into Master › Tools once it passes${changed ? ". The changes on the page are saved first" : ""}.`}
         placeholder="Note (optional)"
         confirmLabel="Mark received"
         colorScheme="blue"
@@ -595,6 +602,7 @@ export default function PlatePage({ kind, id: propId, isReadOnly = false, initia
         onClose={() => setAsk(null)}
         onConfirm={markReceived}
       />
+      <StepQcDialog isOpen={ask === "qc"} onClose={() => setAsk(null)} path={k.path} step={p} onDone={(d) => { if (d) take(d); else load(); setAsk(null); onSaved?.(); toast({ title: "Saved", description: `${p.number}: QC saved`, status: "success", duration: 3000, isClosable: true }); }} />
       <ReasonDialog
         isOpen={ask === "takeBack"}
         title={`Take back the receipt: ${p.number}`}

@@ -210,6 +210,16 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
             },
           ]
           : []),
+        // Our stock kept at tooling vendors (owner 2026-12-26)
+        ...(["printingPlate", "coatingPlate", "dieDrawing", "foils", "emboss"].some((k) => checkPerms(k))
+          ? [
+            {
+              name: "Stock at vendors",
+              icon: BsFileEarmarkSpreadsheet,
+              link: "/vendor-stock",
+            },
+          ]
+          : []),
       ],
     },
 

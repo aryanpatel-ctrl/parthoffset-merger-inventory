@@ -5,7 +5,7 @@ import { DocumentService } from '../../../core/documents/documents.service';
 import { Ctx, DbService } from '../../../db/db.service';
 import { changeLog, items, jobSheets, machines, processSteps, suppliers, users } from '../../../db/schema';
 import { Auth, Public, RequirePermission } from '../../../modules/auth/auth.guard';
-import { STEP_KINDS, StepKind, stepRight } from '../../../modules/process-steps/domain/process-step-rules';
+import { stageOf, STEP_KINDS, StepKind, stepRight } from '../../../modules/process-steps/domain/process-step-rules';
 import { ProcessStepsService } from '../../../modules/process-steps/process-steps.service';
 import { JS } from '../../../modules/production/production-types';
 import { scopeOfAny } from '../../../core/authz/data-scope';
@@ -50,6 +50,7 @@ const viewOf = async (ctx: Ctx, s: PlatformStep): Promise<StepView> => {
     tool: s.tool ? { id: s.tool.id, code: s.tool.code } : null,
     userNames: { ...userNames, ...(await namesOf(ctx, [...(s.history ?? []), ...marks].map((h) => h.userId))) }, inks: await inksOf(ctx, details, s.rows),
     groupId: s.groupId, entry: s.entry, coatingName: s.coatingName, history: [...(s.history ?? []), ...marks],
+    stage: s.stage, qc: s.qc, vendorStock: s.vendorStock,
   };
 };
 
@@ -91,6 +92,8 @@ const inksOf = async (ctx: Ctx, details: StepView['details'], rows: { front?: { 
  * the list's report fields (a long list still shows them)
  */
 const rowView = (r: Doc): StepView => ({
+  // Where it stands on the one flow (owner 2026-12-26): a received step waiting for its QC shows so on the lists
+  stage: stageOf(r.kind as StepKind, r.status as string, (r.qcState as string | null) ?? null),
   id: r.id as string, number: r.number as string, kind: r.kind as StepKind, status: r.status as string, currentRound: Number(r.currentRound) || 0, cancelReason: (r.cancelReason as string) ?? null,
   createdAt: r.createdAt as Date, updatedAt: r.updatedAt as Date, sheet: { id: r.sheetId as string, number: r.sheetNumber as string, jobSize: (r.jobSize as string) ?? null },
   rows: ((r.artworkNumbers as string[] | undefined) ?? []).map((a, i) => ({
@@ -375,6 +378,23 @@ const stepController = (kind: StepKind): Type => {
         return this.doc(ctx, uuid);
       });
       return oldOk(`${k.model} marked received`, mongoIds(doc));
+    }
+
+    /**
+     * The QC of what came in (owner 2026-12-26): { passed, rejected, fault: vendor | ours, note }. All passed: Ready;
+     * some rejected: back to the vendor for a remake, whose mistake deciding whose stock it uses
+     */
+    @Post(':id/qc')
+    @RequirePermission(`${right}_update`)
+    @HttpCode(200)
+    async qc(@Auth() who: Principal, @Param('id') id: string, @Body() body: Doc) {
+      const b = body || {};
+      const doc = await runAs(this.db, who, async (ctx) => {
+        const uuid = await this.owned(ctx, who, id, 'update');
+        await this.steps.qc(ctx, uuid, { passed: b.passed, rejected: b.rejected, fault: b.fault, note: b.note });
+        return this.doc(ctx, uuid);
+      });
+      return oldOk(Number(b.rejected) > 0 ? `${k.model}: sent back for a remake` : `${k.model}: checked, ready`, mongoIds(doc));
     }
 
     /** A wrong Received taken back, with its reason: a completed step, so by who may change completed steps */

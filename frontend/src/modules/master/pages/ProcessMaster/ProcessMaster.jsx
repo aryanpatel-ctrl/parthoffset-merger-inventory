@@ -73,6 +73,8 @@ const formOf = (r) => ({
   // Minimum transfer quantity (owner 2026-12-21): empty, any quantity
   minTransfer: r.minTransfer === null || r.minTransfer === undefined ? "" : String(r.minTransfer),
   subOperations: (r.subOperations || []).map((x) => ({ subOperation: x.subOperation, timeInMins: String(x.timeInMins ?? 0), description: x.description || "" })),
+  // What goes with its job work (owner 2026-12-26): a new job work draft starts with these on its challan
+  jobWorkSends: (r.jobWorkSends || []).map((x) => ({ description: x.description, quantity: String(x.quantity), unit: x.unit, mustReturn: x.mustReturn !== false })),
   machineIds: r.machines.map(idOf), outsource: r.outsource, jobWorkerIds: r.jobWorkers.map(idOf), normallyAt: atOf(r.normallyAt),
   standards: (r.standards || []).map((f) => ({
     plantId: idOf(f.plantId), source: f.source, notes: f.notes || "",
@@ -123,6 +125,10 @@ function ProcessForm({ row, options, processes, checkLists, reworkBy, canEdit, o
       else if (!/^\d+(\.\d{1,2})?$/.test(String(x.timeInMins ?? "").trim() || "0")) found[`sub_${i}`] = "Operation Time is 0 or more minutes, up to 2 decimals.";
       seenSubs.add(x.subOperation);
     });
+    form.jobWorkSends.forEach((x, i) => {
+      if (x.description.trim().length < 2) found[`send_${i}`] = "Say what goes (at least 2 characters).";
+      else if (!(Number(x.quantity) > 0)) found[`send_${i}`] = "How many is a number above 0.";
+    });
     setErrors(found);
     if (Object.values(found).some(Boolean)) return;
     setBusy(true);
@@ -141,6 +147,7 @@ function ProcessForm({ row, options, processes, checkLists, reworkBy, canEdit, o
         machineIds: form.machineIds, jobWorkerIds: form.outsource ? form.jobWorkerIds : [], normallyAt: { kind, id: id || null },
         standards: form.standards.map((f) => ({ ...f, plantId: f.plantId || null })),
         subOperations: form.subOperations.map((x) => ({ subOperation: x.subOperation, timeInMins: Number(x.timeInMins || 0), description: x.description.trim() || null })),
+        jobWorkSends: form.jobWorkSends.map((x) => ({ description: x.description.trim(), quantity: Number(x.quantity), unit: x.unit.trim() || "Nos", mustReturn: x.mustReturn })),
       });
       onSaved(res?.data, res?.message);
     } catch (error) {
@@ -369,6 +376,33 @@ function ProcessForm({ row, options, processes, checkLists, reworkBy, canEdit, o
                 {canEdit ? <CustomButton variant="outline" style={small} onClick={() => set("subOperations", [...form.subOperations, { subOperation: "", timeInMins: "0", description: "" }])}>Add Row</CustomButton> : <span />}
                 <Text fontSize="xs" color="gray.600" data-testid="process-total-operation-time">Total Operation Time: {Math.round(form.subOperations.reduce((t, x) => t + (Number(x.timeInMins) || 0), 0) * 100) / 100} min</Text>
               </Flex>
+            </Box>)}
+
+          {section("6. Goes with job work", "What goes to the job worker with this process's sheets besides its material and tools: an approved sample, a colour proof, a cutting guide. Each new job work draft of it starts with these on its challan; changed there for one job.",
+            <Box overflowX="auto" data-testid="process-job-work-sends">
+              <Table size="sm">
+                <Thead><Tr><Th isNumeric w="3rem">No.</Th><Th>What goes</Th><Th isNumeric>How many</Th><Th>Unit</Th><Th>Comes back</Th>{canEdit && <Th />}</Tr></Thead>
+                <Tbody>
+                  {form.jobWorkSends.map((x, i) => {
+                    const put = (k, v) => { set("jobWorkSends", form.jobWorkSends.map((y, j) => (j === i ? { ...y, [k]: v } : y))); clear(`send_${i}`); };
+                    return (
+                      <Fragment key={i}>
+                        <Tr>
+                          <Td isNumeric>{i + 1}</Td>
+                          <Td><Input size="xs" minW="14rem" maxLength={200} placeholder="Approved sample, colour proof…" aria-label={`Goes with job work ${i + 1}`} value={x.description} isReadOnly={!canEdit} isInvalid={!!errors[`send_${i}`]} onChange={(e) => put("description", e.target.value)} /></Td>
+                          <Td isNumeric><Input size="xs" type="number" min="0" step="any" w="80px" textAlign="right" aria-label={`Goes with job work ${i + 1} how many`} value={x.quantity} isReadOnly={!canEdit} onChange={(e) => put("quantity", e.target.value)} /></Td>
+                          <Td><Input size="xs" w="80px" maxLength={20} aria-label={`Goes with job work ${i + 1} unit`} value={x.unit} isReadOnly={!canEdit} onChange={(e) => put("unit", e.target.value)} /></Td>
+                          <Td><Checkbox size="sm" isChecked={x.mustReturn} isDisabled={!canEdit} onChange={(e) => put("mustReturn", e.target.checked)} aria-label={`Goes with job work ${i + 1} comes back`} /></Td>
+                          {canEdit && <Td><IconButton size="xs" variant="ghost" colorScheme="red" icon={<FiTrash2 />} aria-label={`Remove goes with job work ${i + 1}`} onClick={() => { set("jobWorkSends", form.jobWorkSends.filter((_, j) => j !== i)); setErrors({}); }} /></Td>}
+                        </Tr>
+                        {errors[`send_${i}`] && <Tr><Td colSpan={6} py={0}><Text fontSize="xs" color="red.500">Row {i + 1}: {errors[`send_${i}`]}</Text></Td></Tr>}
+                      </Fragment>
+                    );
+                  })}
+                  {!form.jobWorkSends.length && <Tr><Td colSpan={6}><Text fontSize="sm" color="gray.500">Nothing besides its material and tools.</Text></Td></Tr>}
+                </Tbody>
+              </Table>
+              {canEdit && form.jobWorkSends.length < 20 && <CustomButton variant="outline" style={small} mt={2} onClick={() => set("jobWorkSends", [...form.jobWorkSends, { description: "", quantity: "1", unit: "Nos", mustReturn: true }])} data-testid="process-job-work-send-add">Add Row</CustomButton>}
             </Box>)}
         </ModalBody>
         <ModalFooter gap={2}>

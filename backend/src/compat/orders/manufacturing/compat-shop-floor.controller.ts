@@ -2,7 +2,7 @@ import { Body, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
 import { Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { DbService } from '../../../db/db.service';
-import { floorPeople, machines, mrLines, shifts, workOrderExtras, workOrderHandovers } from '../../../db/schema';
+import { floorPeople, machines, mrLines, shifts, workOrderExtras, workOrderHandovers, workOrderQcDecisions } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { EXTRA_RIGHT, FLOOR_RIGHT, QC_RIGHT, WORK_ORDER } from '../../../modules/manufacturing/manufacturing-types';
 import { FloorMaterialService } from '../../../modules/manufacturing/floor-material.service';
@@ -246,6 +246,31 @@ export class CompatShopFloorController {
     }));
     const what = out.inspected.kind === 'first_sheet' ? 'First sheet' : out.inspected.kind === 'lot' ? 'Lot' : 'Recheck';
     return oldOk(`${what} QC saved: ${out.inspected.words || out.inspected.result}`, mongoIds(out));
+  }
+
+  /**
+   * QC's decision on a lot's rejected sheets (owner 2026-12-26) { entryNo, quantity? (all rejected not decided yet),
+   * sorted?, useAsIs?, rework?, scrap?, cause (QC rejection cause code), concession? (why used as is), note? }
+   */
+  @Post(':id/:seq/qc/decision')
+  @HttpCode(200)
+  @RequirePermission(QC_RIGHT)
+  async decide(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string, @Body() body: Body) {
+    const out = await runAs(this.db, who, async (ctx) => this.floor.decide(ctx, await ownedDoc(this.docs, ctx, who, id, WORK_ORDER, QC_RIGHT, NOT_FOUND), Number(seq), {
+      entryNo: body?.entryNo, quantity: body?.quantity, sorted: body?.sorted, useAsIs: body?.useAsIs, rework: body?.rework, scrap: body?.scrap,
+      cause: body?.cause, concession: body?.concession, note: body?.note,
+    }));
+    return oldOk(`Rejected decided: ${out.decided.words}`, mongoIds(out));
+  }
+
+  /** A decision on rejected sheets cancelled { reason }: they wait for a decision again */
+  @Post(':id/:seq/qc/decision/:decisionId/cancel')
+  @HttpCode(200)
+  @RequirePermission(QC_RIGHT)
+  async cancelDecision(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string, @Param('decisionId') decisionId: string, @Body() body: Body) {
+    const out = await runAs(this.db, who, async (ctx) => this.floor.cancelDecision(ctx, await ownedDoc(this.docs, ctx, who, id, WORK_ORDER, QC_RIGHT, NOT_FOUND), Number(seq),
+      await platformId(ctx.tx, workOrderQcDecisions, decisionId, 'Decision not found'), body?.reason));
+    return oldOk('Decision cancelled: the rejected wait for a decision again', mongoIds(out));
   }
 
   /** The floor items it still needs brought from the store: a draft Store → Floor transfer */

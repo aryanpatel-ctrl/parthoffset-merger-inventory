@@ -199,6 +199,12 @@ export interface StepView {
   requirements: string | null;
   rounds: RoundView[] | null;
   tool: { id: string; code: string } | null;
+  /** The one flow (owner 2026-12-26): 1 Details, 2 Sent, 3 Received (to check), 6 Ready; 0 cancelled */
+  stage?: number;
+  /** Its QC after Received: waiting / passed, the pieces to check, every check made */
+  qc?: unknown;
+  /** Our stock at its vendor for its kind */
+  vendorStock?: unknown;
   /** Names of the users the details name (extras, revisions), by id */
   userNames: Record<string, string>;
   /** Pantone inks by id: { _id, materialName } */
@@ -454,6 +460,9 @@ export const oldStep = (v: StepView): Doc => {
     vendorResponses: vendorResponsesOf(v),
     ...kindFields(v),
     tool: v.tool,
+    stage: v.stage ?? null,
+    qc: v.qc ?? null,
+    vendorStock: v.vendorStock ?? null,
     status: recordStatus(v.status),
     cancelReason: v.cancelReason,
     // Who made the step, with their name (the form's Created By)

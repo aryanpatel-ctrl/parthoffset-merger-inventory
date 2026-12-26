@@ -43,9 +43,10 @@ export class CompatProcessMasterController {
   private async view(ctx: Ctx, opts: { all?: boolean } = {}) {
     const { rows, options } = await this.processes.list(ctx, opts);
     const figures = await this.figures(ctx);
-    const own = await ctx.tx.select({ id: operationTypes.id, code: operationTypes.code }).from(operationTypes);
+    const own = await ctx.tx.select({ id: operationTypes.id, code: operationTypes.code, jobWorkSends: operationTypes.jobWorkSends }).from(operationTypes);
     return {
-      rows: rows.map((r) => ({ ...r, typeId: own.find((o) => o.code === r.code)?.id ?? null, standards: figures.filter((f) => f.operation === r.code) })),
+      // What goes with its job work (owner 2026-12-26): a new job work draft of it starts with these on its challan
+      rows: rows.map((r) => ({ ...r, typeId: own.find((o) => o.code === r.code)?.id ?? null, jobWorkSends: own.find((o) => o.code === r.code)?.jobWorkSends ?? [], standards: figures.filter((f) => f.operation === r.code) })),
       options: { ...options, plants: await activePlants(ctx), sources: STANDARD_SOURCES },
     };
   }
@@ -99,6 +100,8 @@ export class CompatProcessMasterController {
       if (body?.description !== undefined && before.typeId) await this.types.update(ctx, before.typeId as string, { description: body.description });
       // ERPNext Operation › Sub Operations: the rows all at once (each { subOperation: a process code, timeInMins, description })
       if (body?.subOperations !== undefined) await this.types.setSubOperations(ctx, code, body.subOperations, body?.reason as string | undefined);
+      // What goes with its job work (owner 2026-12-26): the rows all at once (each { description, quantity, unit, mustReturn })
+      if (body?.jobWorkSends !== undefined) await this.types.setJobWorkSends(ctx, code, body.jobWorkSends, body?.reason as string | undefined);
       // ERPNext Operation › Is Corrective Operation
       if (body?.isCorrectiveOperation !== undefined) await this.types.setCorrective(ctx, code, body.isCorrectiveOperation, body?.reason as string | undefined);
       if (['machineIds', 'jobWorkerIds', 'normallyAt', 'needsMaterials', 'needsTools', 'inProcessCheck', 'waitsForPrevious', 'isPress', 'defaultRework', 'qcTemplateId', 'reworkAllowed', 'execution', 'partialTransfer', 'firstPieceCheck', 'minTransfer'].some((k) => body?.[k] !== undefined)) {

@@ -11,6 +11,7 @@ import { OPEN_STATUSES, STEP_READ_RIGHTS, stepRight } from './domain/process-ste
 import { ProcessStepLinksService } from './process-step-links.service';
 import { ProcessStepsController, PublicProcessStepController } from './process-steps.controller';
 import { ProcessStepsService, PS, PS_LINK_DAYS } from './process-steps.service';
+import { VendorStockService } from './vendor-stock.service';
 
 /**
  * Process steps (the current app's Process Approval: printing plate, coating plate, die drawing, foils, emboss; SAP:
@@ -21,8 +22,8 @@ import { ProcessStepsService, PS, PS_LINK_DAYS } from './process-steps.service';
 @Module({
   imports: [MastersModule, SalesModule, ProductionModule],
   controllers: [ProcessStepsController, PublicProcessStepController],
-  providers: [ProcessStepsService, ProcessStepLinksService],
-  exports: [ProcessStepsService],
+  providers: [ProcessStepsService, ProcessStepLinksService, VendorStockService],
+  exports: [ProcessStepsService, VendorStockService],
 })
 export class ProcessStepsModule implements OnModuleInit {
   constructor(
@@ -67,6 +68,8 @@ export class ProcessStepsModule implements OnModuleInit {
           undo_done_viewed: { from: ['done'], to: 'viewed', label: 'take back the receipt of', requiresReason: true },
           undo_done_responded: { from: ['done'], to: 'responded', label: 'take back the receipt of', requiresReason: true },
           undo_done_unsent: { from: ['done'], to: 'pending', label: 'take back the receipt of', requiresReason: true },
+          // QC after Received (owner 2026-12-26): rejected pieces back to the vendor for a remake, Received and checked again
+          qc_reject: { from: ['done'], to: 'sent', label: 'send back for a remake', requiresReason: true },
           reuse: { from: ['pending', 'draft'], to: 'reused', label: 'reuse a tool for' },
           make_new: { from: ['reused'], to: 'pending', label: 'take back the tool reused for' },
           discard_draft: { from: ['draft'], to: 'pending', label: 'throw away the draft of', requiresReason: true },
