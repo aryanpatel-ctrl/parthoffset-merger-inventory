@@ -19,7 +19,9 @@ import { roundTo } from '../../common/numbers';
 import { DEFAULT_PAYMENT_TERMS, DEFAULT_PAYMENT_TERMS_VALUE } from './domain/payment-terms';
 import { localToday } from '../../common/local-dates';
 import { MrService } from '../stock/mr.service';
+import { VendorStockHooks } from '../stock/vendor-stock-hooks';
 import { PoService } from './po.service';
+import { deliverToChecked } from './deliver-to';
 import { paymentTermsChecked, transportModeChecked } from './terms-views';
 
 /** deliveryDate: the line's own (none: the PO's) */
@@ -36,6 +38,9 @@ export interface DirectPoInput {
   plantId?: string;
   deliveryDate?: string;
   modeOfTransport?: string | null;
+  /** Delivered straight to a tooling vendor, and which count of ours there it adds to (deliver-to.ts); none: our plant */
+  deliverToSupplierId?: string | null;
+  deliverToKind?: string | null;
   paymentTerms?: string;
   discountPercent?: number;
   freightCharges?: number;
@@ -67,6 +72,7 @@ export class DirectPoService {
     private readonly settings: SettingsService,
     private readonly tax: ItemTaxService,
     private readonly prices: ItemPricesService,
+    private readonly vendorStock: VendorStockHooks,
   ) {}
 
   /**
@@ -185,7 +191,7 @@ export class DirectPoService {
     const id = await this.pos.createDirect(ctx, {
       ...org, supplierId, mrIds: mrList.map((m) => m.id), paymentTerms, isInterState, discountPercent,
       freightCharges: charge(input.freightCharges, 'Freight charges'), packingCharges: charge(input.packingCharges, 'Packing charges'), otherCharges: charge(input.otherCharges, 'Other charges'),
-      deliveryDate, modeOfTransport: transport, remarks: optionalText(input.remarks, 'remarks', 2000), lines: out, source: options.source ?? null,
+      deliveryDate, modeOfTransport: transport, ...await deliverToChecked(ctx, this.vendorStock, input, out), remarks: optionalText(input.remarks, 'remarks', 2000), lines: out, source: options.source ?? null,
     });
     return this.pos.get(ctx, id);
   }

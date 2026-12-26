@@ -274,7 +274,9 @@ export const oldGrn = (grn: Grn, x: GrnExtras): Row => {
     receivedBy: who(grn.createdBy), createdBy: who(grn.createdBy), qcSubmittedAt: iso(grn.sentToQcAt), qcSubmittedBy: who(grn.sentToQcBy),
     qualityCheckRequired: true, qualityCheckDone: !!grn.inspection, qualityCheckDate: grn.inspection ? iso(x.qcAt) : null, qualityCheckNotes: grn.inspection?.notes ?? null,
     qualityCheckedBy: who(grn.inspection?.inspectedBy), postedToInventory: posted, postedAt: posted ? iso(grn.postedAt ?? x.qcAt) : null, postedBy: posted ? who(grn.postedBy ?? grn.inspection?.inspectedBy) : null,
-    inventoryTransactions: posted ? [grn.receiptDocId, grn.postedDocId ?? grn.inspection?.materialDocId].filter(Boolean).map((v) => L(v as string)) : [],
+    inventoryTransactions: posted ? [grn.receiptDocId, grn.postedDocId ?? grn.inspection?.materialDocId, grn.vendorDocId].filter(Boolean).map((v) => L(v as string)) : [],
+    // Delivered straight to a tooling vendor: who, which count of ours there, how many once posted
+    deliveredToVendors: grn.vendors.map((v) => ({ _id: L(v.id), supplierName: v.name, kind: v.kind, quantity: v.quantity })),
     retestPending: !!pr && pr.lines.some((l) => l.retestOpen > 0),
     purchaseReturn: pr ? { _id: L(pr.id), returnNumber: pr.number, returnStatus: oldPrStatus(pr.status, pr.decision, pr.closeReason), totalAmount: pr.totalAmount, decision: pr.decision ? { type: pr.decision } : null } : null,
     items, subtotal: round2(items.reduce((t, l) => t + l.amount, 0)), totalGstAmount: 0, totalAmount: round2(items.reduce((t, l) => t + l.amount, 0)),

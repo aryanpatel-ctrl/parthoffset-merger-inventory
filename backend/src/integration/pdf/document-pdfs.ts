@@ -63,7 +63,7 @@ export const poPdf = async (d: PoPdfData): Promise<Buffer> => {
     ...(d.quoteNumbers.length ? [['Your quotation', d.quoteNumbers.join(', ')] as [string, string]] : []),
   ]);
   // Where the goods go: the PO's plant (owner 2026-11-22: a second plant's PO said the head office), else the letterhead's
-  const deliverTo = d.deliverTo?.address ? `${d.deliverTo.name}, ${d.deliverTo.address}` : d.company.address ? `${d.company.name}, ${d.company.address}` : null;
+  const deliverTo = d.deliverTo ? [d.deliverTo.name, d.deliverTo.address].filter(Boolean).join(', ') : d.company.address ? `${d.company.name}, ${d.company.address}` : null;
   if (deliverTo) {
     w.text('Deliver to', PAGE.margin, w.y, { size: 9, color: GREY });
     w.y -= 12;

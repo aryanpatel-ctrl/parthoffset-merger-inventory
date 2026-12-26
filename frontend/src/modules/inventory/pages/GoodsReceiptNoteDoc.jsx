@@ -17,7 +17,11 @@ import { DOCSTATUS, docstatusOf, amendedFromOf, docUrlOf, viewUrlOf } from "../u
 import { stockItemDocs } from "../utils/stockMovement";
 import { useAmend } from "../utils/useAmend";
 import useInventoryEnums from "../hooks/useInventoryEnums";
+import { vendorStockLabel } from "../../../shared/vendorStock";
 import DocTimeline from "../../../shared/doc/DocTimeline";
+
+/** A PO delivered straight to a tooling vendor: who has the goods and which count of ours they are in */
+const deliveredToWords = (grn) => (grn?.deliveredToVendors || []).map((v) => `${v.supplierName}: ${v.quantity ? `${formatNumber(v.quantity)} ` : ""}${vendorStockLabel(v.kind).toLowerCase()}`).join(", ");
 
 const BASE = "/admin/inventory/grn";
 // The inspection, Skip / Reset QC and posting to stock happen in Quality Check (its own sidebar entry)
@@ -184,6 +188,8 @@ export default function GoodsReceiptNoteDoc() {
     ],
     [
       { name: "receivingWarehouse", label: "Receiving warehouse", value: warehouse ? warehouse.fullName || warehouse.locationCode : "" },
+      // A PO delivered straight to a tooling vendor: the accepted goods go into the vendor's count, not our stock
+      { name: "deliveredToVendors", label: "Delivered to", editable: false, hideEmpty: true, value: deliveredToWords(grn) },
       { name: "amendedFrom", label: "Amended from", hideEmpty: true, display: amendedFrom ? link(docUrlOf("grn", amendedFrom.id), amendedFrom.number) : null },
     ],
     [
@@ -312,6 +318,7 @@ export default function GoodsReceiptNoteDoc() {
           charges, from the stock ledger) and each item's movements */}
       {inStock && (
         <FieldSection label="Into stock" id="grn-into-stock">
+          {deliveredToWords(grn) && <Text fontSize="sm" color="fg.default" mb={2} data-testid="grn-delivered-to">Delivered to {deliveredToWords(grn)}</Text>}
           <Box maxW="420px" fontSize="sm" sx={{ fontVariantNumeric: "tabular-nums" }} data-testid="grn-stock-value">
             <Flex justify="space-between" py={1} fontWeight="medium">
               <Text color="fg.default">Stock value</Text>

@@ -31,6 +31,7 @@ import { HeldInService } from './held-in.service';
 import { HOLD_ORDER, HOLD_ORDERS, ReservationService } from './reservation.service';
 import { HoldHistoryService } from './hold-history.service';
 import { ReturnHoldHooks } from './return-hold-hooks';
+import { VendorStockHooks } from './vendor-stock-hooks';
 import { StockAdjustmentController } from './stock-adjustment.controller';
 import { ADJ, STOCK_ADJUSTMENT_APPROVE, StockAdjustmentService } from './stock-adjustment.service';
 import { StockCountController } from './stock-count.controller';
@@ -70,7 +71,7 @@ export const MR_LIFECYCLE = defineLifecycle({
 
 const SERVICES = [
   StockLedgerService, ReservationService, HoldHistoryService, BatchService, BatchQualityService, StockAdjustmentService, StockCountService, StockTransferService, ProjectedStockService, ReorderService,
-  PlanningPolicyService, StoragePolicyService, FloorTopUpService, MrFiguresService, MrService, MrJobHooks, MaterialIssueService, StockListsService, ProcurementHooks, ReturnHoldHooks, HeldInService,
+  PlanningPolicyService, StoragePolicyService, FloorTopUpService, VendorStockHooks, MrFiguresService, MrService, MrJobHooks, MaterialIssueService, StockListsService, ProcurementHooks, ReturnHoldHooks, HeldInService,
   MrProgressService, StockEntryTypesService, StockEntryService, IssueCheckService, LotHoldService,
 ];
 

@@ -6,6 +6,7 @@ import { AuditService } from '../../core/audit/audit.service';
 import { assertCan, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
+import { deliverToChecked } from './deliver-to';
 import { paymentTermsChecked, transportModeChecked } from './terms-views';
 import { OutboxService } from '../../core/events/outbox.service';
 import { calculateDocument } from '../../core/money/gst-engine';
@@ -22,6 +23,7 @@ import { localToday } from '../../common/local-dates';
 import { overdueOf, poLineStatus, poReceiptAction, poReopenAction, poStatusWord, stillDue, WITH_SUPPLIER } from './domain/po-receipt-rules';
 import { MrService } from '../stock/mr.service';
 import { ReceiptHooks } from './receipt-hooks';
+import { VendorStockHooks } from '../stock/vendor-stock-hooks';
 
 export const PO = 'PO';
 /**
@@ -84,6 +86,9 @@ const orderQuantityOf = (line: { uom: string; factor: number }, change: PoQuanti
 export interface PoFromReviewLine { itemId: string; mrLineId: string; rfqLineId: string; quantityStock: number; quantity?: number; uom: string; rate: number; discountPercent: number; gstPercent: number }
 
 export interface PoUpdate {
+  /** Delivered straight to a tooling vendor (null: our own plant), and which count of ours there it adds to */
+  deliverToSupplierId?: string | null;
+  deliverToKind?: string | null;
   deliveryDate?: string | null;
   modeOfTransport?: string | null;
   remarks?: string | null;
@@ -125,6 +130,7 @@ export class PoService {
     private readonly outbox: OutboxService,
     private readonly settings: SettingsService,
     private readonly receipts: ReceiptHooks,
+    private readonly vendorStock: VendorStockHooks,
     private readonly mrs: MrService,
     private readonly workflow: WorkflowService,
   ) {}
@@ -220,6 +226,7 @@ export class PoService {
     lines: { itemId: string; mrLineId: string | null; quantity: number; uom: string; quantityStock: number; rate: number; discountPercent: number; gstPercent: number; deliveryDate?: string | null }[];
     /** Proposed by the server (Create PO on the RFQ list): how its supplier was found; else the buyer's own (direct) */
     source?: { kind: 'last_purchase' | 'supplier_master'; ref: string | null } | null;
+    deliverToSupplierId?: string | null; deliverToKind?: string | null;
   }) {
     const money = calculateDocument({ items: input.lines.map((l) => ({ ...l, rfqLineId: null })), discountPercent: input.discountPercent, freightCharges: input.freightCharges, packingCharges: input.packingCharges, otherCharges: input.otherCharges, isInterState: input.isInterState });
     const factors = await this.factorsOf(ctx, input.lines);
@@ -229,7 +236,7 @@ export class PoService {
     for (const mrId of input.mrIds.slice(1)) await this.docs.link(ctx, { fromId: mrId, toId: id, relation: 'ordered_as' });
     await ctx.tx.insert(purchaseOrders).values({
       id, tenantId: ctx.tenantId, companyId: input.companyId, plantId: input.plantId, supplierId: input.supplierId, source: input.source?.kind ?? 'direct', sourceRef: input.source?.ref ?? null, paymentTerms: input.paymentTerms, termsLocked: false,
-      isInterState: input.isInterState, deliveryDate: input.deliveryDate, modeOfTransport: input.modeOfTransport, remarks: input.remarks, ...this.moneyColumns(money), createdBy: ctx.userId,
+      isInterState: input.isInterState, deliveryDate: input.deliveryDate, modeOfTransport: input.modeOfTransport, deliverToSupplierId: input.deliverToSupplierId ?? null, deliverToKind: input.deliverToKind ?? null, remarks: input.remarks, ...this.moneyColumns(money), createdBy: ctx.userId,
     });
     await ctx.tx.insert(poLines).values(money.items.map((m, i) => ({
       tenantId: ctx.tenantId, poId: id, lineNo: i + 1, itemId: m.itemId, mrLineId: m.mrLineId, rfqLineId: null, quantity: String(m.quantity), uom: m.uom,
@@ -260,7 +267,7 @@ export class PoService {
     await ctx.tx.insert(purchaseOrders).values({
       id, tenantId: ctx.tenantId, companyId: po.companyId, plantId: po.plantId, supplierId: po.supplierId, source: po.source, reviewId: po.reviewId, rfqId: po.rfqId,
       sourceQuoteId: po.sourceQuoteId, sourceRef: po.sourceRef, sourceReason: po.sourceReason, paymentTerms: po.paymentTerms, termsLocked: po.termsLocked, isInterState: po.isInterState,
-      deliveryDate, modeOfTransport: po.modeOfTransport, remarks: po.remarks, ...this.moneyColumns(money), createdBy: ctx.userId,
+      deliveryDate, modeOfTransport: po.modeOfTransport, deliverToSupplierId: po.deliverToSupplierId, deliverToKind: po.deliverToKind, remarks: po.remarks, ...this.moneyColumns(money), createdBy: ctx.userId,
     });
     await ctx.tx.insert(poLines).values(money.items.map((m, i) => ({
       tenantId: ctx.tenantId, poId: id, lineNo: i + 1, itemId: m.itemId, mrLineId: m.mrLineId ?? null, rfqLineId: m.rfqLineId ?? null, quantity: String(m.quantity), uom: m.uom,
@@ -354,6 +361,10 @@ export class PoService {
         changes.push({ field: `line ${line.lineNo} rate`, from: original.rate, to: rate });
       }
     }
+    const deliverTo = input.deliverToSupplierId === undefined && input.deliverToKind === undefined ? null : await deliverToChecked(ctx, this.vendorStock, {
+      deliverToSupplierId: input.deliverToSupplierId === undefined ? po.deliverToSupplierId : input.deliverToSupplierId, deliverToKind: input.deliverToKind === undefined ? po.deliverToKind : input.deliverToKind,
+    }, lines, po.deliverToSupplierId);
+    for (const field of ['deliverToSupplierId', 'deliverToKind'] as const) if (deliverTo && deliverTo[field] !== po[field]) changes.push({ field, from: po[field], to: deliverTo[field] });
     const charges = {
       freightCharges: input.freightCharges ?? po.freightCharges, packingCharges: input.packingCharges ?? po.packingCharges, otherCharges: input.otherCharges ?? po.otherCharges,
     };
@@ -369,6 +380,7 @@ export class PoService {
     await ctx.tx.update(purchaseOrders).set({
       ...(input.deliveryDate !== undefined ? { deliveryDate: input.deliveryDate || null } : {}),
       ...(input.modeOfTransport !== undefined ? { modeOfTransport: input.modeOfTransport || null } : {}),
+      ...(deliverTo ?? {}),
       ...(input.remarks !== undefined ? { remarks: input.remarks?.trim() || null } : {}),
       ...(input.contactPerson !== undefined ? { contactPerson: typeof input.contactPerson === 'string' ? input.contactPerson.trim().slice(0, 120) || null : null } : {}),
       ...(input.contactPhone !== undefined ? { contactPhone: typeof input.contactPhone === 'string' ? input.contactPhone.trim().slice(0, 30) || null : null } : {}),
@@ -484,6 +496,7 @@ export class PoService {
   private async keepVersion(ctx: Ctx, po: Awaited<ReturnType<PoService['get']>>, via: string) {
     const head = {
       number: po.number, supplierId: po.supplierId, supplierSnapshot: po.supplierSnapshot, paymentTerms: po.paymentTerms, deliveryDate: po.deliveryDate, modeOfTransport: po.modeOfTransport,
+      deliverToSupplierId: po.deliverToSupplierId, deliverToKind: po.deliverToKind, deliverTo: po.deliverTo,
       remarks: po.remarks, discountPercent: po.discountPercent, freightCharges: po.freightCharges, packingCharges: po.packingCharges, otherCharges: po.otherCharges,
       taxableAmount: po.taxableAmount, cgstAmount: po.cgstAmount, sgstAmount: po.sgstAmount, igstAmount: po.igstAmount, totalAmount: po.totalAmount,
     };
@@ -533,6 +546,7 @@ export class PoService {
     const n = (k: string) => String(head[k] ?? 0);
     await ctx.tx.update(purchaseOrders).set({
       revisionOpen: false, revision: last.revision, revisionReason: last.reason, deliveryDate: (head.deliveryDate as string) ?? null, modeOfTransport: (head.modeOfTransport as string) ?? null,
+      deliverToSupplierId: (head.deliverToSupplierId as string) ?? null, deliverToKind: (head.deliverToKind as string) ?? null,
       remarks: (head.remarks as string) ?? null, freightCharges: n('freightCharges'), packingCharges: n('packingCharges'), otherCharges: n('otherCharges'), taxableAmount: n('taxableAmount'),
       cgstAmount: n('cgstAmount'), sgstAmount: n('sgstAmount'), igstAmount: n('igstAmount'), totalAmount: n('totalAmount'), updatedAt: new Date(),
     }).where(eq(purchaseOrders.id, poId));
@@ -856,12 +870,14 @@ export class PoService {
     const [h] = await ctx.tx.select().from(purchaseOrders).where(eq(purchaseOrders.id, poId)).limit(1);
     if (!h) throw new DomainError('PO not found', 404);
     const [s] = await ctx.tx.select({ name: suppliers.name, code: suppliers.code }).from(suppliers).where(eq(suppliers.id, h.supplierId));
+    const [to] = h.deliverToSupplierId ? await ctx.tx.select({ name: suppliers.name, address: suppliers.address, city: suppliers.city, pincode: suppliers.pincode, phone: suppliers.phone }).from(suppliers).where(eq(suppliers.id, h.deliverToSupplierId)) : [];
     const lines = await ctx.tx.select({ l: poLines, itemName: items.name, stockUom: items.stockUom }).from(poLines)
       .innerJoin(items, eq(items.id, poLines.itemId)).where(eq(poLines.poId, poId)).orderBy(asc(poLines.lineNo));
     return {
       id: h.id, number: doc.number, label: doc.label, status: doc.status, statusWord: poStatusWord(doc.status, h.onHold), perReceived: Number(h.perReceived), deletedAt: h.deletedAt, revision: h.revision, revisionOpen: h.revisionOpen, revisionReason: h.revisionReason, onHold: h.onHold, holdReason: h.holdReason, heldAt: h.heldAt, heldBy: h.heldBy, companyId: h.companyId, plantId: h.plantId, supplierId: h.supplierId, supplierName: s.name, supplierCode: s.code,
       source: h.source, reviewId: h.reviewId, rfqId: h.rfqId, sourceQuoteId: h.sourceQuoteId, sourceRef: h.sourceRef, sourceReason: h.sourceReason,
       paymentTerms: h.paymentTerms, termsLocked: h.termsLocked, deliveryDate: h.deliveryDate,
+      deliverToSupplierId: h.deliverToSupplierId, deliverToKind: h.deliverToKind, deliverTo: to ?? null,
       modeOfTransport: h.modeOfTransport, remarks: h.remarks, contactPerson: h.contactPerson, contactPhone: h.contactPhone, isInterState: h.isInterState, discountPercent: Number(h.discountPercent),
       freightCharges: Number(h.freightCharges), packingCharges: Number(h.packingCharges), otherCharges: Number(h.otherCharges), taxableAmount: Number(h.taxableAmount),
       cgstAmount: Number(h.cgstAmount), sgstAmount: Number(h.sgstAmount), igstAmount: Number(h.igstAmount), totalAmount: Number(h.totalAmount),

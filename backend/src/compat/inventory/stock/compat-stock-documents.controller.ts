@@ -6,7 +6,7 @@ import { assertCan, Principal } from '../../../core/authz/authz';
 import { DomainError } from '../../../core/domain-error';
 import type { Ctx } from '../../../db/db.service';
 import { DbService } from '../../../db/db.service';
-import { departments, documents, machines, materialIssues, materialRequisitions, mrLines, scheduleSlots, shifts, stockTransfers, storageLocations, users, workOrderIssues, workOrderOperations } from '../../../db/schema';
+import { departments, documents, machines, materialIssues, materialRequisitions, mrLines, scheduleSlots, shifts, stockTransfers, storageLocations, suppliers, users, workOrderIssues, workOrderOperations } from '../../../db/schema';
 import { OperationTypesService } from '../../../modules/masters/operation-types.service';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { unitsOf } from '../../../modules/masters/unit-views';
@@ -55,6 +55,8 @@ export class CompatStockTransfersController {
     return {
       _id: L(t.id), id: L(t.id), transferNumber: t.number, purpose: t.purpose, transferStatus: t.status, docstatus: cancelled ? 2 : t.status === 'submitted' ? 1 : 0,
       fromLocation: loc(t.fromLocation), fromLocationName: t.fromLocation?.name ?? null, toLocation: loc(t.toLocation), toLocationName: t.toLocation?.name ?? null,
+      // Sent to a tooling vendor: who (as the challan prints it) and which count of ours there
+      toVendor: t.toSupplier ? { _id: L(t.toSupplier.id), supplierName: t.toSupplier.name, address: t.toSupplier.address, city: t.toSupplier.city, pincode: t.toSupplier.pincode, gstNo: t.toSupplier.gstin, phoneNo: t.toSupplier.phone } : null, vendorStockKind: t.vendorStockKind,
       transferDate: t.transferDate, reason: t.reason,
       items: t.lines.map((l) => ({
         _id: L(l.id), inventoryStock: lotIdOf({ storageLocationId: l.storageLocationId, itemId: l.itemId, batch: l.batch, stockType: l.stockType }), itemType: l.itemType, item: L(l.itemId),
@@ -71,6 +73,8 @@ export class CompatStockTransfersController {
     if (has(b, 'purpose')) out.purpose = text(b.purpose) ?? undefined;
     if (has(b, 'fromLocation')) out.fromLocationId = await optionalIdIn(ctx.tx, storageLocations, b.fromLocation, 'The source bin was not found');
     if (has(b, 'toLocation')) out.toLocationId = await optionalIdIn(ctx.tx, storageLocations, b.toLocation, 'The destination bin was not found');
+    if (has(b, 'toVendor')) out.toSupplierId = await optionalIdIn(ctx.tx, suppliers, b.toVendor, 'Vendor not found');
+    if (has(b, 'vendorStockKind')) out.vendorStockKind = text(b.vendorStockKind);
     if (has(b, 'transferDate')) out.transferDate = dayOf(b.transferDate);
     if (has(b, 'reason')) out.reason = text(b.reason);
     if (Array.isArray(b.items)) {

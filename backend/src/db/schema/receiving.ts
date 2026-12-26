@@ -40,6 +40,8 @@ export const grns = pgTable('grns', {
   // The QC's stock posting (accepted goods usable, rejected goods blocked) and who posted it: at the QC itself when the
   // inspector may post (grn_post), else later by someone who may (S5b: the current app's Post to stock)
   postedDocId: uuid('posted_doc_id'),
+  // The accepted goods of a PO delivered to a tooling vendor, out of stock again into the vendor's count (0351)
+  vendorDocId: uuid('vendor_doc_id'),
   postedAt: timestamp('posted_at', { withTimezone: true }),
   postedBy: uuid('posted_by'),
   // Which inspection is the GRN's own: a QC reset before posting (SAP: usage decision changed before the stock
@@ -53,6 +55,8 @@ export const grns = pgTable('grns', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('grns_tenant_id').on(t.tenantId, t.id),
+  foreignKey({ name: 'grns_vendor_doc_fk', columns: [t.tenantId, t.vendorDocId], foreignColumns: [documents.tenantId, documents.id] }),
+  index('grns_vendor_doc_fk_idx').on(t.tenantId, t.vendorDocId),
   check('grns_over_receipt', sql`(${t.overReceiptReason} is null) = (${t.overReceiptBy} is null)`),
   index('grns_over_receipt_by_fk_idx').on(t.tenantId, t.overReceiptBy),
   foreignKey({ name: 'grns_over_receipt_by_fk', columns: [t.tenantId, t.overReceiptBy], foreignColumns: [users.tenantId, users.id] }),

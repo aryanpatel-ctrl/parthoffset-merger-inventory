@@ -6,6 +6,8 @@ import { SettingsService } from '../../core/settings/settings.service';
 import { MastersModule } from '../masters/masters.module';
 import { JobSheetHooks } from '../production/job-sheet-hooks';
 import { ProductionModule } from '../production/production.module';
+import { StockModule } from '../stock/stock.module';
+import { VendorStockHooks } from '../stock/vendor-stock-hooks';
 import { SalesModule } from '../sales/sales.module';
 import { OPEN_STATUSES, STEP_READ_RIGHTS, stepRight } from './domain/process-step-rules';
 import { ProcessStepLinksService } from './process-step-links.service';
@@ -20,7 +22,7 @@ import { VendorStockService } from './vendor-stock.service';
  * hook (an ArtWork taken off the sheet takes its open steps with it)
  */
 @Module({
-  imports: [MastersModule, SalesModule, ProductionModule],
+  imports: [MastersModule, StockModule, SalesModule, ProductionModule],
   controllers: [ProcessStepsController, PublicProcessStepController],
   providers: [ProcessStepsService, ProcessStepLinksService, VendorStockService],
   exports: [ProcessStepsService, VendorStockService],
@@ -31,9 +33,13 @@ export class ProcessStepsModule implements OnModuleInit {
     private readonly settings: SettingsService,
     private readonly sheetHooks: JobSheetHooks,
     private readonly steps: ProcessStepsService,
+    private readonly vendorHooks: VendorStockHooks,
+    private readonly vendorStock: VendorStockService,
   ) {}
 
   onModuleInit(): void {
+    // A stock transfer sent to a tooling vendor, and a PO delivered there, count in the vendor's stock of ours
+    this.vendorHooks.provide(this.vendorStock);
     this.settings.define({ key: PS_LINK_DAYS, label: 'A process step\'s tracking link works this many days after it is sent', schema: z.number().int().min(1).max(365), default: 30, scopes: ['tenant', 'company'] });
     // pending → sent (only by the send) → viewed (the link first opened) → responded (the vendor's answer on the page)
     // → done; a die drawing: approved / correction required / rejected by the designer after a response, sent again

@@ -44,7 +44,9 @@ const CANCEL_WITHOUT_GUARD: Record<string, string> = {
 };
 
 /** Statuses kept only so old documents still read and move on (nothing new reaches them) */
-const OLD_STATUSES: Record<string, string> = {};
+const OLD_STATUSES: Record<string, string> = {
+  'PS: approved': 'a die finished by the designer\'s approval, before every tool had its own Received and QC (2026-12-26)',
+};
 
 /** Types of inventory and manufacturing with no page of their own, and why */
 const NO_PAGE: Record<string, string> = {

@@ -20,6 +20,8 @@ import { checkCount, checkQc, checkVariance, NOT_POSTED, QcLineInput } from './d
 import { grnRejectReasons } from './grn-reject-views';
 import { openWithTolerance } from '../purchasing/domain/po-receipt-rules';
 import { PoService } from '../purchasing/po.service';
+import { VendorStockHooks } from '../stock/vendor-stock-hooks';
+import { StepKind, vendorStockKindOf } from '../process-steps/domain/process-step-rules';
 import { PurchaseReturnService } from './purchase-return.service';
 import { StockLedgerService } from '../stock/stock-ledger.service';
 import { HoldHistoryService } from '../stock/hold-history.service';
@@ -113,6 +115,7 @@ export class GrnService {
     private readonly batches: BatchService,
     private readonly settings: SettingsService,
     private readonly gates: GateEntryService,
+    private readonly vendorStock: VendorStockHooks,
     private readonly holds: HoldHistoryService,
     private readonly storage: StoragePolicyService,
   ) {}
@@ -548,12 +551,18 @@ export class GrnService {
         });
       }
     }
+    // Goods of a PO delivered to a tooling vendor are not for our jobs: they go on into the vendor's count below
+    const toVendor = pos.all.filter((p) => p.deliverToSupplierId && p.deliverToKind).map((p) => ({
+      supplierId: p.deliverToSupplierId as string, kind: vendorStockKindOf(p.deliverToKind), name: p.deliverTo?.name ?? 'the vendor',
+      lines: grn.lines.filter((l) => pos.of(l.poLineId)?.id === p.id && result(l).accepted > 0).map((l) => ({ l, quantity: l.countedStock === null ? result(l).accepted : roundTo(result(l).accepted + l.countedStock - l.receivedStock, 3) })),
+    })).filter((v) => v.lines.length);
+    const vendorLines = new Set(toVendor.flatMap((v) => v.lines.map((x) => x.l.id)));
     // The jobs its goods were bought for get them (their own) or anyone short does: the hold history says so (owner 2026-11-17)
-    await this.holds.touch(ctx, grn.lines.filter((l) => result(l).accepted > 0).map((l) => ({ itemId: l.itemId, plantId: grn.plantId })), { kind: 'received', act: `Posted ${grn.number}`, by: { id: grnId, label: grn.number as string } });
+    await this.holds.touch(ctx, grn.lines.filter((l) => result(l).accepted > 0 && !vendorLines.has(l.id)).map((l) => ({ itemId: l.itemId, plantId: grn.plantId })), { kind: 'received', act: `Posted ${grn.number}`, by: { id: grnId, label: grn.number as string } });
     const posted = await this.ledger.post(ctx, {
       postingDate: inspection.inspectedOn, reference: { docId: grnId }, idempotencyKey: `GRN:${grnId}:qc`, reason: `${grn.number}: quality check`, lines: postings,
     }, { fromDocument: true });
-    await ctx.tx.update(grns).set({ postedDocId: posted.id, postedAt: new Date(), postedBy: ctx.userId, updatedAt: new Date() }).where(eq(grns.id, grnId));
+    await ctx.tx.update(grns).set({ postedDocId: posted.id, vendorDocId: await this.sendToVendors(ctx, grn, inspection.inspectedOn, toVendor), postedAt: new Date(), postedBy: ctx.userId, updatedAt: new Date() }).where(eq(grns.id, grnId));
     await this.docs.transition(ctx, { id: grnId, action });
     // Each PO receives its own lines' accepted goods (report 2026-12-01 item 18), within each item's allowance (or
     // beyond it, when the GRN was let through with a reason and the right)
@@ -583,6 +592,24 @@ export class GrnService {
       replacementsClosed.push(...await this.returns.settleReplacements(ctx, po.id, `replacement received (${grn.number})`));
     }
     return { grn: await this.get(ctx, grnId), materialDocument: posted, purchaseReturnId, purchaseReturnIds, replacementsClosed };
+  }
+
+  /**
+   * The accepted goods of a PO delivered straight to a tooling vendor (owner 2026-12-26): never in our store, so they
+   * leave our stock in the same act, into the count kept at the vendor
+   */
+  private async sendToVendors(ctx: Ctx, grn: { id: string; number: string | null; storageLocationId: string }, postingDate: string, vendors: { supplierId: string; kind: StepKind; name: string; lines: { l: { id: string; itemId: string; batch: string; stockUom: string }; quantity: number }[] }[]) {
+    if (!vendors.length) return null;
+    const doc = { id: grn.id, number: grn.number as string };
+    const to = vendors.map((v) => v.name).join(', ');
+    const out = await this.ledger.post(ctx, {
+      postingDate, reference: { docId: grn.id }, idempotencyKey: `GRN:${grn.id}:vendor`, reason: `${doc.number}: delivered to ${to}`,
+      lines: vendors.flatMap((v) => v.lines.map(({ l, quantity }) => ({
+        movementType: 'to_tool_vendor', itemId: l.itemId, storageLocationId: grn.storageLocationId, batch: l.batch, stockType: 'unrestricted', quantity, uom: l.stockUom, source: { docType: GRN, lineId: l.id },
+      }))),
+    }, { fromDocument: true });
+    for (const v of vendors) await this.vendorStock.add(ctx, doc, v, v.lines.reduce((t, x) => t + x.quantity, 0), `${doc.number}: delivered by the supplier`);
+    return out.id;
   }
 
   /**
@@ -659,6 +686,9 @@ export class GrnService {
         throw e;
       });
     };
+    // Delivered to a tooling vendor: out of its count first (refused once it used them)
+    await this.vendorStock.takeBack(ctx, { id: grnId, number: grn.number as string }, why);
+    await reverse(grn.vendorDocId);
     await reverse(grn.postedDocId ?? grn.inspection?.materialDocId);
     await reverse(grn.receiptDocId);
     for (const po of pos.all) {
@@ -716,7 +746,12 @@ export class GrnService {
       .leftJoin(grnInspectionLines, and(eq(grnInspectionLines.grnLineId, grnLines.id), eq(grnInspectionLines.inspectionId, inspection?.id ?? NO_ID)))
       .where(eq(grnLines.grnId, grnId)).orderBy(asc(grnLines.lineNo));
     const units = await unitsOf(ctx);
+    // The tooling vendor its goods go straight to: as posted, else as its POs say now
+    const vendors = (await ctx.tx.execute<{ id: string; name: string; kind: string; quantity: number | null }>(h.vendorDocId
+      ? sql`select s.id, s.name, m.kind, sum(m.quantity)::int as quantity from vendor_tool_stock_moves m join suppliers s on s.id = m.supplier_id where m.doc_id = ${grnId} and m.what = 'added' group by s.id, s.name, m.kind order by s.name, m.kind`
+      : sql`select distinct s.id, s.name, p.deliver_to_kind as kind, null::int as quantity from purchase_orders p join suppliers s on s.id = p.deliver_to_supplier_id where p.id in ${poRows.map((r) => r.po_id)} order by s.name, kind`)).rows;
     return {
+      vendorDocId: h.vendorDocId, vendors,
       id: h.id, number: doc.label, status: doc.status, companyId: h.companyId, plantId: h.plantId, poId: h.poId, poIds: poRows.map((r) => r.po_id),
       // Every PO's number, comma-joined (the first one's alone for a GRN of one PO)
       poNumber: poRows.length > 1 ? poRows.map((r) => r.number ?? 'Draft PO').join(', ') : poDoc.label, poNumbers: poRows.map((r) => r.number), supplierId: h.supplierId,

@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 import { boolean, check, date, foreignKey, index, integer, numeric, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { departments, tenants, users } from './core';
 import { documents } from './documents';
-import { items } from './masters';
+import { items, suppliers } from './masters';
 import { plants, storageLocations } from './org';
 import { materialRequisitions, mrLines } from './stock-requisitions';
 
@@ -18,7 +18,7 @@ export const stockTransfers = pgTable('stock_transfers', {
   tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
   companyId: uuid('company_id').notNull(),
   plantId: uuid('plant_id').notNull(),
-  // putaway / transfer / release_from_quarantine / scrap
+  // putaway / transfer / release_from_quarantine / scrap / send_to_vendor
   purpose: text('purpose').notNull(),
   // ERPNext's Stock Entry Type, of purpose Material Transfer (0233: never empty in the database, its trigger gives the
   // standard type when none is given)
@@ -26,6 +26,9 @@ export const stockTransfers = pgTable('stock_transfers', {
   // Where the goods leave (every line's lot is there when it is given) and where they go (none for a scrap)
   fromLocationId: uuid('from_location_id'),
   toLocationId: uuid('to_location_id'),
+  // send_to_vendor (0351): the tooling vendor our blanks go to, and which count of ours there they add to
+  toSupplierId: uuid('to_supplier_id'),
+  vendorStockKind: text('vendor_stock_kind'),
   transferDate: date('transfer_date').notNull(),
   reason: text('reason'),
   postedDocId: uuid('posted_doc_id'),
@@ -42,7 +45,11 @@ export const stockTransfers = pgTable('stock_transfers', {
   index('stock_transfers_list').on(t.tenantId, t.createdAt),
   // What is on its way to a location (the floor's top-ups)
   index('stock_transfers_to_location_idx').on(t.tenantId, t.toLocationId),
-  check('stock_transfers_purpose', sql`${t.purpose} in ('putaway', 'transfer', 'release_from_quarantine', 'scrap')`),
+  check('stock_transfers_purpose', sql`${t.purpose} in ('putaway', 'transfer', 'release_from_quarantine', 'scrap', 'send_to_vendor')`),
+  check('stock_transfers_vendor', sql`case when ${t.purpose} = 'send_to_vendor' then ${t.toSupplierId} is not null and ${t.vendorStockKind} is not null and ${t.toLocationId} is null else ${t.toSupplierId} is null and ${t.vendorStockKind} is null end`),
+  check('stock_transfers_vendor_kind', sql`${t.vendorStockKind} in ('printing_plate', 'coating_plate', 'die_drawing', 'foils', 'emboss')`),
+  foreignKey({ name: 'stock_transfers_to_supplier_fk', columns: [t.tenantId, t.toSupplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
+  index('stock_transfers_to_supplier_fk_idx').on(t.tenantId, t.toSupplierId),
   foreignKey({ name: 'stock_transfers_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
   foreignKey({ name: 'stock_transfers_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
   foreignKey({ name: 'stock_transfers_from_fk', columns: [t.tenantId, t.fromLocationId], foreignColumns: [storageLocations.tenantId, storageLocations.id] }),

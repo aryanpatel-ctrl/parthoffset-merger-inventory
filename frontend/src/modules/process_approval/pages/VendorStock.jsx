@@ -6,7 +6,8 @@
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Helmet } from "react-helmet";
-import { Box, FormControl, Modal, ModalBody, ModalCloseButton, ModalContent, ModalHeader, ModalOverlay, Select, SimpleGrid, Table, Tbody, Td, Text, Th, Thead, Tr } from "@chakra-ui/react";
+import { Link as RouterLink, useNavigate } from "react-router-dom";
+import { Box, FormControl, Link, Modal, ModalBody, ModalCloseButton, ModalContent, ModalHeader, ModalOverlay, Select, SimpleGrid, Table, Tbody, Td, Text, Th, Thead, Tr } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import ListReport from "../../../shared/list/ListReport";
 import { ReasonDialog } from "../../../shared/doc";
@@ -14,15 +15,11 @@ import CustomButton from "../../../shared/components/forms/CustomButton";
 import CustomFormLabel from "../../../shared/components/forms/CustomFormLabel";
 import CustomInput from "../../../shared/components/forms/CustomInput";
 import { usePermission } from "../../../hooks/usePermission";
+import { VENDOR_STOCK_KINDS } from "../../../shared/vendorStock";
 import { useStyledToast as useToast } from "../../../hooks/useCustomToast";
 
-const KINDS = [
-  ["printing_plate", "Printing Plate", "Blank printing plates"],
-  ["coating_plate", "Coating Plate", "Blank coating plates"],
-  ["die_drawing", "Die Drawing", "Die boards"],
-  ["foils", "Foils", "Foil block blanks"],
-  ["emboss", "Emboss", "Emboss block blanks"],
-];
+// The document that put stock there: a stock transfer from our store, the goods receipt of a PO delivered there
+const DOC_PAGE = { TRF: (id) => `/admin/inventory/stock-transfer/edit/${id}`, GRN: (id) => `/admin/inventory/grn/${id}` };
 const docOf = (res) => res?.data?.data ?? res?.data ?? null;
 const idOf = (x) => (x && typeof x === "object" ? x._id ?? x.id ?? "" : x ?? "");
 const n = (v) => Number(v || 0).toLocaleString("en-IN");
@@ -34,6 +31,10 @@ export default function VendorStock() {
   const toast = useToast();
   const { hasPermission } = usePermission();
   const mayChange = hasPermission("vendor_update") || hasPermission("supplier_update");
+  const navigate = useNavigate();
+  // Out of our store: a draft Stock Transfer to the vendor (its challan), then its Send to vendor
+  const maySend = hasPermission("stockTransfer_create");
+  const sendTo = (r) => navigate(`/admin/inventory/stock-transfer/create?purpose=send_to_vendor${r ? `&vendor=${idOf(r.supplierId)}&kind=${r.kind}` : ""}`);
   const [data, setData] = useState(null);
   const [error, setError] = useState(false);
   const [typed, setTyped] = useState("");
@@ -88,7 +89,7 @@ export default function VendorStock() {
         </Select></FormControl>
       <FormControl><CustomFormLabel>Stock</CustomFormLabel>
         <Select size="sm" fontSize="0.8rem" value={form.kind} onChange={set("kind")} aria-label="Stock" data-testid="vendor-stock-kind">
-          {KINDS.map(([k, , label]) => <option key={k} value={k}>{label}</option>)}
+          {VENDOR_STOCK_KINDS.map(([k, , label]) => <option key={k} value={k}>{label}</option>)}
         </Select></FormControl>
     </SimpleGrid>
   );
@@ -100,8 +101,13 @@ export default function VendorStock() {
         report={report}
         testId="vendor-stock-list"
         search={{ placeholder: "Vendor or stock", label: "Search vendor or stock" }}
-        filters={[{ key: "kind", placeholder: "All kinds", label: "Kind", value: kind, onChange: (v) => { setKind(v); setPage(1); }, options: KINDS.map(([k, label]) => ({ value: k, label })) }]}
-        actions={mayChange ? <CustomButton onClick={() => openAsk("add", null)} data-testid="vendor-stock-add">Add stock</CustomButton> : null}
+        filters={[{ key: "kind", placeholder: "All kinds", label: "Kind", value: kind, onChange: (v) => { setKind(v); setPage(1); }, options: VENDOR_STOCK_KINDS.map(([k, label]) => ({ value: k, label })) }]}
+        actions={(
+          <>
+            {maySend && <CustomButton onClick={() => sendTo(null)} data-testid="vendor-stock-send">Send to vendor</CustomButton>}
+            {mayChange && <CustomButton variant="outline" onClick={() => openAsk("add", null)} title="For stock already at the vendor" data-testid="vendor-stock-add">Add stock</CustomButton>}
+          </>
+        )}
         rowKey={(r) => `${idOf(r.supplierId)}-${r.kind}`}
         rowTestId={() => "vendor-stock-row"}
         onRowClick={openHistory}
@@ -116,16 +122,17 @@ export default function VendorStock() {
         ]}
         rowMenu={(r) => [
           { label: "History", onClick: () => openHistory(r) },
+          maySend && { label: "Send to vendor", onClick: () => sendTo(r) },
           mayChange && { label: "Add stock", onClick: () => openAsk("add", r) },
           mayChange && { label: "Put the count right", onClick: () => openAsk("count", r) },
         ].filter(Boolean)}
-        empty="No stock of ours kept at a vendor yet: Add stock"
+        empty="No stock of ours kept at a vendor yet: Send to vendor"
       />
 
       <ReasonDialog
         isOpen={ask === "add"}
         title="Add stock at a vendor"
-        prompt="Ours, kept at the vendor: each job sent to it uses its pieces."
+        prompt="Ours, already at the vendor: each job sent to it uses its pieces."
         placeholder="Note (bill number, how it got there)"
         confirmLabel="Add"
         colorScheme="blue"
@@ -170,7 +177,7 @@ export default function VendorStock() {
                       <Td {...td}>{when(m.createdAt)}</Td>
                       <Td {...td}>{m.word}</Td>
                       <Td {...td} isNumeric color={m.quantity < 0 ? "red.600" : "green.700"}>{m.quantity > 0 ? `+${n(m.quantity)}` : n(m.quantity)}</Td>
-                      <Td {...td}>{m.stepNumber || "—"}</Td>
+                      <Td {...td}>{DOC_PAGE[m.docType] && m.docId ? <Link as={RouterLink} to={DOC_PAGE[m.docType](idOf(m.docId))} textDecoration="underline">{m.stepNumber}</Link> : m.stepNumber || "—"}</Td>
                       <Td {...td}>{m.note || "—"}</Td>
                       <Td {...td}>{m.byName || "—"}</Td>
                     </Tr>

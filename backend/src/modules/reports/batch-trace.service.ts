@@ -16,7 +16,7 @@ const MAX_FAMILY = 25;
 /** What happened to a batch's stock, one kind per line of the trace */
 export type TraceKind =
   | 'receipt' | 'opening' | 'production' | 'from_batch' | 'back_from_job' | 'count_more'
-  | 'issue' | 'to_job' | 'to_supplier' | 'scrap' | 'delivery' | 'to_batch' | 'count_less';
+  | 'issue' | 'to_job' | 'to_supplier' | 'to_vendor' | 'scrap' | 'delivery' | 'to_batch' | 'count_less';
 const IN_KINDS: TraceKind[] = ['receipt', 'opening', 'production', 'from_batch', 'back_from_job', 'count_more'];
 
 /** A document a trace line names: its id, type and number */
@@ -287,6 +287,7 @@ const kindOf = (r: Row, batch: string, dir: number): TraceKind | null => {
     case 'production_receipt': return 'production';
     case 'issue': case 'issue_return': return 'issue';
     case 'return_supplier': return 'to_supplier';
+    case 'to_tool_vendor': return 'to_vendor';
     case 'scrap': return 'scrap';
     case 'delivery': return 'delivery';
     case 'adjustment_in': case 'receipt_count_more': case 'material_receipt': return 'count_more';

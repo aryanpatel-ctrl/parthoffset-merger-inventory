@@ -1,9 +1,10 @@
 /**
  * Stock Transfer form (#58): choose the purpose, the bins and the lots to move; Post moves the stock (ledger pair
- * per line); a posted transfer is cancelled by reversal.
+ * per line); a posted transfer is cancelled by reversal. Send to vendor (owner 2026-12-26): our blanks out of the store
+ * to a tooling vendor, on a printed challan, into the count Process Approval › Stock at vendors keeps
  */
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate, useParams, useLocation } from "react-router-dom";
+import { useNavigate, useParams, useLocation, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Badge, Box, Button, Flex, FormControl, HStack, IconButton, Input, Select, Table, Tbody, Td, Text, Textarea, Th, Thead, Tr } from "@chakra-ui/react";
 import { FiPlus, FiTrash2 } from "react-icons/fi";
@@ -13,6 +14,8 @@ import { usePermission } from "../../../hooks/usePermission";
 import { useCustomToast } from "../../../hooks/useCustomToast";
 import CustomFormLabel from "../../../shared/components/forms/CustomFormLabel";
 import { formatDateForInput, getTodayForInput } from "../../../utils/dateHelpers";
+import PrintButton from "../../../shared/components/PrintButton";
+import { useToolVendors, VENDOR_STOCK_KINDS } from "../../../shared/vendorStock";
 import { ReasonDialog } from "../components";
 import useInventoryEnums from "../hooks/useInventoryEnums";
 
@@ -28,7 +31,9 @@ export default function StockTransferForm({ id: idProp, isReadOnly = false }) {
   const { options } = useInventoryEnums();
   const viewOnly = isReadOnly || location.pathname.includes("/view/");
 
-  const [form, setForm] = useState({ purpose: "putaway", fromLocation: "", toLocation: "", reason: "", transferDate: getTodayForInput(), items: [] });
+  // Opened from Stock at vendors: ?purpose=send_to_vendor&vendor=…&kind=…
+  const [asked] = useSearchParams();
+  const [form, setForm] = useState({ purpose: asked.get("purpose") || "putaway", fromLocation: "", toLocation: "", toVendor: asked.get("vendor") || "", vendorStockKind: asked.get("kind") || VENDOR_STOCK_KINDS[0][0], reason: "", transferDate: getTodayForInput(), items: [] });
   const [doc, setDoc] = useState(null);
   const [cancelOpen, setCancelOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -49,6 +54,7 @@ export default function StockTransferForm({ id: idProp, isReadOnly = false }) {
     setDoc(d);
     setForm({
       purpose: d.purpose, fromLocation: d.fromLocation?._id || d.fromLocation || "", toLocation: d.toLocation?._id || d.toLocation || "",
+      toVendor: d.toVendor?._id || "", vendorStockKind: d.vendorStockKind || VENDOR_STOCK_KINDS[0][0],
       reason: d.reason || "", transferDate: d.transferDate ? formatDateForInput(d.transferDate) : "",
       items: (d.items || []).map((l) => ({ inventoryStock: l.inventoryStock?._id || l.inventoryStock, itemName: l.itemName, batchNumber: l.batchNumber, unit: l.unit, quantity: l.quantity, available: null })),
     });
@@ -62,11 +68,15 @@ export default function StockTransferForm({ id: idProp, isReadOnly = false }) {
   });
   const lots = useMemo(() => {
     const list = stock.data?.data || stock.data || [];
-    return (Array.isArray(list) ? list : []).filter((s) => (s.quantity || 0) > 0 && (!form.fromLocation || String(s.location?._id || s.location || "") === String(form.fromLocation)));
-  }, [stock.data, form.fromLocation]);
+    return (Array.isArray(list) ? list : []).filter((s) => (s.quantity || 0) > 0 && (!form.fromLocation || String(s.location?._id || s.location || "") === String(form.fromLocation))
+      // A vendor is sent usable stock only (the server refuses the rest)
+      && (form.purpose !== "send_to_vendor" || (s.stockType === "unrestricted" && !s.held && !s.expired)));
+  }, [stock.data, form.fromLocation, form.purpose]);
 
   const editable = !viewOnly && (!doc || doc.transferStatus === "draft");
   const isScrap = form.purpose === "scrap";
+  const toVendor = form.purpose === "send_to_vendor";
+  const vendors = useToolVendors(doc?.toVendor, toVendor);
   // Never into a quarantine / scrap / at-vendor / in-transit bin: goods go there only through their own document
   // (QC rejection, scrap, job work); the server refuses it (stockTransfer.service)
   const destinationBins = bins.filter((b) => !HELD.includes(b.locationType));
@@ -79,13 +89,15 @@ export default function StockTransferForm({ id: idProp, isReadOnly = false }) {
   };
 
   const payload = () => ({
-    purpose: form.purpose, fromLocation: form.fromLocation || null, toLocation: isScrap ? null : form.toLocation || null,
+    purpose: form.purpose, fromLocation: form.fromLocation || null, toLocation: isScrap || toVendor ? null : form.toLocation || null,
+    toVendor: toVendor ? form.toVendor || null : null, vendorStockKind: toVendor ? form.vendorStockKind : null,
     reason: form.reason || null, transferDate: form.transferDate ? new Date(form.transferDate).toISOString() : undefined,
     items: form.items.filter((l) => l.inventoryStock && Number(l.quantity) > 0).map((l) => ({ inventoryStock: l.inventoryStock, quantity: Number(l.quantity) })),
     ...(doc?.__v !== undefined ? { __v: doc.__v } : {}),
   });
   const { run: act } = useDocMutation((fn, ...args) => fn(...args), { entity: qk.inventory.stockTransfer, id, invalidate: "stockTransfer" });
 
+  const postedText = (t) => (t.toVendor ? `${t.transferNumber}: sent to ${t.toVendor.supplierName}` : `${t.transferNumber} moved the stock`);
   const save = async (thenPost = false) => {
     if (busyRef.current) return;
     const body = payload();
@@ -104,7 +116,7 @@ export default function StockTransferForm({ id: idProp, isReadOnly = false }) {
       if (!id && saved?._id) createdRef.current = saved;
       if (thenPost) {
         await act(stockTransferService.submit, saved._id);
-        showSuccess("Posted", `${saved.transferNumber} moved the stock`);
+        showSuccess("Posted", postedText(saved));
       } else {
         showSuccess("Saved as draft", `${saved.transferNumber} is saved: Post it when the goods move`);
       }
@@ -115,12 +127,6 @@ export default function StockTransferForm({ id: idProp, isReadOnly = false }) {
       busyRef.current = false;
       setSaving(false);
     }
-  };
-  const post = async () => {
-    if (busyRef.current) return;
-    busyRef.current = true;
-    setSaving(true);
-    try { await act(stockTransferService.submit, id); showSuccess("Posted", `${doc.transferNumber} moved the stock`); navigate("/admin/inventory/stock-transfer"); } catch (e) { showError("Could not post", getErrorMessage(e, "Post failed")); } finally { busyRef.current = false; setSaving(false); }
   };
   const cancel = async (reason) => {
     await act(stockTransferService.cancel, id, { reason });
@@ -137,14 +143,15 @@ export default function StockTransferForm({ id: idProp, isReadOnly = false }) {
           {doc && <Badge colorScheme={doc.transferStatus === "submitted" ? "green" : doc.transferStatus === "cancelled" ? "red" : "gray"}>{doc.transferStatus === "submitted" ? "Posted" : doc.transferStatus}</Badge>}
         </HStack>
         <HStack>
+          {doc?.toVendor && <PrintButton template="vendorChallan" data={doc} label="Print challan" />}
           {editable && <Button size="sm" variant="outline" onClick={() => save(false)} isLoading={saving}>Save draft</Button>}
-          {editable && hasPermission("stockTransfer_post") && <Button size="sm" colorScheme="green" onClick={() => (id ? post() : save(true))} isLoading={saving}>Post</Button>}
+          {editable && hasPermission("stockTransfer_post") && <Button size="sm" colorScheme="green" onClick={() => save(true)} isLoading={saving}>{toVendor ? "Send to vendor" : "Post"}</Button>}
           {doc && doc.transferStatus !== "cancelled" && !viewOnly && hasPermission("stockTransfer_post") && <Button size="sm" variant="outline" colorScheme="red" onClick={() => setCancelOpen(true)}>Cancel</Button>}
         </HStack>
       </Flex>
       <Flex gap={4} wrap="wrap" mb={4}>
         <FormControl maxW="300px"><CustomFormLabel>Purpose</CustomFormLabel>
-          <Select size="sm" value={form.purpose} isDisabled={!editable} onChange={(e) => setForm((f) => ({ ...f, purpose: e.target.value, toLocation: e.target.value === "scrap" ? "" : f.toLocation }))}>
+          <Select size="sm" value={form.purpose} isDisabled={!editable} onChange={(e) => setForm((f) => ({ ...f, purpose: e.target.value, toLocation: ["scrap", "send_to_vendor"].includes(e.target.value) ? "" : f.toLocation }))}>
             {/* The purposes the server takes, in its words (inventory enums), never typed here */}
             {options("transferPurposes").map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
           </Select>
@@ -154,7 +161,21 @@ export default function StockTransferForm({ id: idProp, isReadOnly = false }) {
             {bins.map((b) => <option key={b._id} value={b._id}>{b.fullName || b.locationCode}{b.locationType && b.locationType !== "warehouse" ? ` (${b.locationType})` : ""}</option>)}
           </Select>
         </FormControl>
-        {!isScrap && (
+        {toVendor && (
+          <>
+            <FormControl maxW="300px"><CustomFormLabel>Vendor</CustomFormLabel>
+              <Select size="sm" value={form.toVendor} isDisabled={!editable} placeholder="Choose the vendor" onChange={(e) => setForm((f) => ({ ...f, toVendor: e.target.value }))} data-testid="transfer-vendor">
+                {vendors.map((v) => <option key={v._id} value={v._id}>{v.name}</option>)}
+              </Select>
+            </FormControl>
+            <FormControl maxW="200px"><CustomFormLabel>Counts there as</CustomFormLabel>
+              <Select size="sm" value={form.vendorStockKind} isDisabled={!editable} onChange={(e) => setForm((f) => ({ ...f, vendorStockKind: e.target.value }))} data-testid="transfer-vendor-kind">
+                {VENDOR_STOCK_KINDS.map(([k, , label]) => <option key={k} value={k}>{label}</option>)}
+              </Select>
+            </FormControl>
+          </>
+        )}
+        {!isScrap && !toVendor && (
           <FormControl maxW="300px"><CustomFormLabel>To bin</CustomFormLabel>
             <Select size="sm" value={form.toLocation} isDisabled={!editable} placeholder="Choose the destination" onChange={(e) => setForm((f) => ({ ...f, toLocation: e.target.value }))}>
               {destinationBins.map((b) => <option key={b._id} value={b._id}>{b.fullName || b.locationCode}</option>)}

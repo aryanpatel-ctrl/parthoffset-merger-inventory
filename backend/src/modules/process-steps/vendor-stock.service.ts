@@ -3,12 +3,14 @@ import { and, desc, eq, sql } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
+import { roundTo } from '../../common/numbers';
+import type { VendorStockDoc, VendorStockSource } from '../stock/vendor-stock-hooks';
 import { documents, processStepQc, processSteps, suppliers, users, vendorToolStockMoves } from '../../db/schema';
-import { extraPiecesOf, isRepeat, piecesOf, STEP_KINDS, StepKind, VENDOR_STOCK } from './domain/process-step-rules';
+import { extraPiecesOf, isRepeat, piecesOf, STEP_KINDS, StepKind, VENDOR_STOCK, vendorStockKindOf } from './domain/process-step-rules';
 
 /** Statuses in which a step's pieces are not being made: not sent yet, a tool reused, cancelled */
 const NOT_MADE = ['pending', 'draft', 'reused', 'cancelled'];
-const MOVE_WORDS = { added: 'Added', counted: 'Count put right', used: 'Used', returned: 'Back to our stock' } as const;
+const MOVE_WORDS = { added: 'Added', counted: 'Count put right', used: 'Used', returned: 'Back to our stock', taken_back: 'Taken back' } as const;
 
 /**
  * Our stock kept at tooling vendors (owner 2026-12-26: 500 blank plates at the plate vendor; a job of 4 leaves 496; a
@@ -19,25 +21,62 @@ const MOVE_WORDS = { added: 'Added', counted: 'Count put right', used: 'Used', r
  * no count of ours for it: its steps use the vendor's own
  */
 @Injectable()
-export class VendorStockService {
+export class VendorStockService implements VendorStockSource {
   constructor(private readonly audit: AuditService) {}
 
-  private kindOf(v: unknown): StepKind {
-    if (typeof v !== 'string' || !(v in VENDOR_STOCK)) throw new DomainError(`Which stock: ${Object.keys(VENDOR_STOCK).join(', ')}`, 422);
-    return v as StepKind;
-  }
-
-  private async vendor(ctx: Ctx, id: unknown) {
+  private async supplier(ctx: Ctx, id: unknown) {
     if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id)) throw new DomainError('Choose the vendor', 422);
-    const [v] = await ctx.tx.select({ id: suppliers.id, name: suppliers.name }).from(suppliers).where(eq(suppliers.id, id)).limit(1);
+    const [v] = await ctx.tx.select({ id: suppliers.id, name: suppliers.name, status: suppliers.status, roles: suppliers.roles }).from(suppliers).where(eq(suppliers.id, id)).limit(1);
     if (!v) throw new DomainError('Vendor not found', 404);
     return v;
   }
 
-  /** Our count at a vendor for a kind: whether one is kept, and what is there */
+  // ------------------------------------------------------------------ the documents that put stock there (VendorStockHooks)
+
+  async vendor(ctx: Ctx, id: unknown, current?: string | null) {
+    const v = await this.supplier(ctx, id);
+    if (v.id === current) return v;
+    if (v.status !== 1) throw new DomainError(`${v.name} is inactive: nothing is sent to them`, 422);
+    if (!v.roles.includes('tooling')) throw new DomainError(`${v.name} is not a tooling vendor (Master › Supplier)`, 422);
+    return v;
+  }
+
+  async add(ctx: Ctx, doc: VendorStockDoc, to: { supplierId: string; kind: StepKind }, quantity: number, note: string) {
+    const q = roundTo(quantity, 3);
+    if (!Number.isInteger(q) || q < 1) throw new DomainError(`${doc.number}: ${VENDOR_STOCK[to.kind].label.toLowerCase()} are counted in whole pieces, not ${q}`, 422);
+    await this.lock(ctx, to.supplierId, to.kind);
+    await ctx.tx.insert(vendorToolStockMoves).values({ tenantId: ctx.tenantId, supplierId: to.supplierId, kind: to.kind, quantity: q, what: 'added', docId: doc.id, note: note.slice(0, 500), createdBy: ctx.userId });
+  }
+
+  async takeBack(ctx: Ctx, doc: VendorStockDoc, why: string) {
+    const put = await ctx.tx.select({ supplierId: vendorToolStockMoves.supplierId, kind: vendorToolStockMoves.kind, name: suppliers.name, q: sql<number>`sum(${vendorToolStockMoves.quantity})::int` })
+      .from(vendorToolStockMoves).innerJoin(suppliers, eq(suppliers.id, vendorToolStockMoves.supplierId)).where(eq(vendorToolStockMoves.docId, doc.id))
+      .groupBy(vendorToolStockMoves.supplierId, vendorToolStockMoves.kind, suppliers.name).orderBy(vendorToolStockMoves.supplierId, vendorToolStockMoves.kind);
+    for (const p of put) {
+      const q = Number(p.q);
+      if (q <= 0) continue;
+      const kind = p.kind as StepKind;
+      await this.lock(ctx, p.supplierId, kind);
+      const { balance } = await this.balance(ctx, p.supplierId, kind);
+      if (balance < q) throw new DomainError(`${doc.number} can't be cancelled: ${p.name} has ${balance} of its ${q} ${VENDOR_STOCK[kind].label.toLowerCase()} left`, 409);
+      await ctx.tx.insert(vendorToolStockMoves).values({ tenantId: ctx.tenantId, supplierId: p.supplierId, kind, quantity: -q, what: 'taken_back', docId: doc.id, note: why.slice(0, 500), createdBy: ctx.userId });
+    }
+  }
+
+  /** One change at a time to a vendor's count of a kind (till the end of the transaction): never used and taken back at once */
+  private lock(ctx: Ctx, supplierId: string, kind: StepKind) {
+    return ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`vendor-stock:${ctx.tenantId}:${supplierId}:${kind}`}, 0))`);
+  }
+
+  // ------------------------------------------------------------------ the count
+
+  /**
+   * Our count at a vendor for a kind: whether one is kept, and what is there. Kept once stock was put there or counted;
+   * a send since taken back leaves none
+   */
   async balance(ctx: Ctx, supplierId: string, kind: StepKind) {
     const [r] = await ctx.tx.select({
-      tracked: sql<boolean>`bool_or(${vendorToolStockMoves.what} in ('added', 'counted'))`,
+      tracked: sql<boolean>`coalesce(bool_or(${vendorToolStockMoves.what} = 'counted'), false) or coalesce(sum(${vendorToolStockMoves.quantity}) filter (where ${vendorToolStockMoves.what} in ('added', 'taken_back')), 0) > 0`,
       balance: sql<number>`coalesce(sum(${vendorToolStockMoves.quantity}), 0)::int`,
     }).from(vendorToolStockMoves).where(and(eq(vendorToolStockMoves.supplierId, supplierId), eq(vendorToolStockMoves.kind, kind)));
     return { tracked: !!r?.tracked, balance: Number(r?.balance ?? 0) };
@@ -82,6 +121,7 @@ export class VendorStockService {
       const delta = (supplierId === target ? -want : 0) - now;
       if (!delta) continue;
       if (delta < 0) {
+        await this.lock(ctx, supplierId, kind);
         const { balance } = await this.balance(ctx, supplierId, kind);
         if (balance + delta < 0) {
           const [v] = await ctx.tx.select({ name: suppliers.name }).from(suppliers).where(eq(suppliers.id, supplierId)).limit(1);
@@ -99,11 +139,11 @@ export class VendorStockService {
   async list(ctx: Ctx, query: { supplierId?: string; kind?: string } = {}) {
     const rows = await ctx.tx.select({
       supplierId: vendorToolStockMoves.supplierId, supplierName: suppliers.name, supplierCode: suppliers.code, kind: vendorToolStockMoves.kind,
-      balance: sql<number>`sum(${vendorToolStockMoves.quantity})::int`, added: sql<number>`coalesce(sum(${vendorToolStockMoves.quantity}) filter (where ${vendorToolStockMoves.what} = 'added'), 0)::int`,
+      balance: sql<number>`sum(${vendorToolStockMoves.quantity})::int`, added: sql<number>`coalesce(sum(${vendorToolStockMoves.quantity}) filter (where ${vendorToolStockMoves.what} in ('added', 'taken_back')), 0)::int`,
       used: sql<number>`coalesce(-sum(${vendorToolStockMoves.quantity}) filter (where ${vendorToolStockMoves.what} in ('used', 'returned')), 0)::int`,
       lastAt: sql<Date>`max(${vendorToolStockMoves.createdAt})`,
     }).from(vendorToolStockMoves).innerJoin(suppliers, eq(suppliers.id, vendorToolStockMoves.supplierId))
-      .where(and(query.supplierId ? eq(vendorToolStockMoves.supplierId, query.supplierId) : undefined, query.kind ? eq(vendorToolStockMoves.kind, this.kindOf(query.kind)) : undefined))
+      .where(and(query.supplierId ? eq(vendorToolStockMoves.supplierId, query.supplierId) : undefined, query.kind ? eq(vendorToolStockMoves.kind, vendorStockKindOf(query.kind)) : undefined))
       .groupBy(vendorToolStockMoves.supplierId, suppliers.name, suppliers.code, vendorToolStockMoves.kind)
       .orderBy(suppliers.name, vendorToolStockMoves.kind);
     return rows.map((r) => ({ ...r, kindLabel: STEP_KINDS[r.kind as StepKind].label, stockLabel: VENDOR_STOCK[r.kind as StepKind].label, balance: Number(r.balance), added: Number(r.added), used: Number(r.used) }));
@@ -111,20 +151,20 @@ export class VendorStockService {
 
   /** One vendor's moves of a kind, the latest first, each with its step and who */
   async history(ctx: Ctx, supplierId: string, kind: unknown) {
-    const k = this.kindOf(kind);
-    const v = await this.vendor(ctx, supplierId);
+    const k = vendorStockKindOf(kind);
+    const v = await this.supplier(ctx, supplierId);
     const moves = await ctx.tx.select({
       id: vendorToolStockMoves.id, quantity: vendorToolStockMoves.quantity, what: vendorToolStockMoves.what, note: vendorToolStockMoves.note, createdAt: vendorToolStockMoves.createdAt,
-      stepId: vendorToolStockMoves.stepId, stepNumber: documents.number, byName: users.name,
-    }).from(vendorToolStockMoves).leftJoin(documents, eq(documents.id, vendorToolStockMoves.stepId)).leftJoin(users, eq(users.id, vendorToolStockMoves.createdBy))
+      stepId: vendorToolStockMoves.stepId, stepNumber: documents.number, docType: documents.docType, docId: vendorToolStockMoves.docId, byName: users.name,
+    }).from(vendorToolStockMoves).leftJoin(documents, sql`${documents.id} = coalesce(${vendorToolStockMoves.stepId}, ${vendorToolStockMoves.docId})`).leftJoin(users, eq(users.id, vendorToolStockMoves.createdBy))
       .where(and(eq(vendorToolStockMoves.supplierId, v.id), eq(vendorToolStockMoves.kind, k))).orderBy(desc(vendorToolStockMoves.createdAt), desc(vendorToolStockMoves.id));
     return { supplierId: v.id, supplierName: v.name, kind: k, kindLabel: STEP_KINDS[k].label, stockLabel: VENDOR_STOCK[k].label, ...(await this.balance(ctx, v.id, k)), moves: moves.map((m) => ({ ...m, word: MOVE_WORDS[m.what as keyof typeof MOVE_WORDS] })) };
   }
 
-  /** Stock of ours put at a vendor (bought, or sent there): how many, a note */
-  async add(ctx: Ctx, input: { supplierId?: unknown; kind?: unknown; quantity?: unknown; note?: unknown }) {
-    const kind = this.kindOf(input.kind);
-    const v = await this.vendor(ctx, input.supplierId);
+  /** Stock of ours already at a vendor, typed in (what goes there now: a stock transfer or a PO delivered there): how many, a note */
+  async addByHand(ctx: Ctx, input: { supplierId?: unknown; kind?: unknown; quantity?: unknown; note?: unknown }) {
+    const kind = vendorStockKindOf(input.kind);
+    const v = await this.supplier(ctx, input.supplierId);
     const quantity = Number(input.quantity);
     if (!Number.isInteger(quantity) || quantity < 1 || quantity > 100000) throw new DomainError('How many: a whole number from 1 to 100000', 422);
     const note = this.noteOf(input.note, false);
@@ -135,11 +175,12 @@ export class VendorStockService {
 
   /** The count put right (counted at the vendor): what is there now, and why it differs */
   async count(ctx: Ctx, input: { supplierId?: unknown; kind?: unknown; count?: unknown; note?: unknown }) {
-    const kind = this.kindOf(input.kind);
-    const v = await this.vendor(ctx, input.supplierId);
+    const kind = vendorStockKindOf(input.kind);
+    const v = await this.supplier(ctx, input.supplierId);
     const count = Number(input.count);
     if (!Number.isInteger(count) || count < 0 || count > 100000) throw new DomainError('What is there now: a whole number from 0 to 100000', 422);
     const note = this.noteOf(input.note, true);
+    await this.lock(ctx, v.id, kind);
     const { balance } = await this.balance(ctx, v.id, kind);
     if (count === balance) throw new DomainError(`The count is ${balance} already`, 409);
     await ctx.tx.insert(vendorToolStockMoves).values({ tenantId: ctx.tenantId, supplierId: v.id, kind, quantity: count - balance, what: 'counted', note, createdBy: ctx.userId });

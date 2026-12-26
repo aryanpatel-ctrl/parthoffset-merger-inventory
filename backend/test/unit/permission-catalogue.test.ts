@@ -41,6 +41,7 @@ const DERIVED: Record<string, string[]> = {
   "compat/inventory/po/compat-po-extras.controller.ts: ['purchaseOrder_read', 'supplier_read']": ['purchaseOrder_read', 'supplier_read'],
   // Stock at vendors (owner 2026-12-26): read with any of the five Process Approval kinds' read, or supplier read
   "compat/orders/process-steps/compat-vendor-stock.controller.ts: ['supplier_read', 'printingPlate_read', 'coatingPlate_read', 'dieDrawing_read', 'foils_read', 'emboss_read']": ['supplier_read', 'printingPlate_read', 'coatingPlate_read', 'dieDrawing_read', 'foils_read', 'emboss_read'],
+  "compat/orders/process-steps/compat-vendor-stock.controller.ts: ['supplier_read', 'printingPlate_read', 'coatingPlate_read', 'dieDrawing_read', 'foils_read', 'emboss_read', 'stock_read', 'purchaseOrder_read']": ['supplier_read', 'printingPlate_read', 'coatingPlate_read', 'dieDrawing_read', 'foils_read', 'emboss_read', 'stock_read', 'purchaseOrder_read'],
   // Master Data Check (owner 2026-12-12): who reads the items or the machines it lists
   "compat/orders/masters/compat-master-check.controller.ts: ['item_read', 'machine_read']": ['item_read', 'machine_read'],
   "compat/orders/masters/compat-master-check.controller.ts: ['item_update', 'product_update', 'coating_update', 'lamination_update']": ['item_update', 'product_update', 'coating_update', 'lamination_update'],

@@ -239,6 +239,7 @@ export const oldMovementType = (m: { movementType: string; quantity: number; sto
     case 'issue_return': return 'issue_return';
     case 'return_supplier': return 'return_to_supplier';
     case 'scrap': return 'scrap';
+    case 'to_tool_vendor': return 'sent_to_vendor';
     case 'adjustment_in': case 'adjustment_out': return 'adjustment';
     // ERPNext's Stock Reconciliation (a new valuation rate) and Stock Entry rows (package P4): adjustments to the current screens
     case 'revaluation': case 'material_receipt': case 'material_issue': case 'repack_out': case 'repack_in': case 'repack_finished': return 'adjustment';

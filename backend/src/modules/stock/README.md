@@ -88,6 +88,9 @@ Registries this module owns (others plug in):
 - `ReturnHoldHooks` (`return-hold-hooks.ts`): how much of a blocked lot open purchase returns hold, and a batch's
   supplier. Provided by receiving. Read by `StockTransferService`, `StockAdjustmentService`, `BatchQualityService`,
   `LotHoldService`.
+- `VendorStockHooks` (`vendor-stock-hooks.ts`): our blanks put in the count kept at a tooling vendor, and taken back.
+  Provided by process-steps (`VendorStockService`). Called from `StockTransferService` (purpose send_to_vendor), and
+  outside stock by purchasing (a PO's deliver to) and receiving (its GRN).
 - `MrJobHooks` (`mr-job-hooks.ts`): the module owning an MR's job document takes part in the MR's steps. Production
   registers `onCheck`, `onCancelled`, `onChanging`, `onIssuing`, `onDescribe` for JC; manufacturing registers
   `onReturnable` for JC. Called from `MrService` and `MaterialIssueService.returnable`.

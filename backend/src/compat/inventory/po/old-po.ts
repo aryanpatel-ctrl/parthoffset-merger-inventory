@@ -177,6 +177,7 @@ export const oldPo = (po: Row & { lines: PlatformPoLine[] }, x: PoExtras) => {
     cgstAmount: po.cgstAmount, sgstAmount: po.sgstAmount, igstAmount: po.igstAmount, totalGstAmount: gst, isInterState: !!po.isInterState,
     freightCharges: po.freightCharges, packingCharges: po.packingCharges, otherCharges: po.otherCharges, chargesAmount: charges, totalAmount: po.totalAmount, itcEligible: null,
     expectedDeliveryDate: po.deliveryDate ?? null, modeOfTransport: po.modeOfTransport ?? null, paymentTerms: po.paymentTerms, termsLocked: !!po.termsLocked,
+    deliverToVendor: po.deliverToSupplierId ? { _id: po.deliverToSupplierId, supplierName: (po.deliverTo as Row | null)?.name ?? null } : null, deliverToKind: po.deliverToKind ?? null,
     deliveryAddress: null, termsAndConditions: null, specialInstructions: null, authorizedSignatory: null, poValidity: null, remarks: po.remarks ?? null,
     requiresApproval: false, revision: Number(po.revision ?? 0), revisionReason: po.revisionReason ?? null,
     // The versions sent before the current one, as they were (point in time)
@@ -299,6 +300,7 @@ export const oldPoMessage = (text: string, po?: { label: string; holdReason?: st
 
 const FIELD_LABELS: Record<string, [string, string]> = {
   deliveryDate: ['expectedDeliveryDate', 'Expected Delivery'], modeOfTransport: ['modeOfTransport', 'Transport'], remarks: ['remarks', 'Remarks'],
+  deliverToSupplierId: ['deliverToVendor', 'Deliver to'], deliverToKind: ['deliverToKind', 'Counts there as'],
   freightCharges: ['freightCharges', 'Freight'], packingCharges: ['packingCharges', 'Packing'], otherCharges: ['otherCharges', 'Other Charges'],
 };
 const inr = (n: unknown) => `₹${Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;

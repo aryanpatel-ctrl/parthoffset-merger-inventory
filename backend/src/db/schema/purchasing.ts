@@ -336,6 +336,9 @@ export const purchaseOrders = pgTable('purchase_orders', {
   termsLocked: boolean('terms_locked').notNull().default(false),
   deliveryDate: date('delivery_date'),
   modeOfTransport: text('mode_of_transport'),
+  // Delivered straight to a tooling vendor instead of our store (0351), and which count of ours there it adds to
+  deliverToSupplierId: uuid('deliver_to_supplier_id'),
+  deliverToKind: text('deliver_to_kind'),
   remarks: text('remarks'),
   // The supplier's contact for this order (S5c, the current app's PO contact person and phone); null: the master's
   contactPerson: text('contact_person'),
@@ -377,6 +380,9 @@ export const purchaseOrders = pgTable('purchase_orders', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('purchase_orders_tenant_id').on(t.tenantId, t.id),
+  check('purchase_orders_deliver_to', sql`(${t.deliverToSupplierId} is null) = (${t.deliverToKind} is null) and (${t.deliverToKind} is null or ${t.deliverToKind} in ('printing_plate', 'coating_plate', 'die_drawing', 'foils', 'emboss'))`),
+  foreignKey({ name: 'purchase_orders_deliver_to_fk', columns: [t.tenantId, t.deliverToSupplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
+  index('purchase_orders_deliver_to_fk_idx').on(t.tenantId, t.deliverToSupplierId),
   check('purchase_orders_per_received', sql`${t.perReceived} between 0 and 100`),
   index('purchase_orders_supplier').on(t.tenantId, t.supplierId),
   // The PO list (newest first; by RFQ) and a review's POs on the review list

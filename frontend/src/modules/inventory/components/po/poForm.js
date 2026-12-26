@@ -28,6 +28,9 @@ export const EMPTY_LINE = {
 // unitPrice / taxPercent / discount; every other field of a line (_id, receivedQty, sources ...) is kept as it is
 const FIELD_MAP = {
   supplier: { type: "id" },
+  // Straight to a tooling vendor instead of our store, and what it counts there as
+  deliverToVendor: { type: "id" },
+  deliverToKind: { default: "" },
   materialRequisition: { type: "id" },
   linkedRfq: { type: "id" },
   authorizedSignatory: { type: "id" },
@@ -83,7 +86,7 @@ const FIELD_MAP = {
 // Only what the page edits (the rest of the PO is shown from the document itself); __v goes back with the save
 const FORM_FIELDS = [
   "supplier", "materialRequisition", "linkedRfq", "authorizedSignatory", "expectedDeliveryDate", "paymentTerms",
-  "deliveryAddress", "modeOfTransport", "supplierGstNo", "supplierAddress", "contactPerson", "contactPhone",
+  "deliveryAddress", "deliverToVendor", "deliverToKind", "modeOfTransport", "supplierGstNo", "supplierAddress", "contactPerson", "contactPhone",
   "specialInstructions", "termsAndConditions", "poValidity", "remarks", "freightCharges", "packingCharges",
   "otherCharges", "discountPercent", "items", "__v",
 ];
@@ -217,6 +220,8 @@ export const poPayload = (form) => {
   return {
     ...form,
     items,
+    deliverToVendor: form.deliverToVendor || null,
+    deliverToKind: form.deliverToKind || null,
     // A cleared validity is "not set", never ""
     poValidity: form.poValidity === "" || form.poValidity === null || form.poValidity === undefined ? null : Number(form.poValidity),
     // No signatory chosen is "none", never an empty id

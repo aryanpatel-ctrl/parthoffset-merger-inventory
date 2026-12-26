@@ -2241,6 +2241,13 @@
       "when": 1798277386170,
       "tag": "0350_die_drawing_approved",
       "breakpoints": true
+    },
+    {
+      "idx": 351,
+      "version": "7",
+      "when": 1798277387170,
+      "tag": "0351_blanks_to_tool_vendor",
+      "breakpoints": true
     }
   ]
 }

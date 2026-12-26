@@ -1,5 +1,6 @@
 /**
- * Stock Transfers (#58): putaway from the receiving bin, bin-to-bin transfer, release from quarantine, scrap.
+ * Stock Transfers (#58): putaway from the receiving bin, bin-to-bin transfer, release from quarantine, scrap, our
+ * blanks sent to a tooling vendor.
  */
 import { useState } from "react";
 import { Badge, Text } from "@chakra-ui/react";
@@ -15,7 +16,7 @@ import useInventoryEnums from "../hooks/useInventoryEnums";
 
 const LIST = INVENTORY_LISTS.stockTransfer;
 // Each purpose's colour; its words come from the server (inventory enums), never typed here
-const PURPOSE_COLOR = { putaway: "blue", transfer: "gray", release_from_quarantine: "green", scrap: "red" };
+const PURPOSE_COLOR = { putaway: "blue", transfer: "gray", release_from_quarantine: "green", scrap: "red", send_to_vendor: "purple" };
 
 export default function StockTransfer() {
   const { hasPermission } = usePermission();
@@ -31,7 +32,7 @@ export default function StockTransfer() {
     { name: "Transfer No.", value: "transferNumber", render: (row) => row.transferNumber || "-" },
     { name: "Purpose", value: "purpose", render: (row) => pill(row.purpose) },
     { name: "From", render: (row) => <Text fontSize="sm">{row.fromLocationName || row.fromLocation?.fullName || "—"}</Text> },
-    { name: "To", render: (row) => <Text fontSize="sm">{row.toLocationName || row.toLocation?.fullName || (row.purpose === "scrap" ? "Scrap" : "—")}</Text> },
+    { name: "To", render: (row) => <Text fontSize="sm">{row.toLocationName || row.toLocation?.fullName || row.toVendor?.supplierName || (row.purpose === "scrap" ? "Scrap" : "—")}</Text> },
     { name: "Items", render: (row) => <>{row.items?.length || 0} {(row.items?.length || 0) === 1 ? "line" : "lines"}</> },
     { name: "Date", value: "transferDate", render: (row) => formatDate(row.transferDate) },
     { name: "Status", value: "transferStatus", render: (row) => <StatusIndicator docType="stockTransfer" doc={row} /> },

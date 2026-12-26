@@ -118,8 +118,10 @@ export class DocumentPdfService {
     const number = (head?.number as string | null | undefined) ?? po.number;
     // Delivered to the PO's own plant (its address), not the head office's letterhead
     const [plant] = await ctx.tx.select({ name: plants.name, address: plants.address }).from(plants).where(eq(plants.id, po.plantId)).limit(1);
+    // Or straight to a tooling vendor (deliver-to.ts), at its address
+    const vendor = (version ? head?.deliverTo : po.deliverTo) as { name: string; address: string | null; city: string | null; pincode: string | null; phone: string | null } | null | undefined;
     const content = await poPdf({
-      deliverTo: plant?.address ? { name: `${profile.letterhead.name} (${plant.name})`, address: plant.address.replace(/\s*\n\s*/g, ', ') } : null,
+      deliverTo: vendor ? { name: vendor.name, address: [vendor.address?.replace(/\s*\n\s*/g, ', '), vendor.city, vendor.pincode, vendor.phone].filter(Boolean).join(', ') || null } : plant?.address ? { name: `${profile.letterhead.name} (${plant.name})`, address: plant.address.replace(/\s*\n\s*/g, ', ') } : null,
       company: profile.letterhead, logo: await this.profiles.logo(ctx, profile.logoFileId), timeZone: profile.timeZone,
       number, draft, date: version?.sentAt ?? po.sentAt ?? doc.createdAt, supplier,
       deliveryDate: version ? (head?.deliveryDate as string | null) ?? null : po.deliveryDate,

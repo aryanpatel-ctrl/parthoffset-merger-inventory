@@ -28,7 +28,7 @@ const WORDS = {
   // The one display-words map's (common/display-words.ts), so the forms and the downloads say the same
   itemType: DISPLAY_WORDS.itemType as Record<string, string>,
   adjustmentType: DISPLAY_WORDS.adjustmentType as Record<string, string>,
-  transferPurpose: { putaway: 'Putaway (receiving bin → storage)', transfer: 'Transfer between bins', release_from_quarantine: 'Release from quarantine', scrap: 'Scrap (write off)' } as Record<string, string>,
+  transferPurpose: { putaway: 'Putaway (receiving bin → storage)', transfer: 'Transfer between bins', release_from_quarantine: 'Release from quarantine', scrap: 'Scrap (write off)', send_to_vendor: 'Send to vendor (tool blanks)' } as Record<string, string>,
   // A planning policy's choices (the rest read as their codes: Common stock, Periodic …)
   planning: { job_specific: 'Job-specific', lot_for_lot: 'Lot for lot (only the gap)', min_max: 'Min-Max (fill to the Max)' } as Record<string, string>,
 };

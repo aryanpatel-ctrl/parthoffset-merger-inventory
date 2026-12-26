@@ -556,6 +556,12 @@ export const VENDOR_STOCK = {
   emboss: { label: 'Emboss block blanks', piece: 'block' },
 } as const satisfies Record<StepKind, { label: string; piece: string }>;
 
+/** Which stock of ours at a vendor, checked */
+export const vendorStockKindOf = (v: unknown): StepKind => {
+  if (typeof v !== 'string' || !Object.hasOwn(VENDOR_STOCK, v)) throw new DomainError(`Choose what it is: ${Object.values(VENDOR_STOCK).map((k) => k.label.toLowerCase()).join(', ')}`, 422);
+  return v as StepKind;
+};
+
 export const QC_FAULTS = { vendor: 'The vendor\'s mistake', ours: 'Our mistake' } as const;
 export type QcFault = keyof typeof QC_FAULTS;
 

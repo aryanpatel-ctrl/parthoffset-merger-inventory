@@ -1967,7 +1967,16 @@ describe('the Work Order made once from an approved Job Plan, with its process o
     await qc({ kind: 'lot', entryNo: 1, accepted: 600 * R - 5, held: 5, holdReason: 'edges to check' });
     await qc({ kind: 'lot', entryNo: 2, accepted: 20 * R });
     expect((await inT((ctx) => jw().get(ctx, draft.id))).closeWhy).toBe('QC first: 5 held (entry 1)');
-    await qc({ kind: 'recheck', entryNo: 1, from: 'held', accepted: 5 });
+    // Rejected of what the job worker sent back: the order waits until QC decides it, as in house
+    await qc({ kind: 'recheck', entryNo: 1, from: 'held', rejected: 5 });
+    expect((await inT((ctx) => jw().get(ctx, draft.id))).closeWhy).toMatch(/5 rejected wait for a decision \(entry 1\)/);
+    const decide = (input: Record<string, unknown>) => inT((ctx) => floor().decide(ctx, wo.id, op3.seq, { entryNo: 1, cause: 'JOB_WORKER', ...input }));
+    const lost = await decide({ sorted: 3, scrap: 2 });
+    expect([lost.qc.totals.accepted, lost.qc.totals.scrapped, lost.qc.totals.rejected]).toEqual([620 * R - 2, 2, 0]);
+    // Only what is good goes on; the decision was a mistake: cancelled, all five sorted good
+    expect((await inT((ctx) => floor().console(ctx, wo.id, op3.seq))).qc.totals.accepted).toBe(620 * R - 2);
+    await inT((ctx) => floor().cancelDecision(ctx, wo.id, op3.seq, lost.qc.decisions[0].id, 'looked again, all fine'));
+    expect((await decide({ sorted: 5 })).qc.totals.accepted).toBe(620 * R);
     const closed = await inT((ctx) => jw().close(ctx, draft.id, { note: 'all back' }));
     expect([closed.status, closed.outside, closed.closeWhy, closed.receipts.map((x) => x.qc?.word)]).toEqual(['closed', 0, 'It is closed', [`${600 * R} accepted`, `${20 * R} accepted`]]);
     expect(await refusal(inT((ctx) => floor().cancelEntry(ctx, wo.id, op3.seq, 1, 'counted twice')))).toBe(`Entry 1 came back on ${sent.number}, which is closed: it stays`);

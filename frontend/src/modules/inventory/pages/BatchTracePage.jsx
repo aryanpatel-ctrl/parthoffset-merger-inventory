@@ -30,7 +30,7 @@ const traceUrl = (itemType, ref, batch) => `${TRACE}?${new URLSearchParams({ ite
 // What happened to the stock, in words
 const KIND = {
   receipt: "Received", opening: "Opening stock", production: "Made in production", from_batch: "Moved from batch", back_from_job: "Back from a job",
-  count_more: "Counted more", issue: "Issued (net of returns)", to_job: "Issued to a job", to_supplier: "Returned to the supplier", scrap: "Scrapped",
+  count_more: "Counted more", issue: "Issued (net of returns)", to_job: "Issued to a job", to_supplier: "Returned to the supplier", to_vendor: "Sent to a tooling vendor", scrap: "Scrapped",
   delivery: "Delivered", to_batch: "Moved into batch", count_less: "Counted less",
 };
 const kindOf = (l) => (l.kind === "to_batch" && l.document?.type === "GRN" && l.otherStockType === "blocked" ? "Rejected at QC into batch" : KIND[l.kind] || l.kind);

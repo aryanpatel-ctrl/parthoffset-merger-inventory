@@ -73,6 +73,8 @@ export const MOVEMENT_TYPES: Record<string, MovementType> = {
   receipt_count_more: { label: 'Counted at receipt (more)', direction: 'in', needsRate: false, fromDocument: true, sap: 'catch weight', quantityOnly: true },
   receipt_count_less: { label: 'Counted at receipt (less)', direction: 'out', needsRate: false, fromDocument: true, sap: 'catch weight', quantityOnly: true },
   transfer: { label: 'Transfer', direction: 'transfer', needsRate: false, fromDocument: false, sap: '311 / 321 / 344', direct: true },
+  // Our blanks to a tooling vendor (owner 2026-12-26): out of our stock into the count kept at the vendor (VendorStockHooks)
+  to_tool_vendor: { label: 'Sent to a tooling vendor', direction: 'out', needsRate: false, fromDocument: true, sap: '541 (tooling)' },
   // Manufacturing (M0g; their documents from M2: material issue and return, production entries, job work, final QC,
   // dispatch), each posted only by its document
   issue_to_job: {

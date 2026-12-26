@@ -264,8 +264,8 @@ export const processStepQc = pgTable('process_step_qc', {
 /**
  * Our stock kept at a tooling vendor (owner 2026-12-26), per kind: blank printing plates, blank coating plates, die
  * boards, foil and emboss block blanks. Each move signed: added (we bought or sent them), counted (the count put right,
- * with why), used (a step's pieces, at its send; a remake of our mistake) and returned (a step cancelled or its use
- * changed). The balance is the sum. A vendor with none added for a kind keeps no count of ours for it
+ * with why), used (a step's pieces, at its send; a remake of our mistake), returned (a step cancelled or its use
+ * changed) and taken_back (the document that put it there was cancelled). The balance is the sum. A vendor with none added for a kind keeps no count of ours for it
  */
 export const vendorToolStockMoves = pgTable('vendor_tool_stock_moves', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -275,6 +275,8 @@ export const vendorToolStockMoves = pgTable('vendor_tool_stock_moves', {
   quantity: integer('quantity').notNull(),
   what: text('what').notNull(),
   stepId: uuid('step_id'),
+  // The document that put it there or took it back (0351): a stock transfer to the vendor, the GRN of a PO delivered there
+  docId: uuid('doc_id'),
   note: text('note'),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -283,9 +285,12 @@ export const vendorToolStockMoves = pgTable('vendor_tool_stock_moves', {
   index('vendor_tool_stock_moves_vendor').on(t.tenantId, t.supplierId, t.kind),
   index('vendor_tool_stock_moves_step').on(t.tenantId, t.stepId),
   check('vendor_tool_stock_moves_kind', sql`${t.kind} in ('printing_plate', 'coating_plate', 'die_drawing', 'foils', 'emboss')`),
-  check('vendor_tool_stock_moves_what', sql`${t.what} in ('added', 'counted', 'used', 'returned')`),
-  check('vendor_tool_stock_moves_quantity', sql`${t.quantity} <> 0 and (${t.what} not in ('added', 'returned') or ${t.quantity} > 0) and (${t.what} <> 'used' or ${t.quantity} < 0)`),
+  check('vendor_tool_stock_moves_what', sql`${t.what} in ('added', 'counted', 'used', 'returned', 'taken_back')`),
+  check('vendor_tool_stock_moves_quantity', sql`${t.quantity} <> 0 and (${t.what} not in ('added', 'returned') or ${t.quantity} > 0) and (${t.what} not in ('used', 'taken_back') or ${t.quantity} < 0)`),
   check('vendor_tool_stock_moves_step', sql`(${t.what} in ('used', 'returned')) = (${t.stepId} is not null)`),
+  check('vendor_tool_stock_moves_doc', sql`(${t.what} <> 'taken_back' or ${t.docId} is not null) and (${t.docId} is null or ${t.what} in ('added', 'taken_back'))`),
+  foreignKey({ name: 'vendor_tool_stock_moves_doc_fk', columns: [t.tenantId, t.docId], foreignColumns: [documents.tenantId, documents.id] }),
+  index('vendor_tool_stock_moves_doc_fk_idx').on(t.tenantId, t.docId),
   check('vendor_tool_stock_moves_note', sql`${t.note} is null or length(${t.note}) <= 500`),
   foreignKey({ name: 'vendor_tool_stock_moves_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
   foreignKey({ name: 'vendor_tool_stock_moves_step_fk', columns: [t.tenantId, t.stepId], foreignColumns: [processSteps.tenantId, processSteps.id] }),

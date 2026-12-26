@@ -10,6 +10,8 @@ import { formatDate } from "../../../../shared/doc";
 import { getTodayForInput } from "../../../../utils/dateHelpers";
 import { amendedFromOf, docUrlOf, viewUrlOf } from "../../utils/docLifecycle";
 import PoSupplierSelect from "./PoSupplierSelect";
+import PoDeliverTo from "./PoDeliverTo";
+import { vendorStockLabel } from "../../../../shared/vendorStock";
 
 const idOf = (v) => String((v && typeof v === "object" ? v._id : v) || "");
 const link = (to, label) => <Link as={RouterLink} to={to} textDecoration="underline">{label}</Link>;
@@ -91,6 +93,11 @@ export function poFieldColumns({ po, editor, labelOf, options, onAddSupplier }) 
       {
         name: "expectedDeliveryDate", label: "Expected delivery", required: true, editable: can(), type: "date",
         value: form.expectedDeliveryDate, display: formatDate(po.expectedDeliveryDate), min: getTodayForInput(),
+      },
+      {
+        name: "deliverToVendor", label: "Deliver to", editable: can(), type: "custom",
+        display: po.deliverToVendor ? `${po.deliverToVendor.supplierName} (${vendorStockLabel(po.deliverToKind)})` : "Our store",
+        render: () => <PoDeliverTo vendor={idOf(form.deliverToVendor)} kind={form.deliverToKind} saved={po.deliverToVendor} onChange={(v) => editor.setForm((prev) => ({ ...prev, ...v }))} />,
       },
       // The supplier's promise (from its confirmation), only once there is one
       { name: "confirmedDeliveryDate", label: "Promised by supplier", editable: false, hideEmpty: true, value: formatDate(po.confirmedDeliveryDate) },

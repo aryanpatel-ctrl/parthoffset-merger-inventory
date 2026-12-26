@@ -40,6 +40,8 @@ import { OrderInput, OrdersService } from '../src/modules/sales/orders.service';
 import { SobInput, SobService } from '../src/modules/sales/sob.service';
 import { legacyId } from '../src/compat/compat-ids';
 import { extraPlatesIn } from '../src/modules/process-steps/domain/process-step-rules';
+import { StockLedgerService } from '../src/modules/stock/stock-ledger.service';
+import { StockTransferService } from '../src/modules/stock/stock-transfer.service';
 import { startApp } from './helpers';
 
 /** These sheets have no imposed PDF: completed with the reason, their inks estimated from the sheets (JobSheetService.complete) */
@@ -1155,7 +1157,7 @@ describe('one flow Details > Sent > Received > QC > Ready, and our stock at the 
   test('500 blank plates at the vendor; a job of 4 leaves 496; a plate rejected at QC: the vendor\'s mistake keeps 496, ours makes 495; Ready once all pass; extras, a count, a cancel and a short stock', async () => {
     // The setting on: a new tool would wait To inspect; its QC is that inspection, so it is Ready once passed
     await inT((ctx) => app.get(SettingsService).set(ctx, 'tools.received_inspection', true));
-    await inT((ctx) => stock().add(ctx, { supplierId: t.ajanta, kind: 'printing_plate', quantity: 500, note: 'CTP plates bought, kept at Ajanta' }));
+    await inT((ctx) => stock().addByHand(ctx, { supplierId: t.ajanta, kind: 'printing_plate', quantity: 500, note: 'CTP plates bought, kept at Ajanta' }));
     expect(await balance()).toBe(500);
     const plate = await one((await plan([{ artworkId: (await order()).aw, ups: 4, productionQty: 10000 }])).id, 'printing_plate');
     expect([plate.stage, plate.qc.state, plate.vendorStock]).toEqual([1, null, { label: 'Blank printing plates', tracked: false, balance: 0, usedHere: 0, supplierName: null }]);
@@ -1210,6 +1212,46 @@ describe('one flow Details > Sent > Received > QC > Ready, and our stock at the 
     // Its Received taken back after the check: the check goes with it, its plate out of use
     const back = await inT((ctx) => steps().undoDone(ctx, plate.id, 'counted wrong, not all in'));
     expect([back.stage, back.qc.state, back.qc.checks.at(-1)?.cancelledAt !== null, back.toolId]).toEqual([2, null, true, null]);
+  });
+
+  test('sent from our store to its end, a plate and a die: the store goes down, the job uses its pieces, received, QC, Ready; what the vendor used stays used', async () => {
+    const store = (await inT((ctx) => app.get(OrgService).createStorageLocation(ctx, { plantId: t.ahd, code: 'MAIN', name: 'Main store' }))).id;
+    const inStore = (itemId: string) => inT(async (ctx) => (await app.get(StockLedgerService).balances(ctx, { itemId })).reduce((n, b) => n + b.quantity, 0));
+    const sendBlanks = (name: string, kind: string, supplierId: string, have: number, quantity: number) => inT(async (ctx) => {
+      const item = await app.get(ItemsService).create(ctx, { itemType: 'other', name, stockUom: 'Nos' });
+      await app.get(StockLedgerService).post(ctx, { lines: [{ movementType: 'opening', itemId: item.id, storageLocationId: store, batch: 'B1', quantity: have, uom: 'Nos', rate: 100 }] });
+      const trf = await app.get(StockTransferService).create(ctx, { purpose: 'send_to_vendor', toSupplierId: supplierId, vendorStockKind: kind, lines: [{ itemId: item.id, storageLocationId: store, batch: 'B1', quantity }] });
+      await app.get(StockTransferService).submit(ctx, trf.id);
+      return { itemId: item.id, trf };
+    });
+    const plates = await sendBlanks('Blank CTP plate', 'printing_plate', t.ajanta, 600, 500);
+    const boards = await sendBlanks('Die board', 'die_drawing', t.shiv, 30, 20);
+    expect([await inStore(plates.itemId), await balance(), await inStore(boards.itemId), await balance(t.shiv, 'die_drawing')]).toEqual([100, 500, 10, 20]);
+    const sheet = await plan([{ artworkId: (await fullOrder()).aw, ups: 6, productionQty: 10000 }]);
+    // The plate: its pieces out of ours at the vendor; one rejected, the vendor's mistake, changes nothing of ours
+    const plate = await one(sheet.id, 'printing_plate');
+    await send(plate.id);
+    const used = (await get(plate.id)).vendorStock.usedHere;
+    expect([used > 0, await balance()]).toEqual([true, 500 - used]);
+    await inT((ctx) => steps().markDone(ctx, plate.id, {}));
+    await qc(plate.id, { rejected: 1, fault: 'vendor', note: 'Plate scratched' });
+    expect(await balance()).toBe(500 - used);
+    const readyPlate = await receivedOk(plate.id);
+    expect([readyPlate.stage, readyPlate.qc.state, readyPlate.toolId !== null, await balance()]).toEqual([6, 'passed', true, 500 - used]);
+    // The die: one board; its drawing approved, the die received; rejected, our mistake, takes another board
+    const die = await one(sheet.id, 'die_drawing');
+    const sent = await inT((ctx) => steps().send(ctx, die.id, { supplierId: t.shiv, sendToVendor: false, emailRecipients: { sendToManual: true, manualEmail: 'hetnpatel2004+prepress-parthoffset-in@gmail.com' }, fileUrl: 'https://files.example/die.pdf' }));
+    expect(await balance(t.shiv, 'die_drawing')).toBe(19);
+    await respond(tokenOf(sent.links, 'manual'));
+    await inT((ctx) => steps().review(ctx, die.id, { action: 'Approved' }));
+    await inT((ctx) => steps().markDone(ctx, die.id, {}));
+    await qc(die.id, { passed: 0, rejected: 1, fault: 'ours', note: 'We gave the wrong size' });
+    expect(await balance(t.shiv, 'die_drawing')).toBe(18);
+    const readyDie = await receivedOk(die.id);
+    expect([readyDie.stage, readyDie.qc.state, readyDie.toolId !== null, await balance(t.shiv, 'die_drawing')]).toEqual([6, 'passed', true, 18]);
+    // Used: neither send is cancelled any more, and our store is as it was
+    for (const x of [plates, boards]) expect(await refusal(inT((ctx) => app.get(StockTransferService).cancel(ctx, x.trf.id, 'sent by mistake')))).toMatch(/can't be cancelled/);
+    expect([await inStore(plates.itemId), await inStore(boards.itemId)]).toEqual([100, 10]);
   });
 
   test('a die drawing: the designer approves the drawing, then the die is received and checked as every tool; foils received by its form waits for QC; over the screens: the QC and Stock at vendors, with their rights', async () => {

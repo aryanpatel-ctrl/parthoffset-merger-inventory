@@ -42,6 +42,7 @@ import { useQuery } from "@tanstack/react-query";
 import { supplierTermsService, purchaseOrderService, materialRequisitionService, inventorySettingsService } from "../../../api/services/inventoryModule.service";
 import { supplierService } from "../../../api/services/master.service";
 import useInventoryEnums from "../hooks/useInventoryEnums";
+import PoDeliverTo from "../components/po/PoDeliverTo";
 import { useFormSubmit } from "../../../hooks/useFormSubmit";
 import { useRemoteSearch, mergeById } from "../../../hooks/useRemoteSearch";
 import { StepBar, DocumentInfoCard, POSummaryBox, PoSupplierPanel, ActivityTimeline, ShortCloseDialog, DeliveryScheduleEditor, SendPoDialog } from "../components";
@@ -172,6 +173,8 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
     // The factory's starting terms (setting purchasing.default_payment_terms), filled once the settings load
     paymentTerms: "",
     deliveryAddress: "",
+    deliverToVendor: "",
+    deliverToKind: "",
     modeOfTransport: "",
     supplierGstNo: "",
     supplierAddress: "",
@@ -227,6 +230,8 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
     expectedDeliveryDate: { type: "date" },
     paymentTerms: { default: "" },
     deliveryAddress: { default: "" },
+    deliverToVendor: { type: "id" },
+    deliverToKind: { default: "" },
     modeOfTransport: { default: "" },
     supplierGstNo: { default: "" },
     supplierAddress: { default: "" },
@@ -787,6 +792,8 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
     return {
       ...data,
       items: validItems,
+      deliverToVendor: data.deliverToVendor || null,
+      deliverToKind: data.deliverToKind || null,
       // A cleared validity is "not set", never ""
       poValidity: data.poValidity === "" || data.poValidity === null || data.poValidity === undefined ? null : Number(data.poValidity),
       // No signatory chosen is "none", never an empty id
@@ -1221,6 +1228,11 @@ export default function PurchaseOrderForm({ id: propId, isReadOnly, onClose, onS
                   <option key={u._id} value={u._id}>{u.name}</option>
                 ))}
               </CustomSelect>
+            </FormControl>
+
+            <FormControl>
+              <CustomFormLabel>Deliver To</CustomFormLabel>
+              <PoDeliverTo vendor={formData.deliverToVendor} kind={formData.deliverToKind} saved={poData?.deliverToVendor} isReadOnly={isViewMode} onChange={(v) => setFormData((prev) => ({ ...prev, ...v }))} />
             </FormControl>
 
             <FormControl>

@@ -67,7 +67,7 @@ export const receivedExpiry = (at: string, input: { entered?: string | null; rec
 export const isHeld = (state: Pick<BatchState, 'status'> | null): boolean => state?.status === 'held' || state?.status === 'rejected';
 
 /** Movements a held (or rejected) batch never makes, besides an issue: its stock goes on to no work and no customer */
-const HELD_STOPS = ['to_job_worker', 'supply_to_job_worker', 'delivery', 'material_issue', 'repack_out'];
+const HELD_STOPS = ['to_job_worker', 'supply_to_job_worker', 'to_tool_vendor', 'delivery', 'material_issue', 'repack_out'];
 
 /** Why stock of this batch can't be used on that date, in words (null: it can) */
 export const unusableWhy = (itemName: string, state: BatchState | null, onDate: string): string | null => {

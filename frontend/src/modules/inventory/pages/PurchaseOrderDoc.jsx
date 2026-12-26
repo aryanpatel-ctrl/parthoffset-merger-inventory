@@ -17,6 +17,7 @@ import { ReasonDialog, StepBar, POSummaryBox, PoSupplierPanel, SendPoDialog, Sho
 import PoItemsGrid from "../components/po/PoItemsGrid";
 import usePoEditor from "../components/po/usePoEditor";
 import { poFieldColumns } from "../components/po/poFields";
+import { vendorStockLabel } from "../../../shared/vendorStock";
 import { poPayload, poToForm, supplierDetailsOf, validatePo } from "../components/po/poForm";
 import useStepView from "../hooks/useStepView";
 import { poPageStepsOf, STEP_PARAM } from "../utils/stepView.js";
@@ -559,6 +560,10 @@ export default function PurchaseOrderDoc({ preview = false } = {}) {
             <Text fontSize="sm" color="fg.muted">{po.poNumber} is not sent yet. Click Edit, then Send to supplier.</Text>
           ) : (
             <PoSupplierPanel po={po} onChanged={() => docQuery.query?.refetch?.()} showEdit={false} readOnly={!editing} workflowButtons={false} brief={["received", "closed"].includes(status)} />
+          )}
+          {/* Delivered straight to a tooling vendor, not our store */}
+          {po.deliverToVendor && (
+            <Text fontSize="sm" color="fg.default" mt={3} data-testid="po-delivered-to">Deliver to: {po.deliverToVendor.supplierName} ({vendorStockLabel(po.deliverToKind)})</Text>
           )}
         </FieldSection>
         {itemsSection}

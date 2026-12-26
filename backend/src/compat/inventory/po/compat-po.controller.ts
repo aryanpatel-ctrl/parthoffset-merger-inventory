@@ -358,6 +358,7 @@ export class CompatPoController {
       const made = await inOldWords(undefined, async () => this.direct.create(ctx, who, {
         supplierId, mrId: mrId ?? null, mrIds: moreMrs, plantId: mr ? undefined : (await defaultOrg(ctx)).plantId, deliveryDate: dayOf(body.expectedDeliveryDate) ?? undefined,
         modeOfTransport: (body.modeOfTransport as string) || null, paymentTerms: (body.paymentTerms as string) || undefined, discountPercent: body.discountPercent as number,
+        deliverToSupplierId: (await optionalIdIn(ctx.tx, suppliers, body.deliverToVendor, 'Vendor not found')) ?? null, deliverToKind: (body.deliverToKind as string) || null,
         freightCharges: body.freightCharges as number, packingCharges: body.packingCharges as number, otherCharges: body.otherCharges as number, remarks: (body.remarks as string) || null, lines: out,
       }));
       return this.full(ctx, made);
@@ -393,6 +394,11 @@ export class CompatPoController {
       const input: Record<string, unknown> = {};
       if (has('expectedDeliveryDate')) input.deliveryDate = dayOf(body.expectedDeliveryDate);
       if (has('modeOfTransport')) input.modeOfTransport = body.modeOfTransport || null;
+      // Delivered straight to a tooling vendor (its blanks), or back to our plant
+      if (has('deliverToVendor')) {
+        input.deliverToSupplierId = (await optionalIdIn(ctx.tx, suppliers, body.deliverToVendor, 'Vendor not found')) ?? null;
+        input.deliverToKind = input.deliverToSupplierId ? body.deliverToKind || null : null;
+      }
       if (has('remarks')) input.remarks = body.remarks ?? null;
       // Blank is 0; anything else is sent as it is, so a negative or a word is refused, never made 0
       for (const k of ['freightCharges', 'packingCharges', 'otherCharges']) if (has(k)) input[k] = body[k] === '' || body[k] === null ? 0 : Number(body[k]);

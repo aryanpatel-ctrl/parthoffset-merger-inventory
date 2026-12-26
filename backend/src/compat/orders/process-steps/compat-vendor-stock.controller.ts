@@ -20,8 +20,9 @@ type Doc = Record<string, unknown>;
 export class CompatVendorStockController {
   constructor(private readonly db: DbService, private readonly stock: VendorStockService) {}
 
+  /** Read too by whoever sends stock there: the Stock Transfer and Purchase Order forms' vendors */
   @Get()
-  @RequirePermission(['supplier_read', 'printingPlate_read', 'coatingPlate_read', 'dieDrawing_read', 'foils_read', 'emboss_read'])
+  @RequirePermission(['supplier_read', 'printingPlate_read', 'coatingPlate_read', 'dieDrawing_read', 'foils_read', 'emboss_read', 'stock_read', 'purchaseOrder_read'])
   async list(@Auth() who: Principal, @Query() query: Doc) {
     const data = await readAs(this.db, who, async (ctx) => ({
       rows: await this.stock.list(ctx, {
@@ -46,7 +47,7 @@ export class CompatVendorStockController {
   @HttpCode(200)
   async add(@Auth() who: Principal, @Body() body: Doc) {
     const b = body || {};
-    const data = await runAs(this.db, who, async (ctx) => this.stock.add(ctx, { ...b, supplierId: await platformId(ctx.tx, suppliers, String(b.supplierId ?? ''), 'Vendor not found') }));
+    const data = await runAs(this.db, who, async (ctx) => this.stock.addByHand(ctx, { ...b, supplierId: await platformId(ctx.tx, suppliers, String(b.supplierId ?? ''), 'Vendor not found') }));
     return oldOk(`${data.stockLabel} at ${data.supplierName}: ${data.balance}`, mongoIds(data));
   }
 

@@ -16,6 +16,7 @@ const MOVEMENT_LABELS = {
   qc_sample_destroyed: "QC sample used",
   scrap: "Scrapped",
   return_to_supplier: "Returned to supplier",
+  sent_to_vendor: "Sent to a tooling vendor",
   adjustment: "Adjustment",
   opening: "Opening balance",
   job_work_out: "Sent for job work",
