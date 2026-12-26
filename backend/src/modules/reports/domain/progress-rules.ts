@@ -82,7 +82,11 @@ export interface Trail {
   /** Pieces on no Job Sheet yet (and not closed by hand) */
   stillToPlan: number;
   /** Dispatch: built (a DSP document type exists) and, if so, when the order's dispatch was closed */
-  dispatch: { built: boolean; doneAt: Date | null; docs: TrailDoc[] };
+  dispatch: {
+    built: boolean; doneAt: Date | null; docs: TrailDoc[];
+    /** The challans that went, and (partly gone) what is still to go by batch (an order not in batches: one row, no batch) */
+    challans?: string[]; pending?: { batchNo: string; ordered: number; qty: number }[];
+  };
 }
 
 const latest = (dates: (Date | null)[]): Date | null => dates.reduce<Date | null>((m, d) => (d && (!m || d > m) ? d : m), null);
@@ -139,7 +143,7 @@ export const stagesOf = (t: Trail, today: string, localDate: (d: Date) => string
     else if (step > current.step) status = 'Pending';
     else if (step === 4 && !t.sheets.length) status = 'Not Generated';
     else if (step === 5 && t.sheets.some((x) => !t.cards.some((c) => c.sheetId === x.id))) status = 'Not Generated';
-    else if (step === 6) status = 'Pending Dispatch';
+    else if (step === 6) status = t.dispatch.docs.some((d) => d.status === 'dispatched') ? 'Partial' : 'Pending Dispatch';
     else status = 'In Progress';
     const days = startedOn ? (endedOn ? daysCounted(startedOn, endedOn) : step === current.step && !done ? daysCounted(startedOn, today) : null) : null;
     return {

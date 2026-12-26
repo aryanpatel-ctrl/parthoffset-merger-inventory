@@ -14,7 +14,8 @@ import { qualified } from '../../db/sql-helpers';
 import { categories, certificatesOfAnalysis, documents, items, paperTypes, processOptions, products, shippingLabels } from '../../db/schema';
 import { SOB } from '../sales/order-flow-hooks';
 import { SobService } from '../sales/sob.service';
-import { DispatchService, Scope } from './dispatch.service';
+import { DISPATCH_ORDERS_FROM, DispatchService, Scope } from './dispatch.service';
+import { packingTextOf } from './domain/coa-packing';
 
 /** The Certificate of Analysis's document type */
 export const COA = 'COA';
@@ -29,7 +30,7 @@ export const COA_UPDATE = 'coa_update';
 export const COA_DELETE = 'coa_delete';
 
 /** The specification rows the certificate prints, in its order (the old team's COA_SPEC_ROWS) */
-export const COA_SPEC_KEYS = ['dimension', 'paper', 'printingMethod', 'colour', 'pantone', 'coating', 'lamination', 'spotUv', 'foils', 'dieCut', 'emboss', 'pesting', 'backToBackPesting', 'windowPesting', 'binding'] as const;
+export const COA_SPEC_KEYS = ['dimension', 'paper', 'printingMethod', 'colour', 'pantone', 'coating', 'lamination', 'spotUv', 'foils', 'dieCut', 'dieCutEmboss', 'cutting', 'folding', 'emboss', 'pesting', 'backToBackPesting', 'windowPesting', 'binding'] as const;
 export type CoaSpecs = Record<(typeof COA_SPEC_KEYS)[number], string>;
 
 export interface CoaInput {
@@ -94,8 +95,8 @@ const LINE_STATUS: Record<string, string> = { open: 'Open', partial: 'Partial', 
  * Certificates of Analysis (the old team's screen, 2026-12-21): a dispatched product line's (or an SOB's) client, PO,
  * invoice, product, batch and quantity, and per specification row what the SOB asked (its size, paper, colours,
  * coatings, laminations, foils, emboss, pasting, binding), the finding and a remark. Made by a person (a button), never
- * on a dispatch by itself. One live certificate per SOB, product and batch: saving one of these again changes it (the
- * old team's "repeated downloads never duplicate"). Completed (saved) → cancelled with a reason
+ * on a dispatch by itself. One live certificate per dispatch, SOB, product and batch (0355; made before it goes: per
+ * SOB, product and batch): saving one of these again changes it (the old team's "repeated downloads never duplicate"). Completed (saved) → cancelled with a reason
  */
 @Injectable()
 export class CertificateOfAnalysisService {
@@ -184,6 +185,9 @@ export class CertificateOfAnalysisService {
       spotUv: frontBack(yes(sob.front?.spotUv), yes(sob.back?.spotUv), '-'),
       foils: frontBack(foilOf(sob.front), foilOf(sob.back), 'NO'),
       dieCut: sob.dieCut ? 'Yes' : '-',
+      dieCutEmboss: sob.dieCutEmboss ? 'Yes' : '-',
+      cutting: sob.cutting ? 'Yes' : '-',
+      folding: sob.folding ? 'Yes' : '-',
       emboss: sob.emboss ? (named(sob.embossTypeIds ?? [], names) || 'Yes') : 'NO',
       pesting: (sob.pestingId && names.get(sob.pestingId)) || 'NO',
       backToBackPesting: sob.backToBackPesting ? 'Yes' : '-',
@@ -198,11 +202,7 @@ export class CertificateOfAnalysisService {
         batchesAsked.length ? sql`lower(trim(coalesce(${shippingLabels.contact}, ''))) in ${batchesAsked.map((b) => b.toLowerCase())}` : sql`trim(coalesce(${shippingLabels.contact}, '')) = ''`);
     const labels = await ctx.tx.select({ packing: shippingLabels.packing, nos: shippingLabels.nos, bundle: shippingLabels.bundle, quantity: shippingLabels.quantity, boxes: shippingLabels.totalBoxes })
       .from(shippingLabels).where(and(eq(shippingLabels.status, 1), labelWhere)).orderBy(sql`${shippingLabels.createdAt} desc`);
-    const packings = new Map<string, string>();
-    for (const l of labels) {
-      const p = clean(l.packing) || (l.nos && l.bundle ? `${l.nos} Nos x ${l.bundle} Bundle` : '');
-      if (p && !packings.has(p.toLowerCase())) packings.set(p.toLowerCase(), p);
-    }
+    const packing = packingTextOf(labels);
     const labelQty = labels.reduce((t, l) => t + (l.quantity ?? 0), 0);
     const dispatchedQty = productLines.reduce((t, l) => t + l.dispatchQty, 0);
     const quantity = labelQty > 0 ? String(labelQty) : productLines.length ? `${dispatchedQty} PCS` : '-';
@@ -216,7 +216,7 @@ export class CertificateOfAnalysisService {
       clientName: o.clientName || '-', poNo: o.poNo || d?.poNo || '-', poDate: o.poDate ?? null, invoiceNo, date,
       productName: matched?.productName || o.productName || '-',
       batchNo: lineBatches.length ? lineBatches.join(', ') : clean(matched?.batchNo) || batchesAsked.join(', '),
-      quantity, packing: packings.size ? [...packings.values()].join('\n') : '-', totalShipper: labels.length ? String(labels.reduce((t, l) => t + l.boxes, 0)) : '-',
+      quantity, packing: packing || '-', totalShipper: labels.length ? String(labels.reduce((t, l) => t + l.boxes, 0)) : '-',
       specs,
     };
   }
@@ -243,7 +243,7 @@ export class CertificateOfAnalysisService {
     ], sql` and `);
     const rows = (await ctx.tx.execute<Record<string, unknown>>(sql`
       with g as (
-        select d.id as dispatch_id, dd.number as dispatch_no, (array_agg(dl.id order by dl.line_no))[1] as row_id, d.challan_no, d.challan_date, cl.name as client,
+        select d.id as dispatch_id, dd.number as dispatch_no, (array_agg(dl.id order by dl.line_no))[1] as row_id, d.challan_no, d.invoice_no, d.challan_date, cl.name as client,
           coalesce(nullif(max(o.po_no), ''), d.po_no) as po_no, dl.sob_id, max(sd.number) as sob_no, min(dl.product_name) as product_name,
           coalesce(string_agg(distinct nullif(trim(dl.batch_name), ''), ', '), '') as batch_no,
           sum(dl.ordered)::int as ordered, max(dl.produced)::int as produced, sum(dl.already_dispatched)::int as already_disp, sum(dl.quantity)::int as dispatch_qty,
@@ -254,7 +254,9 @@ export class CertificateOfAnalysisService {
         group by d.id, dd.number, cl.name, dl.sob_id, lower(dl.product_name)
       ), open as (
         select g.* from g where not exists (select 1 from certificates_of_analysis c where c.cancelled_at is null and c.sob_id = g.sob_id
-          and lower(c.product_name) = lower(g.product_name) and lower(c.batch_no) = lower(g.batch_no))
+          and lower(c.product_name) = lower(g.product_name) and lower(c.batch_no) = lower(g.batch_no)
+          -- This dispatch's own, or one made before it went whose invoice number is this dispatch's
+          and (c.dispatch_id = g.dispatch_id or (c.dispatch_id is null and lower(c.challan_no) in (lower(g.challan_no), lower(g.invoice_no)))))
       )
       select open.*, count(*) over ()::int as total from open order by created_at desc, challan_date desc, row_id limit ${query.limit} offset ${(query.page - 1) * query.limit}`)).rows;
     const total = rows.length ? Number(rows[0].total) : (query.page > 1 ? Number((await ctx.tx.execute<{ n: number }>(sql`
@@ -275,12 +277,14 @@ export class CertificateOfAnalysisService {
 
   /**
    * The SOBs a certificate may be made from before it goes (the old team's Create): not cancelled, with a completed
-   * Job Sheet; their client, product, PO, the order's batches and what the completed sheets produce
+   * Job Sheet; their client, product, PO, the order's batches and what the completed sheets produce. Those booked from
+   * the company's go-live day (setting dispatch.orders_from_date, as the Dispatch form's); none set: every one
    */
   async sobOptions(ctx: Ctx, query: { q?: string }, scope: Scope) {
     if (scope !== 'all' && !scope.companyIds.length && !scope.plantIds.length) return [];
     const q = clean(query.q);
     const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+    const from = (await this.settings.get<string | null>(ctx, DISPATCH_ORDERS_FROM)).value;
     const rows = (await ctx.tx.execute<Record<string, unknown>>(sql`
       select s.id, sd.number as sob_no, cl.name as client, p.name as product, o.po_no, o.po_date, s.created_at,
         coalesce((select string_agg(b.name, ', ' order by b.line_no) from order_batches b where b.order_id = o.id), '') as batch_no,
@@ -291,6 +295,7 @@ export class CertificateOfAnalysisService {
       where sd.status <> 'cancelled' and ${scopeSql(scope, sql`s.company_id`, sql`s.plant_id`)}
         and exists (select 1 from job_sheet_rows r join job_sheets js on js.id = r.sheet_id join documents jd on jd.id = js.id
           where r.sob_id = s.id and js.completed_at is not null and jd.status <> 'cancelled')
+        ${from && isDate(from) ? sql`and o.order_date >= ${from}` : sql``}
         ${q ? sql`and (sd.number ilike ${like} or cl.name ilike ${like} or p.name ilike ${like})` : sql``}
       order by s.created_at desc limit 1000`)).rows;
     return rows.map((r) => ({
@@ -306,15 +311,16 @@ export class CertificateOfAnalysisService {
     return row?.id ?? null;
   }
 
-  /** The live certificate of this SOB, product and batch, if any */
-  private async liveOf(ctx: Ctx, sobId: string, productName: string, batchNo: string) {
+  /** The live certificate of this SOB, product and batch on this dispatch (none: made before it went), if any */
+  private async liveOf(ctx: Ctx, sobId: string, productName: string, batchNo: string, dispatchId: string | null) {
     const [row] = await ctx.tx.select({ id: certificatesOfAnalysis.id }).from(certificatesOfAnalysis)
-      .where(and(eq(certificatesOfAnalysis.sobId, sobId), sql`lower(${certificatesOfAnalysis.productName}) = lower(${productName})`, sql`lower(${certificatesOfAnalysis.batchNo}) = lower(${batchNo})`, sql`${certificatesOfAnalysis.cancelledAt} is null`)).limit(1);
+      .where(and(eq(certificatesOfAnalysis.sobId, sobId), sql`lower(${certificatesOfAnalysis.productName}) = lower(${productName})`, sql`lower(${certificatesOfAnalysis.batchNo}) = lower(${batchNo})`,
+        sql`${certificatesOfAnalysis.dispatchId} is not distinct from ${dispatchId}::uuid`, sql`${certificatesOfAnalysis.cancelledAt} is null`)).limit(1);
     return row?.id ?? null;
   }
 
   /**
-   * A certificate saved: a new one, or (one of this SOB, product and batch is live) that one changed, as the old team's
+   * A certificate saved: a new one, or (one of this dispatch, SOB, product and batch is live) that one changed, as the old team's
    * save does. Its SOB not cancelled; from a dispatch, one that went with this SOB on it. `authorize` checks the right
    * (coa_create for a new one, coa_update for a change) at the SOB's company and plant
    */
@@ -337,9 +343,9 @@ export class CertificateOfAnalysisService {
     const values = {
       challanNo: optional(input.challanNo, 'The invoice number', 60), coaDate: dayOf(input.coaDate, 'The date'), quantity: optional(input.quantity, 'The quantity', 60), coaData: coaDataOf(input.coaData),
     };
-    // One at a time per SOB, product and batch: two saves of one never make two certificates
-    await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`coa:${ctx.tenantId}:${sob.id}:${productName.toLowerCase()}:${batchNo.toLowerCase()}`}, 0))`);
-    const live = await this.liveOf(ctx, sob.id, productName, batchNo);
+    // One at a time per dispatch, SOB, product and batch: two saves of one never make two certificates
+    await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`coa:${ctx.tenantId}:${sob.id}:${productName.toLowerCase()}:${batchNo.toLowerCase()}:${dispatchId ?? ''}`}, 0))`);
+    const live = await this.liveOf(ctx, sob.id, productName, batchNo, dispatchId);
     if (live) {
       authorize(org, COA_UPDATE);
       return { ...(await this.update(ctx, live, values)), saved: 'updated' as const };

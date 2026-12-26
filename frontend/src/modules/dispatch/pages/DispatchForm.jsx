@@ -1,10 +1,11 @@
-import { useQuery } from "@tanstack/react-query";
-//DispatchForm.jsx//
-
-import { getToday } from "../../../utils/dateUtils";
 import React, { useState, useMemo, useRef, useEffect, useCallback } from "react";
 import { Helmet } from "react-helmet";
 import { useNavigate } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
+import { getToday } from "../../../utils/dateUtils";
+import { useStyledToast as useToast } from "../../../hooks/useCustomToast";
+import { useMasterData } from "../../../Admin/context/MasterDataContext";
+import apiClient from "../../../api/client";
 import {
   Box,
   Flex,
@@ -22,25 +23,19 @@ import {
   TableContainer,
   IconButton,
   Badge,
-  SimpleGrid,
   Divider,
-  Image,
   Spinner,
   Button,
 } from "@chakra-ui/react";
-import { useStyledToast as useToast } from "../../../hooks/useCustomToast";
 import {
-  FiPlus,
   FiTrash2,
-  FiZoomIn,
   FiMaximize2,
   FiUploadCloud,
   FiFileText,
   FiTruck,
-  FiPackage,
-  FiCheckCircle,
   FiChevronLeft,
   FiChevronRight,
+  FiRefreshCw,
 } from "react-icons/fi";
 import { MdRotate90DegreesCw } from "react-icons/md";
 import FormLayout from "../../../Admin/layouts/FormLayout";
@@ -55,22 +50,259 @@ import {
   enrichLinesWithErpData,
   extractProductSearchKeywords,
   computeClientSimilarity,
-  checkProductWordsMatch,
+  compareProductNames,
   extractPackagingType,
   hasIncompatiblePackagingTypes,
   isBatchNameMatch,
-  normalizeProductNameForMatch,
   extractSizeTokens,
   isWordMatch,
-  PHARMA_PACKAGING_STOP_WORDS,
   extractDistinctBrandTokens,
   areBrandTokensMatching,
   extractPaperFormatTokens,
+  buildGenericTokenSet,
+  getBatchQty,
+  resolveSobBatch,
+  setErpVocabulary,
   setMasterVocabulary,
+  resolveErpClientName,
 } from "../utils/pdfChallanParser";
-import { useMasterData } from "../../../Admin/context/MasterDataContext";
-import apiClient from "../../../api/client";
-import { salesOrderBookingService, dispatchService, jobSheetService, orderReceivedService } from "../../../api/services";
+import {
+  salesOrderBookingService,
+  dispatchService,
+  jobSheetService,
+  orderReceivedService,
+  clientService,
+} from "../../../api/services";
+
+/* -------------------------------------------------------------------------- */
+/*  Config & small pure helpers                                               */
+/*  Everything below can be changed from .env (VITE_*) without touching code. */
+/* -------------------------------------------------------------------------- */
+
+const envNum = (value, fallback) => {
+  const n = Number(value);
+  return value !== undefined && value !== "" && Number.isFinite(n) ? n : fallback;
+};
+
+const MAX_FILES = envNum(import.meta.env?.VITE_DISPATCH_MAX_FILES, 5);
+
+// An SOB is only linked AUTOMATICALLY when THIS challan's dispatch quantity does not exceed the
+// SOB (or batch) ordered quantity by more than this fraction (0.1 = 10% extra is tolerated).
+// Earlier dispatches do not reject an SOB; they only show up as Prev Disp / Completed (Extra).
+// Dispatching LESS than ordered (partial dispatch) is always fine for EXACT name matches.
+// Manual picks are never blocked.
+const QTY_OVERRUN_TOLERANCE = envNum(import.meta.env?.VITE_QTY_OVERRUN_TOLERANCE, 0.1);
+
+// For NON-exact name matches the dispatch quantity must also not be far BELOW the ordered quantity.
+// 0.1 = within 10%. Set VITE_WEAK_MATCH_QTY_TOLERANCE=1 to switch this check off.
+const WEAK_MATCH_QTY_TOLERANCE = envNum(import.meta.env?.VITE_WEAK_MATCH_QTY_TOLERANCE, 0.1);
+
+// Unit of measure used when the challan does not state one
+const DEFAULT_UOM = import.meta.env?.VITE_DEFAULT_UOM || "Pcs";
+
+// Paging for "load everything" requests (so nothing is lost when the ERP grows)
+const PAGE_SIZE = envNum(import.meta.env?.VITE_PAGE_SIZE, 1000);
+const MAX_PAGES = envNum(import.meta.env?.VITE_MAX_PAGES, 30);
+
+const unwrapDocs = (res) => {
+  const cands = [
+    res?.data?.data?.docs,
+    res?.data?.docs,
+    res?.data?.data?.data,
+    res?.data?.data,
+    res?.data,
+    res?.docs,
+  ];
+  for (const c of cands) if (Array.isArray(c)) return c;
+  return [];
+};
+
+/**
+ * Loads ALL records of a service, page by page, instead of one request with a fixed limit.
+ * Stops when a page is empty, when the API ignores "page" (same first record again) or
+ * when MAX_PAGES is reached. Never throws: a failed request just ends the loop.
+ */
+const fetchAllPages = async (service, params = {}) => {
+  const all = [];
+  const seen = new Set();
+  let prevFirst = null;
+
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    let docs = [];
+    try {
+      docs = unwrapDocs(await service.getAll({ ...params, limit: PAGE_SIZE, page }));
+    } catch {
+      break;
+    }
+    if (docs.length === 0) break;
+
+    const first = docs[0]?._id || docs[0]?.sobNo || docs[0]?.challanNo || null;
+    if (page > 1 && first && first === prevFirst) break; // API ignores "page"
+    prevFirst = first;
+
+    let added = 0;
+    docs.forEach((d) => {
+      const k = d?._id || d?.sobNo || d?.challanNo;
+      if (k) {
+        if (seen.has(String(k))) return;
+        seen.add(String(k));
+      }
+      all.push(d);
+      added++;
+    });
+    if (added === 0) break;
+  }
+  return all;
+};
+
+// Registered client names from the ERP (unique)
+const clientNamesOf = (docs) =>
+  Array.from(new Set((docs || []).map((c) => String(c?.clientName || c?.name || "").trim()).filter(Boolean)));
+
+const cleanKey = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+
+const splitPoTokens = (raw) =>
+  String(raw || "")
+    .split(/[,;\/\s]+/)
+    .map((p) => p.trim())
+    .filter((p) => p.length >= 4 && !/^(?:po|pono|order|orderno)$/i.test(p));
+
+const sobProductNameOf = (sob) =>
+  sob?.product?.productName ||
+  sob?.productName ||
+  (Array.isArray(sob?.products)
+    ? sob.products.map((p) => p?.productName).filter(Boolean).join(" ")
+    : "") ||
+  "";
+
+const sobClientNameOf = (sob) =>
+  sob?.client?.clientName || sob?.clientName || (typeof sob?.client === "string" ? sob.client : "") || "";
+
+// Only batches that really have a name count as batches
+const namedBatchesOf = (sob) =>
+  (Array.isArray(sob?.batches) ? sob.batches : []).filter((b) => b && b.batchName);
+
+// Tolerant SOB lookup: exact match first, then "same after removing spaces / dashes / case"
+const findSobIn = (list, sobNo) => {
+  if (!sobNo || sobNo === "-") return undefined;
+  const arr = list || [];
+  const exact = arr.find((s) => s.sobNo === sobNo);
+  if (exact) return exact;
+  const key = cleanKey(sobNo);
+  return key ? arr.find((s) => cleanKey(s.sobNo) === key) : undefined;
+};
+
+// ONE rule for "is this SOB the same product as the challan line".
+// The parser's compareProductNames checks size (25gm/100gm), PACK (10x1x10 vs 1x10),
+// paper format (A/16), packaging type (box/insert/label), the significant words learned
+// from the ERP, and brand words together.
+const isSobNameCompatible = (lineName, sobName, client = "", generic = null) =>
+  compareProductNames(lineName, sobName, client, generic).compatible;
+
+// When several SOBs are compatible, prefer the ones whose product name is EXACTLY the same
+// ("Fevimax 10x1x10" beats "Fevimax LP 10x1x10"). Returns the list unchanged if none is exact.
+const preferExact = (list, lineName, client, generic) => {
+  if (!list || list.length < 2) return list || [];
+  const exact = list.filter(
+    (s) => compareProductNames(lineName, sobProductNameOf(s), client, generic).exact
+  );
+  return exact.length > 0 ? exact : list;
+};
+
+// Among several equally good SOBs, the one whose ordered quantity (its matching batch, or its
+// total / batch quantities) is closest to what this challan line dispatches.
+// Returns null when there is no quantity information or when two SOBs are equally close.
+const pickClosestByQty = (list, l) => {
+  const disp = Number(l.dispatchQty) || 0;
+  if (!list || list.length < 2 || disp <= 0) return null;
+  const scored = list
+    .map((sob) => {
+      const batches = namedBatchesOf(sob);
+      const mb = l.batchNo ? resolveSobBatch(batches, l.batchNo) : null;
+      const qtys = (
+        mb ? [getBatchQty(mb)] : [Number(sob.totalQuantity) || 0, ...batches.map(getBatchQty)]
+      ).filter((q) => q > 0);
+      if (qtys.length === 0) return { sob, diff: Infinity };
+      return { sob, diff: Math.min(...qtys.map((q) => Math.abs(q - disp) / Math.max(q, disp))) };
+    })
+    .sort((a, b) => a.diff - b.diff);
+  if (!Number.isFinite(scored[0].diff)) return null;
+  if (scored[1].diff === scored[0].diff) return null;
+  return scored[0].sob;
+};
+
+const computeBalance = (ordered, already, dispatchQty) => {
+  const ord = Number(ordered) || 0;
+  const total = (Number(already) || 0) + (Number(dispatchQty) || 0);
+  const isOverrun = ord > 0 && total > ord;
+  const balance = isOverrun ? total - ord : Math.max(0, ord - total);
+  return { balance, isOverrun };
+};
+
+const lineStatusOf = (ordered, already, dispatchQty) => {
+  const ord = Number(ordered) || 0;
+  const alr = Number(already) || 0;
+  const disp = Number(dispatchQty) || 0;
+  // Nothing ordered / no matching SOB batch yet: it must not be reported as "Completed"
+  if (ord <= 0) return "Open";
+  const total = alr + disp;
+  if (total > ord) return "Completed (Extra)";
+  if (total === ord && (disp > 0 || alr > 0)) return "Completed";
+  const bal = Math.max(0, ord - total);
+  if (disp > 0 && bal > 0) return "Partial";
+  return "Open";
+};
+
+// Parses dates in ISO, UTC and DD/MM/YYYY formats
+const parseFlexibleDate = (val) => {
+  if (!val) return null;
+  if (val instanceof Date) return isNaN(val.getTime()) ? null : val;
+  const s = String(val).trim();
+  const dmy = s.match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})/);
+  if (dmy) return new Date(parseInt(dmy[3], 10), parseInt(dmy[2], 10) - 1, parseInt(dmy[1], 10));
+  const ymd = s.match(/^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})/);
+  if (ymd) return new Date(parseInt(ymd[1], 10), parseInt(ymd[2], 10) - 1, parseInt(ymd[3], 10));
+  const d = new Date(s);
+  return isNaN(d.getTime()) ? null : d;
+};
+
+// Default empty structure for any challan
+const createEmptyFileData = () => ({
+  headerData: {
+    challanNo: "",
+    challanDate: getToday(),
+    dispatchType: "",
+    client: "",
+    poNo: "",
+    shipToAddress: "",
+    transporter: "",
+    lrDocketNo: "",
+    vehicleNo: "",
+    eWayBillNo: "",
+  },
+  lines: [],
+  boxesCount: 0,
+  grossWeight: 0,
+  declaredTotalQty: 0,
+  parseWarnings: [],
+});
+
+// A line with every SOB-derived number removed
+const clearSobLink = (l) => ({
+  ...l,
+  sobLine: "",
+  sobProductName: "",
+  jobCardNo: "",
+  ordered: 0,
+  balance: 0,
+  alreadyDisp: 0,
+  batchWarning: "",
+  source: "From Challan",
+  isAutoMatched: false,
+});
+
+// A field to check against the challan: orange, its reason on hover
+const ORANGE = { borderRadius: "md", boxShadow: "0 0 0 2px #F6AD55" };
 
 export default function DispatchForm() {
   // Owner 2026-11-21: the challan reader leaves the masters' category and finish names out of brand matching
@@ -78,72 +310,97 @@ export default function DispatchForm() {
   useEffect(() => {
     setMasterVocabulary(["categories", "coatings", "laminations", "pestings", "bindings"].flatMap((k) => (masterGet(k) || []).map((x) => x?.name || x?.categoryName)));
   }, [masterGet]);
-  const navigate = useNavigate();
-  const toast = useToast();
-  const fileInputRef = useRef(null);
-
-  // Parsing state
-  const [isParsing, setIsParsing] = useState(false);
-  const [parsingProgress, setParsingProgress] = useState("");
-
-  // Available SOBs from ERP for dynamic selection
-  const [availableSobs, setAvailableSobs] = useState([]);
-  const [isLoadingSobs, setIsLoadingSobs] = useState(false);
-
-  const [existingDispatches, setExistingDispatches] = useState([]);
-
-  const orDateMapRef = useRef(new Map());
-
-  // The orders offered: those booked from the company's go-live day (setting dispatch.orders_from_date; owner 2026-11-22:
-  // was a typed 1 Sep 2026 and SOB / OR number cut-offs); none set: every order
-  const { data: formSettings } = useQuery({
+  // The orders offered: those booked from the company's go-live day (setting dispatch.orders_from_date); none set: every order
+  const { data: formSettings, isLoading: settingsLoading } = useQuery({
     queryKey: ["order-form-settings"],
     queryFn: async ({ signal }) => (await apiClient.get("/inventory/settings/order-form", { signal }))?.data ?? null,
     staleTime: 10 * 60 * 1000,
     meta: { silent: true },
   });
   const ordersFrom = formSettings?.dispatchOrdersFrom ?? null;
-  const CUTOFF_SEPT_1_2026 = useMemo(() => {
-    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ordersFrom || "");
-    return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 0, 0, 0, 0).getTime() : null;
-  }, [ordersFrom]);
+  const CUTOFF_MS = useMemo(() => parseFlexibleDate(ordersFrom)?.getTime() ?? null, [ordersFrom]);
+  const navigate = useNavigate();
+  const toast = useToast();
+  const fileInputRef = useRef(null);
 
-  // Helper to parse dates supporting ISO, UTC, and DD/MM/YYYY formats
-  const parseFlexibleDate = useCallback((val) => {
-    if (!val) return null;
-    if (val instanceof Date) return isNaN(val.getTime()) ? null : val;
-    const s = String(val).trim();
-    const dmyMatch = s.match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})/);
-    if (dmyMatch) {
-      const day = parseInt(dmyMatch[1], 10);
-      const month = parseInt(dmyMatch[2], 10) - 1;
-      const year = parseInt(dmyMatch[3], 10);
-      return new Date(year, month, day);
-    }
-    const ymdMatch = s.match(/^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})/);
-    if (ymdMatch) {
-      const year = parseInt(ymdMatch[1], 10);
-      const month = parseInt(ymdMatch[2], 10) - 1;
-      const day = parseInt(ymdMatch[3], 10);
-      return new Date(year, month, day);
-    }
-    const d = new Date(s);
-    return isNaN(d.getTime()) ? null : d;
+  // Parsing / matching state
+  const [isParsing, setIsParsing] = useState(false);
+  const [parsingProgress, setParsingProgress] = useState("");
+  const [isRematching, setIsRematching] = useState(false);
+
+  // SOBs and dispatches from the ERP
+  const [availableSobs, setAvailableSobs] = useState([]);
+  const [isLoadingSobs, setIsLoadingSobs] = useState(false);
+  const [existingDispatches, setExistingDispatches] = useState([]);
+
+  const orDateMapRef = useRef(new Map());
+  const erpClientNamesRef = useRef([]); // registered ERP client names
+
+  // Draft files and their data
+  const [draftFiles, setDraftFiles] = useState([]);
+  const [selectedFileId, setSelectedFileId] = useState(null);
+  const [fileDataMap, setFileDataMap] = useState({});
+  const [manualData, setManualData] = useState(createEmptyFileData());
+  const [errors, setErrors] = useState({});
+  const [isSaving, setIsSaving] = useState(false);
+  const [previewRotation, setPreviewRotation] = useState(0);
+
+  // Refs that always hold the latest state (used inside async handlers)
+  const availableSobsRef = useRef([]);
+  const existingDispatchesRef = useRef([]);
+  const draftFilesRef = useRef([]);
+  const fileDataMapRef = useRef({});
+  const manualDataRef = useRef(manualData);
+  const resolvedKeyRef = useRef({}); // fileId -> "client|po" last matched against the ERP
+
+  // Challan number whose own saved copy (if any) must not count as "previous dispatch"
+  const resolveChallanRef = useRef(""); // set while a challan is being matched
+  const activeChallanRef = useRef(""); // challan shown in the form
+
+  availableSobsRef.current = availableSobs;
+  existingDispatchesRef.current = existingDispatches;
+  draftFilesRef.current = draftFiles;
+  fileDataMapRef.current = fileDataMap;
+  manualDataRef.current = manualData;
+
+  // Generic words learned from the ERP (packaging vocabulary shared by many clients)
+  const genericTokens = useMemo(() => buildGenericTokenSet(availableSobs), [availableSobs]);
+  const genericTokensRef = useRef(genericTokens);
+  genericTokensRef.current = genericTokens;
+
+  // Teach the matcher which words distinguish products in YOUR ERP (kept in sync with the SOB list)
+  useEffect(() => {
+    setErpVocabulary(availableSobs);
+  }, [availableSobs]);
+
+  // Release the PDF preview URLs when the page is closed
+  useEffect(() => {
+    return () => {
+      draftFilesRef.current.forEach((f) => {
+        if (f?.url) URL.revokeObjectURL(f.url);
+      });
+    };
   }, []);
 
-  const isSobOnOrAfterSept1 = useCallback((sob) => {
+  // A new file starts un-rotated
+  useEffect(() => {
+    setPreviewRotation(0);
+  }, [selectedFileId]);
+
+  /* ------------------------------------------------------------------------ */
+  /*  SOB date range (configurable; no hard-coded SOB / OR numbers any more)  */
+  /* ------------------------------------------------------------------------ */
+  const isSobInRange = useCallback((sob) => {
     if (!sob) return false;
+    if (!CUTOFF_MS) return true;
 
     const orderNo = sob.orderNo || sob.orderReceivedId?.orderNo || "";
     const cleanOrderNo = orderNo ? String(orderNo).trim().toUpperCase() : "";
     const cleanSobNo = sob.sobNo ? String(sob.sobNo).trim().toUpperCase() : "";
-
-
     const orId =
       (typeof sob.orderReceivedId === "object" ? sob.orderReceivedId?._id : sob.orderReceivedId) ||
       (typeof sob.orderReceived === "object" ? sob.orderReceived?._id : sob.orderReceived);
 
-    // Strictly prioritize genuine booking/order dates (never createdAt database timestamp)
     const rawDate =
       sob.date ||
       sob.bookingDate ||
@@ -154,39 +411,28 @@ export default function DispatchForm() {
       sob.orderReceivedId?.date ||
       sob.orderReceived?.date;
 
-    // No go-live day set: every order is offered
-    if (CUTOFF_SEPT_1_2026 === null) return true;
-    if (!rawDate) return false;
-
+    // Unknown date: show it instead of silently hiding it
+    if (!rawDate) return true;
     const parsed = parseFlexibleDate(rawDate);
-    if (!parsed) return false;
-    return parsed.getTime() >= CUTOFF_SEPT_1_2026;
-  }, [parseFlexibleDate, CUTOFF_SEPT_1_2026]);
+    if (!parsed) return true;
+    return parsed.getTime() >= CUTOFF_MS;
+  }, [CUTOFF_MS]);
 
+  // Initial load (paged, so no record is lost when the lists grow beyond one request)
   useEffect(() => {
+    if (settingsLoading) return undefined;
     let isMounted = true;
-    const fetchSobs = async () => {
+    const load = async () => {
       setIsLoadingSobs(true);
       try {
-        const [sobRes, dispRes, orRes] = await Promise.all([
-          salesOrderBookingService.getAll({ limit: 5000 }).catch(() => ({})),
-          dispatchService.getAll({ limit: 1000 }).catch(() => ({})),
-          orderReceivedService.getAll({ limit: 5000 }).catch(() => ({})),
+        const [sobDocs, dispDocs, orDocs, clientDocs] = await Promise.all([
+          fetchAllPages(salesOrderBookingService),
+          fetchAllPages(dispatchService),
+          CUTOFF_MS ? fetchAllPages(orderReceivedService) : Promise.resolve([]),
+          fetchAllPages(clientService),
         ]);
+        erpClientNamesRef.current = clientNamesOf(clientDocs);
 
-        const extractDocs = (res) => {
-          if (!res) return [];
-          const d = res?.data;
-          if (Array.isArray(d)) return d;
-          if (Array.isArray(d?.data?.data)) return d.data.data;
-          if (Array.isArray(d?.data?.docs)) return d.data.docs;
-          if (Array.isArray(d?.data)) return d.data;
-          if (Array.isArray(d?.docs)) return d.docs;
-          if (Array.isArray(res?.docs)) return res.docs;
-          return [];
-        };
-
-        const orDocs = extractDocs(orRes);
         orDateMapRef.current.clear();
         orDocs.forEach((item) => {
           const raw = item.date || item.orderDate;
@@ -195,125 +441,136 @@ export default function DispatchForm() {
           if (item.sobNo && raw) orDateMapRef.current.set(String(item.sobNo).trim().toUpperCase(), raw);
         });
 
-        const sobDocs = extractDocs(sobRes);
         if (isMounted) {
-          setAvailableSobs(sobDocs.filter(isSobOnOrAfterSept1));
-        }
-
-        const dispDocs = extractDocs(dispRes);
-        if (isMounted) {
+          setAvailableSobs(sobDocs.filter(isSobInRange));
           setExistingDispatches(dispDocs);
         }
       } catch (err) {
         console.warn("Could not fetch available SOBs/dispatches:", err);
       } finally {
-        if (isMounted) {
-          setIsLoadingSobs(false);
-        }
+        if (isMounted) setIsLoadingSobs(false);
       }
     };
-    fetchSobs();
+    load();
     return () => {
       isMounted = false;
     };
+  }, [isSobInRange, CUTOFF_MS, settingsLoading]);
+
+  /* ------------------------------------------------------------------------ */
+  /*  Previously dispatched quantity (database + earlier challans in session) */
+  /* ------------------------------------------------------------------------ */
+  const getPreviouslyDispatchedQty = useCallback(
+    (sobNo, batchNo, excludeChallanNo = null, sessionLines = []) => {
+      if (!sobNo) return 0;
+      const cleanSob = String(sobNo).trim().toLowerCase();
+      const cleanBatch = batchNo && String(batchNo).trim() !== "-" ? String(batchNo).trim() : "";
+      const batchOk = (lineBatch) => {
+        if (!cleanBatch) return true; // no batch given: count the whole SOB
+        // A line kept with no batch is of an order not in batches: all of it went for this SOB (2026-11-26)
+        if (!lineBatch) return true;
+        return (
+          isBatchNameMatch(lineBatch, cleanBatch) ||
+          String(lineBatch).trim().toLowerCase() === cleanBatch.toLowerCase()
+        );
+      };
+
+      // The same challan already saved in the ERP is not a "previous" dispatch of itself
+      const skipNo = String(excludeChallanNo || resolveChallanRef.current || activeChallanRef.current || "")
+        .trim()
+        .toLowerCase();
+
+      let total = 0;
+      existingDispatchesRef.current.forEach((disp) => {
+        if (skipNo && (disp.challanNo || "").trim().toLowerCase() === skipNo) {
+          return;
+        }
+        (disp.lines || []).forEach((line) => {
+          if ((line.sobNo || "").trim().toLowerCase() !== cleanSob) return;
+          if (batchOk(line.batchNo)) total += Number(line.dispatchQty) || 0;
+        });
+      });
+
+      (sessionLines || []).forEach((line) => {
+        if (String(line.sobLine || "").trim().toLowerCase() !== cleanSob) return;
+        if (batchOk(line.batchNo)) total += Number(line.dispatchQty) || 0;
+      });
+
+      return total;
+    },
+    []
+  );
+
+  // Lines of the challans uploaded BEFORE this one (they count as "previous dispatch")
+  const getSessionLinesBefore = useCallback((fileId) => {
+    if (!fileId) return [];
+    const order = draftFilesRef.current.map((f) => f.id);
+    const idx = order.indexOf(fileId);
+    if (idx <= 0) return [];
+    return order.slice(0, idx).flatMap((id) => fileDataMapRef.current[id]?.lines || []);
   }, []);
 
-  // Helper to calculate total previously dispatched quantity for a product/batch
-  const getPreviouslyDispatchedQty = (sobNo, batchNo, excludeChallanNo = null) => {
-    if (!sobNo) return 0;
-    const cleanSob = String(sobNo).trim().toLowerCase();
-    const cleanBatch = batchNo ? String(batchNo).trim().toLowerCase() : "";
+  // Does this line's dispatch quantity fit the SOB (or its matching batch)?
+  // It must be within +/- QTY_OVERRUN_TOLERANCE (10%) of the ordered quantity, for exact and
+  // non-exact name matches alike. Otherwise the SOB is NOT linked automatically; it stays in the
+  // dropdown and the user can still pick it manually.
+  const qtyFitsSob = useCallback(
+    (l, sob, sessionLines, ctx = {}) => {
+      const disp = Number(l.dispatchQty) || 0;
+      if (!sob || disp <= 0) return { ok: true };
 
-    let total = 0;
-    existingDispatches.forEach((disp) => {
-      if (
-        excludeChallanNo &&
-        (disp.challanNo || "").trim().toLowerCase() === String(excludeChallanNo).trim().toLowerCase()
-      ) {
-        return;
-      }
-      (disp.lines || []).forEach((line) => {
-        const lSob = (line.sobNo || "").trim().toLowerCase();
-        if (lSob !== cleanSob) return;
+      const batches = namedBatchesOf(sob);
+      const mb = resolveSobBatch(batches, l.batchNo);
+      const usable = (
+        mb ? [getBatchQty(mb)] : [Number(sob.totalQuantity) || 0, ...batches.map(getBatchQty)]
+      ).filter((q) => q > 0);
 
-        if (cleanBatch && line.batchNo) {
-          const lBatch = String(line.batchNo).trim().toLowerCase();
-          if (lBatch === cleanBatch) {
-            total += Number(line.dispatchQty) || 0;
-          }
-        } else {
-          // A line kept with no batch is of an order not in batches: all of it went for this SOB (2026-11-26: a challan's
-          // B.No. made the earlier 6,000 read "Prev Disp 0", balance 6,940 instead of 940)
-          total += Number(line.dispatchQty) || 0;
-        }
-      });
-    });
-    return total;
-  };
+      if (usable.length === 0) return { ok: true, ordered: 0 }; // nothing to compare with
 
-  // Uploaded draft files - starts empty with zero static data
-  const [draftFiles, setDraftFiles] = useState([]);
-  const [selectedFileId, setSelectedFileId] = useState(null);
-
-  const selectedFile = useMemo(() => {
-    return draftFiles.find((f) => f.id === selectedFileId) || null;
-  }, [draftFiles, selectedFileId]);
-
-  const selectedFileIndex = useMemo(() => {
-    return draftFiles.findIndex((f) => f.id === selectedFileId);
-  }, [draftFiles, selectedFileId]);
-
-  // Document preview controls state
-  const [previewRotation, setPreviewRotation] = useState(0);
-
-  const handleRotate = () => {
-    setPreviewRotation((prev) => (prev + 90) % 360);
-  };
-
-  const handleFullView = () => {
-    if (selectedFile?.url) {
-      window.open(selectedFile.url, "_blank");
-    }
-  };
-
-  // Default empty structure for any challan
-  const createEmptyFileData = () => ({
-    headerData: {
-      challanNo: "",
-      challanDate: getToday(),
-      dispatchType: "",
-      client: "",
-      poNo: "",
-      shipToAddress: "",
-      transporter: "",
-      lrDocketNo: "",
-      vehicleNo: "",
-      eWayBillNo: "",
+      // +/- QTY_OVERRUN_TOLERANCE (0.1 = 10%) around the ordered quantity
+      const within = (q) => Math.abs(disp - q) <= q * QTY_OVERRUN_TOLERANCE;
+      return { ok: usable.some(within), ordered: usable[0] };
     },
-    lines: [],
-    boxesCount: 0,
-    grossWeight: 0,
-  });
+    []
+  );
 
-  // State map storing parsed/edited data for each uploaded file ID: { [fileId]: { headerData, lines, boxesCount, grossWeight } }
-  const [fileDataMap, setFileDataMap] = useState({});
+  // Part of an order going: fewer pieces than ordered of EXACTLY this product. Its SOB is kept when its PO is on the
+  // challan, or when it is the only SOB of that product (a part delivery is often far below the ordered quantity)
+  const isPartOf = useCallback(
+    (l, sob, sobs, poClean, { client = "", generic = null } = {}) => {
+      const disp = Number(l.dispatchQty) || 0;
+      const exact = (x) => compareProductNames(l.productName, sobProductNameOf(x), client, generic).exact;
+      if (!sob || disp <= 0 || !exact(sob)) return false;
+      const mb = resolveSobBatch(namedBatchesOf(sob), l.batchNo);
+      const ordered = mb ? getBatchQty(mb) : Number(sob.totalQuantity) || 0;
+      if (disp > ordered) return false;
+      const sPo = cleanKey(sob.poNo);
+      if (sPo && poClean.includes(sPo)) return true;
+      return sobs.filter(exact).length === 1;
+    },
+    []
+  );
 
-  // Fallback state if user enters data without uploading any file
-  const [manualData, setManualData] = useState(createEmptyFileData());
+  /* ------------------------------------------------------------------------ */
+  /*  Active data (selected file or manual entry)                              */
+  /* ------------------------------------------------------------------------ */
+  const selectedFile = useMemo(
+    () => draftFiles.find((f) => f.id === selectedFileId) || null,
+    [draftFiles, selectedFileId]
+  );
+  const selectedFileIndex = useMemo(
+    () => draftFiles.findIndex((f) => f.id === selectedFileId),
+    [draftFiles, selectedFileId]
+  );
 
-  const [errors, setErrors] = useState({});
-
-  // Active data derived from the currently selected file or manual entry
   const activeData = useMemo(() => {
-    if (selectedFileId && fileDataMap[selectedFileId]) {
-      return fileDataMap[selectedFileId];
-    }
+    if (selectedFileId && fileDataMap[selectedFileId]) return fileDataMap[selectedFileId];
     return manualData;
   }, [selectedFileId, fileDataMap, manualData]);
 
   const headerData = activeData.headerData;
-  // The Delivery challan series (report 2026-12-01 item 16): the number it gives next (the challan's placeholder), whether a
-  // number may still be typed (setting dispatch.challan_number_typed) and whether this user may go beyond the over-delivery allowance
+  // The Delivery challan series: the number it gives next, whether a number may be typed (setting dispatch.challan_number_typed)
+  // and whether this user may go beyond the over-delivery allowance
   const { data: challanSeries } = useQuery({
     queryKey: ["dispatch-next-challan", headerData?.challanDate || ""],
     queryFn: async ({ signal }) => (await apiClient.get(`/dispatch/next-challan${headerData?.challanDate ? `?challanDate=${encodeURIComponent(headerData.challanDate)}` : ""}`, { signal }))?.data ?? null,
@@ -328,315 +585,572 @@ export default function DispatchForm() {
   useEffect(() => {
     for (const sob of sobsOnLines ? sobsOnLines.split("|") : []) {
       if (fgLots[sob]) continue;
-      apiClient.get(`/dispatch/fg-lots?sobNo=${encodeURIComponent(sob)}`).then((res) => setFgLots((m) => ({ ...m, [sob]: res.data || [] }))).catch(() => setFgLots((m) => ({ ...m, [sob]: [] })));
+      apiClient
+        .get(`/dispatch/fg-lots?sobNo=${encodeURIComponent(sob)}`)
+        .then((res) => setFgLots((m) => ({ ...m, [sob]: res.data || [] })))
+        .catch(() => setFgLots((m) => ({ ...m, [sob]: [] })));
     }
   }, [sobsOnLines]); // eslint-disable-line react-hooks/exhaustive-deps
-  const boxesCount = activeData.boxesCount;
-  const grossWeight = activeData.grossWeight;
+  activeChallanRef.current = headerData.challanNo || "";
 
-  // Dynamic fetch when headerData.poNo changes or is populated from challan
-  useEffect(() => {
-    const rawPo = (headerData.poNo || "").trim();
-    if (!rawPo) return;
+  const updateActiveData = (updater) => {
+    if (selectedFileId) {
+      setFileDataMap((prev) => {
+        const current = prev[selectedFileId] || createEmptyFileData();
+        return { ...prev, [selectedFileId]: updater(current) };
+      });
+    } else {
+      setManualData((prev) => updater(prev));
+    }
+  };
 
-    const poTokens = rawPo
-      .split(/[,;\/\s]+/)
-      .map((p) => p.trim())
-      .filter((p) => p.length >= 4 && !/^(?:po|pono|order|orderno)$/i.test(p));
+  const handleRotate = () => setPreviewRotation((prev) => (prev + 90) % 360);
+  const handleFullView = () => {
+    if (selectedFile?.url) window.open(selectedFile.url, "_blank");
+  };
 
-    if (poTokens.length === 0) return;
+  /* ------------------------------------------------------------------------ */
+  /*  Applying an SOB to a line                                                */
+  /*                                                                           */
+  /*  Quantity rule:                                                           */
+  /*   - batch matched BY NAME   -> ordered = that batch's quantity            */
+  /*   - SOB has batches, none matches -> ordered = 0 + warning (user picks)   */
+  /*   - SOB has no batches      -> ordered = product (SOB) quantity           */
+  /*  (batches are the JOB SHEET batches of this SOB number)                   */
+  /* ------------------------------------------------------------------------ */
+  const applySobToLine = useCallback(
+    (l, sob, sessionLines, manual) => {
+      const sobProdName = sobProductNameOf(sob);
+      const batches = namedBatchesOf(sob);
 
-    let isMounted = true;
-    const fetchByPo = async () => {
+      const matchedBatch = resolveSobBatch(batches, l.batchNo);
+      const batchUnmatched = batches.length > 0 && !matchedBatch;
+      const newBatchNo = matchedBatch ? matchedBatch.batchName : l.batchNo;
+
+      const orderedQty = matchedBatch
+        ? getBatchQty(matchedBatch)
+        : batchUnmatched
+          ? 0
+          : Number(sob.totalQuantity) || 0;
+
+      const prevDisp = getPreviouslyDispatchedQty(sob.sobNo, newBatchNo, null, sessionLines);
+      const { balance, isOverrun } = computeBalance(orderedQty, prevDisp, l.dispatchQty);
+
+      return {
+        ...l,
+        sobLine: sob.sobNo,
+        fgBatch: l.sobLine === sob.sobNo ? l.fgBatch || "" : "",
+        productName: l.productName || sobProdName,
+        sobProductName: sobProdName,
+        batchNo: newBatchNo,
+        batchWarning: batchUnmatched
+          ? `Batch "${l.batchNo || "-"}" not found in this SOB - select the correct batch.`
+          : "",
+        ordered: orderedQty,
+        alreadyDisp: prevDisp,
+        balance,
+        isOverrun,
+        status: lineStatusOf(orderedQty, prevDisp, l.dispatchQty),
+        source: "From SOB",
+        manualSob: manual,
+        isAutoMatched: !manual,
+      };
+    },
+    [getPreviouslyDispatchedQty]
+  );
+
+  /* ------------------------------------------------------------------------ */
+  /*  ERP lookup + matching pipeline (used by upload AND by re-match)          */
+  /* ------------------------------------------------------------------------ */
+  const fetchErpContext = useCallback(
+    async (header, inputLines, onProgress) => {
+      const rawClient = String(header?.client || "").trim();
+
+      const poTokens = splitPoTokens(header?.poNo);
+      (inputLines || []).forEach((l) => {
+        splitPoTokens(l.poNo).forEach((t) => {
+          if (!poTokens.includes(t)) poTokens.push(t);
+        });
+      });
+
+      const productKeywords = [];
+      (inputLines || []).forEach((l) => {
+        extractProductSearchKeywords(l.productName).forEach((kw) => {
+          if (kw && kw.length >= 3 && !productKeywords.includes(kw)) productKeywords.push(kw);
+        });
+      });
+
+      const cleanClient = rawClient
+        .replace(/^(?:m[s\/]\.?|mr\.?|shree|shri|ms\.)\s*/i, "")
+        .replace(/\b(?:private\s*limited|pvt\s*\.?\s*ltd|limited|ltd|llp|inc|corp)\b/gi, " ")
+        .trim();
+      const clientTokens = cleanClient.split(/\s+/).filter((w) => w.length >= 3);
+      const primaryClientToken = clientTokens[0] || "";
+
+      const targetedSobs = [];
+      const targetedJobCards = [];
+
       try {
-        const promises = [];
-        poTokens.forEach((tok) => {
-          promises.push(
-            salesOrderBookingService
-              .getAll({ search: tok, limit: 100 })
-              .then((res) => res?.data?.data?.docs || res?.data?.docs || res?.data?.data || (Array.isArray(res?.data) ? res.data : []))
-              .catch(() => [])
+        if (onProgress) {
+          onProgress(
+            `Searching ERP for order records (${clientTokens.slice(0, 2).join(" ") || primaryClientToken || "Client"})...`
           );
-        });
+        }
+        const fetchPromises = [];
 
-        const results = await Promise.all(promises);
-        if (!isMounted) return;
-
-        const newSobs = [];
-        results.forEach((docs) => {
-          if (!Array.isArray(docs)) return;
-          docs.forEach((item) => {
-            if (item.sobNo && item.sobNo !== "-") {
-              newSobs.push(item);
+        let matchedClientId = null;
+        if (primaryClientToken) {
+          try {
+            const cRes = await clientService.getAll({ search: primaryClientToken, limit: 5 });
+            const cDocs = unwrapDocs(cRes);
+            if (cDocs.length > 0) {
+              const best =
+                cDocs.find((c) => computeClientSimilarity(rawClient, c.clientName || c.name)) || cDocs[0];
+              if (best && best._id) matchedClientId = best._id;
             }
-            const details = Array.isArray(item.artWorkDetails) && item.artWorkDetails.length > 0
-              ? item.artWorkDetails
-              : Array.isArray(item.jobCardNo?.artWorkDetails) && item.jobCardNo.artWorkDetails.length > 0
-              ? item.jobCardNo.artWorkDetails
-              : [];
-            details.forEach((d) => {
-              if (d.sobNo && d.sobNo !== "-") {
-                newSobs.push({
-                  _id: `jc_sob_${d.sobNo}`,
-                  sobNo: d.sobNo,
-                  orderNo: d.orderNo || item.orderNo || "",
-                  poNo: d.poNo || item.poNo || "",
-                  client: { clientName: d.clientName || item.clientName || (typeof item.client === "object" ? item.client?.clientName : null) || "" },
-                  clientName: d.clientName || item.clientName || (typeof item.client === "object" ? item.client?.clientName : null) || "",
-                  productName: d.productName || "",
-                  product: { productName: d.productName || "" },
-                  batches: (d.artWorkBatches || []).map((b) => ({
-                    batchName: b.batchName || "",
-                    qty: Number(b.orderQty || b.productionQty || 0),
-                  })),
-                  totalQuantity: Number(d.orderQuantity || d.productionQty || 0),
-                  createdAt: item.createdAt,
-                  date: item.date || item.jobCardDate,
-                });
-              }
-            });
-          });
-        });
-
-        if (newSobs.length > 0) {
-          const currentClientName = (headerData.client || "").trim();
-          const filteredByClient = currentClientName
-            ? newSobs.filter((s) => {
-                const sClient = s.clientName || s.client?.clientName || (typeof s.client === "string" ? s.client : "");
-                return !sClient || computeClientSimilarity(currentClientName, sClient);
-              })
-            : newSobs;
-
-          // STRICT CUTOFF: Only SOBs on or after 1st September 2026
-          const filteredNewSobs = filteredByClient.filter(isSobOnOrAfterSept1);
-
-          if (filteredNewSobs.length > 0) {
-            setAvailableSobs((prev) => {
-              const map = new Map();
-              (prev || []).filter(isSobOnOrAfterSept1).forEach((s) => {
-                if (s.sobNo) map.set(s.sobNo, s);
-              });
-              filteredNewSobs.forEach((s) => {
-                if (s.sobNo) map.set(s.sobNo, s);
-              });
-              return Array.from(map.values());
-            });
+          } catch {
+            /* client lookup is optional */
           }
         }
-      } catch (err) {
-        console.warn("Could not fetch SOBs by PO:", err);
-      }
-    };
 
-    fetchByPo();
-    return () => {
-      isMounted = false;
-    };
-  }, [headerData.poNo]);
+        const pushQuery = (type, promise) =>
+          fetchPromises.push(
+            promise.then((docs) => ({ type, docs })).catch(() => ({ type, docs: [] }))
+          );
+        const query = (service, params) =>
+          service.getAll(params).then((res) => unwrapDocs(res));
 
-  // Sort and prioritize SOBs matching current challan header (PO No and Client)
-  const sortedSobsForDropdown = useMemo(() => {
-    if (!availableSobs || availableSobs.length === 0) return [];
+        if (matchedClientId) {
+          // all SOBs of the matched client (paged: a big client is never cut off)
+          pushQuery("sob", fetchAllPages(salesOrderBookingService, { filter: JSON.stringify({ client: matchedClientId }) }));
+        }
 
-    const currentPo = (headerData.poNo || "")
-      .toLowerCase()
-      .replace(/[^a-z0-9]/g, "");
-    const currentClient = (headerData.client || "")
-      .toLowerCase()
-      .replace(/[^a-z0-9]/g, "");
+        if (primaryClientToken) {
+          pushQuery("js", query(jobSheetService, { search: primaryClientToken, limit: 150 }));
+          pushQuery("sob", query(salesOrderBookingService, { search: primaryClientToken, limit: 150 }));
+        }
 
-    const curTokens = (headerData.poNo || "")
-      .split(/[,;\/\s]+/)
-      .map((p) => p.toLowerCase().replace(/[^a-z0-9]/g, ""))
-      .filter((p) => p && p.length >= 4 && !/^(?:po|pono)$/i.test(p));
-
-    return [...availableSobs].sort((a, b) => {
-      const aPo = (a.poNo || "").toLowerCase().replace(/[^a-z0-9]/g, "");
-      const bPo = (b.poNo || "").toLowerCase().replace(/[^a-z0-9]/g, "");
-      const aClient = (a.client?.clientName || "").toLowerCase().replace(/[^a-z0-9]/g, "");
-      const bClient = (b.client?.clientName || "").toLowerCase().replace(/[^a-z0-9]/g, "");
-
-      const aPoValid = aPo && aPo.length >= 4 && !/^(?:po|pono)$/i.test(aPo);
-      const bPoValid = bPo && bPo.length >= 4 && !/^(?:po|pono)$/i.test(bPo);
-
-      const aPoMatch =
-        aPoValid && (
-          curTokens.some((tok) => aPo === tok || aPo.includes(tok) || (tok.includes(aPo) && aPo.length >= 6)) ||
-          (currentPo && (aPo === currentPo || aPo.includes(currentPo) || (currentPo.includes(aPo) && aPo.length >= 6)))
-        )
-          ? 1
-          : 0;
-      const bPoMatch =
-        bPoValid && (
-          curTokens.some((tok) => bPo === tok || bPo.includes(tok) || (tok.includes(bPo) && bPo.length >= 6)) ||
-          (currentPo && (bPo === currentPo || bPo.includes(currentPo) || (currentPo.includes(bPo) && bPo.length >= 6)))
-        )
-          ? 1
-          : 0;
-
-      const aClientMatch = currentClient && aClient && (aClient.includes(currentClient) || currentClient.includes(bClient)) ? 1 : 0;
-      const bClientMatch = currentClient && bClient && (bClient.includes(currentClient) || currentClient.includes(bClient)) ? 1 : 0;
-
-      const aScore = aPoMatch * 3 + aClientMatch;
-      const bScore = bPoMatch * 3 + bClientMatch;
-
-      return bScore - aScore;
-    });
-  }, [availableSobs, headerData.poNo, headerData.client]);
-
-  // Get filtered and prioritized SOBs for a specific line item:
-  // - Prioritizes SOBs matching the challan PO number (headerData.poNo)
-  // - Filters SOBs belonging to this client (headerData.client)
-  // - Matches distinct brand words (excluding client name)
-  const getSobsForLine = useCallback(
-    (line) => {
-      if (!availableSobs || availableSobs.length === 0) return [];
-
-      const currentClient = (headerData.client || "").trim();
-      const currentPo = (headerData.poNo || "").trim();
-      const poTokens = currentPo
-        .split(/[,;\/\s]+/)
-        .map((p) => p.toLowerCase().replace(/[^a-z0-9]/g, ""))
-        .filter((p) => p && p.length >= 4 && !/^(?:po|pono|order|orderno)$/i.test(p));
-
-      // 1. Mandatory Client Isolation:
-      // An SOB MUST belong to the client on the delivery challan.
-      // Other clients (e.g. Talod Food Products vs a Pharma client) must NEVER enter the pool!
-      let pool = availableSobs;
-      if (currentClient) {
-        const clientSobs = pool.filter((sob) => {
-          const sobClient =
-            sob.client?.clientName ||
-            sob.clientName ||
-            (typeof sob.client === "string" ? sob.client : "") ||
-            "";
-          if (!sobClient) return false;
-          return computeClientSimilarity(currentClient, sobClient);
+        poTokens.forEach((po) => {
+          pushQuery("sob", query(salesOrderBookingService, { search: po, limit: 50 }));
         });
-        if (clientSobs.length > 0) {
-          pool = clientSobs;
+
+        const searchFieldsJson = JSON.stringify(["product.productName", "products.productName", "sobNo", "poNo", "orderNo"]);
+        productKeywords.forEach((kw) => {
+          pushQuery("sob", query(salesOrderBookingService, { search: kw, searchFields: searchFieldsJson, limit: 50 }));
+        });
+
+        if (fetchPromises.length > 0) {
+          const results = await Promise.all(fetchPromises);
+          results.forEach((r) => {
+            if (r.type === "sob") targetedSobs.push(...r.docs);
+            if (r.type === "jc" || r.type === "js") targetedJobCards.push(...r.docs);
+          });
+        }
+      } catch (err) {
+        console.warn("Could not query ERP for targeted client/PO:", err);
+      }
+
+      // Fallback: nothing found -> active Job Sheets
+      if (targetedJobCards.length === 0) {
+        try {
+          const [jsRes] = await Promise.all([
+            jobSheetService.getAll({ limit: 100 }).catch(() => ({})),
+          ]);
+          targetedJobCards.push(...unwrapDocs(jsRes));
+        } catch (err) {
+          console.warn("Could not query active Job Sheets:", err);
         }
       }
 
-      // 2. Map SOBs and evaluate word similarity, packaging type, PO match, and nearby word relevance
+      // Merge with what we already have (dedupe)
+      const combinedMap = new Map();
+      (availableSobsRef.current || []).filter(isSobInRange).forEach((s) => {
+        const k = s._id || s.sobNo;
+        if (k) combinedMap.set(String(k), s);
+      });
+      targetedSobs.filter(isSobInRange).forEach((s) => {
+        const k = s._id || s.sobNo;
+        if (k) combinedMap.set(String(k), s);
+      });
+      const combinedSobList = Array.from(combinedMap.values());
+
+      // the matcher must know the full ERP vocabulary BEFORE it compares names
+      setErpVocabulary(combinedSobList);
+
+      if (combinedSobList.length > 0) {
+        availableSobsRef.current = combinedSobList;
+        setAvailableSobs(combinedSobList);
+      }
+
+      // Only Job Sheets whose SOB is inside the allowed range
+      const sobNoSet = new Set(combinedSobList.map((s) => s.sobNo));
+      const jobCards = targetedJobCards.filter((jc) => {
+        const details =
+          Array.isArray(jc.artWorkDetails) && jc.artWorkDetails.length > 0
+            ? jc.artWorkDetails
+            : Array.isArray(jc.jobCardNo?.artWorkDetails) && jc.jobCardNo.artWorkDetails.length > 0
+              ? jc.jobCardNo.artWorkDetails
+              : [];
+        return details.some((d) => d.sobNo && sobNoSet.has(d.sobNo));
+      });
+
+      return { sobs: combinedSobList, jobCards, poTokens };
+    },
+    [isSobInRange]
+  );
+
+  // Takes challan lines -> returns lines with SOB / batch / ordered / previous / balance filled in
+  const resolveLines = useCallback(
+    async (header, inputLines, sessionLines, { onProgress, preserveManual = false } = {}) => {
+      const { sobs, jobCards, poTokens } = await fetchErpContext(header, inputLines, onProgress);
+      if (!inputLines || inputLines.length === 0) return [];
+
+      // everything below is synchronous, so this value cannot leak into other handlers.
+      // try/finally guarantees the ref is always cleared, even if something throws.
+      resolveChallanRef.current = String(header?.challanNo || "");
+      try {
+        const generic = genericTokensRef.current;
+        const client = header?.client || "";
+        const qctx = { client, generic }; // context for the quantity / exact-name check
+        const poClean = poTokens.map(cleanKey);
+
+        // Lines that were picked by the user are never touched
+        const isLocked = (l) => preserveManual && l.manualSob;
+        const fresh = inputLines.map((l) => (isLocked(l) ? l : clearSobLink(l)));
+
+        let working = fresh;
+        if (sobs.length > 0 || jobCards.length > 0) {
+          const toEnrich = fresh.filter((l) => !isLocked(l));
+          const enriched = enrichLinesWithErpData(toEnrich, sobs, header, jobCards, { genericTokens: generic });
+          const enrichedMap = new Map((enriched || []).map((l) => [l.id, l]));
+          working = fresh
+            .filter((l) => isLocked(l) || enrichedMap.has(l.id))
+            .map((l) => (isLocked(l) ? l : enrichedMap.get(l.id)));
+        }
+
+        // Single candidate auto-assignment for lines that still have no SOB
+        working = working.map((l) => {
+          if (isLocked(l)) return l;
+          if (l.sobLine && l.sobLine !== "-") return l;
+          if (!l.productName || !l.productName.trim()) return l;
+
+          // same rule as the matcher: size + pack + paper format + packaging type + significant words + brand words
+          const matching = sobs.filter((sob) => {
+            const sobProdName = sobProductNameOf(sob);
+            if (!sobProdName) return false;
+            return isSobNameCompatible(l.productName, sobProdName, client, generic);
+          });
+
+          // when several SOBs fit, prefer the EXACT product name before PO / batch tie-breakers
+          const pool = preferExact(matching, l.productName, client, generic);
+
+          let chosen = null;
+          if (pool.length === 1) {
+            chosen = pool[0];
+          } else if (pool.length > 1) {
+            const linePo = [...poClean, ...splitPoTokens(l.poNo).map(cleanKey)];
+            const poMatches = pool.filter((sob) => {
+              const sPo = cleanKey(sob.poNo);
+              return sPo && linePo.some((tok) => sPo === tok || sPo.includes(tok) || tok.includes(sPo));
+            });
+            if (poMatches.length === 1) {
+              chosen = poMatches[0];
+            } else {
+              const batchMatches = pool.filter((sob) =>
+                namedBatchesOf(sob).some((b) => isBatchNameMatch(b.batchName, l.batchNo))
+              );
+              if (batchMatches.length === 1) {
+                chosen = batchMatches[0];
+              } else {
+                // still several SOBs with this exact name: the one whose quantity is nearest wins
+                const narrowed = batchMatches.length > 1 ? batchMatches : poMatches.length > 1 ? poMatches : pool;
+                chosen = pickClosestByQty(narrowed, l);
+              }
+            }
+          }
+
+          return chosen ? applySobToLine(l, chosen, sessionLines, false) : l;
+        });
+
+        // Final safety check: an automatic link is kept ONLY if the SOB's own product
+        // really is the same product as the challan line. Otherwise the link (and every
+        // number that came from it) is removed.
+        working = working.map((l) => {
+          if (isLocked(l)) return l;
+          if (!l.sobLine || l.sobLine === "-") return l;
+          const sob = findSobIn(sobs, l.sobLine);
+          const sobName = sobProductNameOf(sob) || l.sobProductName || "";
+          if (sobName && isSobNameCompatible(l.productName, sobName, client, generic)) return l;
+          return clearSobLink(l);
+        });
+
+        // Quantity check: if the dispatch quantity does not fit the linked SOB (far above it, or
+        // far below it for a non-exact name match), this is probably another SOB of the same
+        // product. Use the single SOB that fits, otherwise remove the link (the user can still
+        // pick one manually).
+        working = working.map((l) => {
+          if (isLocked(l) || !l.sobLine || l.sobLine === "-") return l;
+          const cur = findSobIn(sobs, l.sobLine);
+          if (!cur || qtyFitsSob(l, cur, sessionLines, qctx).ok || isPartOf(l, cur, sobs, poClean, qctx)) return l;
+
+          const alts = preferExact(
+            sobs.filter(
+              (s) =>
+                s.sobNo !== l.sobLine &&
+                isSobNameCompatible(l.productName, sobProductNameOf(s), client, generic) &&
+                qtyFitsSob(l, s, sessionLines, qctx).ok
+            ),
+            l.productName,
+            client,
+            generic
+          );
+          // an exact-name link is never replaced by a looser name
+          const curExact = compareProductNames(l.productName, sobProductNameOf(cur), client, generic).exact;
+          const altPool = curExact
+            ? alts.filter((s) => compareProductNames(l.productName, sobProductNameOf(s), client, generic).exact)
+            : alts;
+
+          let pick = null;
+          if (altPool.length === 1) {
+            pick = altPool[0];
+          } else if (altPool.length > 1) {
+            const byPo = altPool.filter((s) => {
+              const sPo = cleanKey(s.poNo);
+              return sPo && poClean.some((tok) => sPo === tok || sPo.includes(tok) || tok.includes(sPo));
+            });
+            pick = byPo.length === 1 ? byPo[0] : pickClosestByQty(byPo.length > 1 ? byPo : altPool, l);
+          }
+          if (pick) return applySobToLine(l, pick, sessionLines, false);
+
+          return clearSobLink(l);
+        });
+
+        // Previous dispatch (database + earlier challans of this session) and balance
+        const finalLines = working.map((l) => {
+          const prevDisp = getPreviouslyDispatchedQty(l.sobLine, l.batchNo, null, sessionLines);
+          const { balance, isOverrun } = computeBalance(l.ordered, prevDisp, l.dispatchQty);
+          return {
+            ...l,
+            isAutoMatched: Boolean(l.sobLine && l.sobLine !== "-") && !l.manualSob,
+            alreadyDisp: prevDisp,
+            balance,
+            isOverrun,
+            status: lineStatusOf(l.ordered, prevDisp, l.dispatchQty),
+          };
+        });
+        return finalLines;
+      } finally {
+        resolveChallanRef.current = "";
+      }
+    },
+    [fetchErpContext, applySobToLine, getPreviouslyDispatchedQty, qtyFitsSob, isPartOf]
+  );
+
+  /* ------------------------------------------------------------------------ */
+  /*  Re-match (button + automatic when Client / PO is edited)                 */
+  /* ------------------------------------------------------------------------ */
+  const handleRematch = useCallback(
+    async (fileId, { silent = false } = {}) => {
+      const data = fileId ? fileDataMapRef.current[fileId] : manualDataRef.current;
+      if (!data) return;
+
+      const key = `${(data.headerData.client || "").trim()}|${(data.headerData.poNo || "").trim()}`;
+      resolvedKeyRef.current[fileId || "__manual__"] = key;
+
+      setIsRematching(true);
+      try {
+        const session = getSessionLinesBefore(fileId);
+        const resolved = await resolveLines(data.headerData, data.lines || [], session, { preserveManual: true });
+        const map = new Map(resolved.map((l) => [l.id, l]));
+
+        const apply = (prev) => ({
+          ...prev,
+          lines: prev.lines.map((l) => {
+            const r = map.get(l.id);
+            if (!r) return l;
+            // keep whatever quantity the user has typed meanwhile
+            const merged = { ...r, dispatchQty: l.dispatchQty };
+            const { balance, isOverrun } = computeBalance(merged.ordered, merged.alreadyDisp, merged.dispatchQty);
+            return {
+              ...merged,
+              balance,
+              isOverrun,
+              status: lineStatusOf(merged.ordered, merged.alreadyDisp, merged.dispatchQty),
+            };
+          }),
+        });
+
+        if (fileId) {
+          setFileDataMap((prev) => (prev[fileId] ? { ...prev, [fileId]: apply(prev[fileId]) } : prev));
+        } else {
+          setManualData(apply);
+        }
+
+        if (!silent) {
+          toast({
+            title: "SOBs re-matched",
+            description: "Lines picked manually were kept as they are.",
+            status: "success",
+            duration: 2500,
+            isClosable: true,
+          });
+        }
+      } catch (err) {
+        console.warn("Re-match failed:", err);
+        if (!silent) {
+          toast({
+            title: "Could not re-match",
+            description: err?.message || "Please try again.",
+            status: "error",
+            duration: 3500,
+            isClosable: true,
+          });
+        }
+      } finally {
+        setIsRematching(false);
+      }
+    },
+    [getSessionLinesBefore, resolveLines, toast]
+  );
+
+  // When the user edits Client or PO No, match again (debounced)
+  useEffect(() => {
+    if (isParsing) return;
+    const rid = selectedFileId || "__manual__";
+    const client = (headerData.client || "").trim();
+    const po = (headerData.poNo || "").trim();
+    if (!client && !po) return;
+    if (resolvedKeyRef.current[rid] === `${client}|${po}`) return;
+
+    const timer = setTimeout(() => {
+      handleRematch(selectedFileId, { silent: true });
+    }, 700);
+    return () => clearTimeout(timer);
+  }, [headerData.client, headerData.poNo, selectedFileId, isParsing, handleRematch]);
+
+  /* ------------------------------------------------------------------------ */
+  /*  Dropdown options for each line                                           */
+  /*                                                                           */
+  /*  The line's current SOB is ALWAYS part of the list, and SOBs without a    */
+  /*  client name are accepted here exactly like in the matcher.               */
+  /*  The EXACT product-name match is ranked first (10x1x10 before 1x10).      */
+  /* ------------------------------------------------------------------------ */
+  const getSobsForLine = useCallback(
+    (line) => {
+      if (!availableSobs || availableSobs.length === 0) {
+        // Even without a loaded list, never hide the SOB the line is already linked to
+        if (line.sobLine && line.sobLine !== "-") {
+          return [
+            {
+              sobNo: line.sobLine,
+              productName: line.sobProductName || "",
+              label: line.sobProductName ? `${line.sobLine} — ${line.sobProductName}` : line.sobLine,
+              isSimilar: false,
+              isExact: false,
+              poMatches: false,
+              packagingTypeMatches: false,
+              relevanceScore: 9999,
+              sharedWordCount: 0,
+              qtyDiff: Infinity,
+              isSelected: true,
+              isDisabled: false,
+            },
+          ];
+        }
+        return [];
+      }
+
+      const currentClient = (headerData.client || "").trim();
+      const poTokens = (headerData.poNo || "")
+        .split(/[,;\/\s]+/)
+        .map(cleanKey)
+        .filter((p) => p && p.length >= 4 && !/^(?:po|pono|order|orderno)$/i.test(p));
+
+      let pool = availableSobs.filter(isSobInRange);
+      if (currentClient) {
+        const clientSobs = pool.filter((sob) => {
+          const sobClient = sobClientNameOf(sob);
+          // same rule as the matcher: an SOB without a client name is not excluded
+          if (!sobClient) return true;
+          return computeClientSimilarity(currentClient, sobClient);
+        });
+        if (clientSobs.length > 0) pool = clientSobs;
+      }
+
       const linePackagingType = extractPackagingType(line.productName);
       const lineSizes = extractSizeTokens(line.productName);
-      const lineBrandTokens = extractDistinctBrandTokens(line.productName, currentClient);
+      const lineBrandTokens = extractDistinctBrandTokens(line.productName, currentClient, genericTokens);
 
       const mapped = pool.map((sob) => {
-        const sobProdName =
-          sob.product?.productName ||
-          sob.productName ||
-          (Array.isArray(sob.products)
-            ? sob.products.map((p) => p?.productName).filter(Boolean).join(" ")
-            : "") ||
-          "";
+        const sobProdName = sobProductNameOf(sob);
 
         const sobPackagingType = extractPackagingType(sobProdName);
         const packagingTypeMatches = Boolean(
           linePackagingType && sobPackagingType && linePackagingType === sobPackagingType
         );
-        const packagingTypeConflicts = Boolean(
-          hasIncompatiblePackagingTypes(line.productName, sobProdName)
-        );
+        const packagingTypeConflicts = Boolean(hasIncompatiblePackagingTypes(line.productName, sobProdName));
 
-        const sobPo = (sob.poNo || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+        const sobPo = cleanKey(sob.poNo);
         const poMatches = Boolean(
           poTokens.length > 0 &&
-            sobPo &&
-            poTokens.some((tok) => sobPo === tok || sobPo.includes(tok) || tok.includes(sobPo))
-        );
-        const poConflicts = Boolean(
-          poTokens.length > 0 &&
-            sobPo &&
-            sobPo.length >= 4 &&
-            !poMatches
+          sobPo &&
+          poTokens.some((tok) => sobPo === tok || sobPo.includes(tok) || tok.includes(sobPo))
         );
 
-        const isSimilar =
-          checkProductWordsMatch(line.productName, sobProdName, currentClient) &&
-          !packagingTypeConflicts;
+        const cmp = compareProductNames(line.productName, sobProdName, currentClient, genericTokens);
+        const isSimilar = cmp.compatible && !packagingTypeConflicts;
+        const isExact = isSimilar && cmp.exact;
         const isCurrentlySelected = Boolean(line.sobLine && line.sobLine === sob.sobNo);
 
-        // Shared brand tokens (genuine brand names only; volume/size tokens like 30ml are strictly excluded)
-        const sobBrandTokens = extractDistinctBrandTokens(sobProdName, currentClient);
-
+        const sobBrandTokens = extractDistinctBrandTokens(sobProdName, currentClient, genericTokens);
         let sharedWordCount = 0;
         lineBrandTokens.forEach((lw) => {
-          if (sobBrandTokens.some((sw) => sw === lw || isWordMatch(lw, sw))) {
-            sharedWordCount++;
-          }
+          if (sobBrandTokens.some((sw) => sw === lw || isWordMatch(lw, sw))) sharedWordCount++;
         });
-
-        // Brand matching including compound tokens (e.g. ["madu", "vada"] vs ["meduvada"]) & transliteration
         if (areBrandTokensMatching(lineBrandTokens, sobBrandTokens)) {
           sharedWordCount = Math.max(sharedWordCount, 1);
         }
 
-        // Calculate proximity / relevance score ("most related only")
         let relevanceScore = 0;
-        if (isSimilar) relevanceScore += 1000;
-        if (poMatches) relevanceScore += 200;
-        if (isCurrentlySelected) relevanceScore += 500;
+        if (isCurrentlySelected) relevanceScore += 5000;
+        if (isSimilar) relevanceScore += 2000;
+        if (isExact) relevanceScore += 1000;
+        if (poMatches) relevanceScore += 500;
         relevanceScore += sharedWordCount * 100;
+        if (sharedWordCount > 0 && packagingTypeMatches) relevanceScore += 150;
 
-        // Packaging match ONLY adds score if the product actually shares brand words!
-        if (sharedWordCount > 0 && packagingTypeMatches) {
-          relevanceScore += 150;
-        }
-
-        // Size / strength match
         const sobSizes = extractSizeTokens(sobProdName);
         if (lineSizes.length > 0 && sobSizes.length > 0 && lineSizes.some((s) => sobSizes.includes(s))) {
           if (sharedWordCount > 0) relevanceScore += 150;
         }
 
-        // Format specifier match or penalty (e.g. A/16, A/4)
         const lineFormats = extractPaperFormatTokens(line.productName);
         const sobFormats = extractPaperFormatTokens(sobProdName);
         if (lineFormats.length > 0 && sobFormats.length > 0) {
-          if (lineFormats.some((f) => sobFormats.includes(f))) {
-            relevanceScore += 250;
-          } else {
-            relevanceScore -= 500;
-          }
-        } else if (lineFormats.length === 0 && sobFormats.length > 0) {
-          relevanceScore -= 200;
+          relevanceScore += lineFormats.some((f) => sobFormats.includes(f)) ? 250 : -500;
         }
 
-        // Nearby quantity match bonus:
         let qtyDiff = Infinity;
         const lineQty = Number(line.dispatchQty) || 0;
         if (lineQty > 0) {
-          const candidateQuantities = [Number(sob.totalQuantity) || 0];
-          if (Array.isArray(sob.batches)) {
-            sob.batches.forEach((b) => {
-              const bQty = Number(b.qty || b.orderQty) || 0;
-              if (bQty > 0) candidateQuantities.push(bQty);
-            });
-          }
-
-          const validCandidateQtys = candidateQuantities.filter((q) => q > 0);
-          if (validCandidateQtys.length > 0) {
-            let closestQty = validCandidateQtys[0];
-            validCandidateQtys.forEach((q) => {
+          const validQtys = [
+            Number(sob.totalQuantity) || 0,
+            ...(Array.isArray(sob.batches) ? sob.batches.map(getBatchQty) : []),
+          ].filter((q) => q > 0);
+          if (validQtys.length > 0) {
+            let closestQty = validQtys[0];
+            validQtys.forEach((q) => {
               const diff = Math.abs(q - lineQty);
               if (diff < qtyDiff) {
                 qtyDiff = diff;
                 closestQty = q;
               }
             });
-
             const percentDiff = closestQty > 0 ? qtyDiff / closestQty : 1;
-            if (qtyDiff === 0) {
-              relevanceScore += 300; // Exact quantity match
-            } else if (percentDiff <= 0.10) {
-              relevanceScore += 200; // Within 10%
-            } else if (percentDiff <= 0.25) {
-              relevanceScore += 100; // Within 25%
-            } else if (percentDiff <= 0.50) {
-              relevanceScore += 50;  // Within 50%
-            }
+            if (qtyDiff === 0) relevanceScore += 300;
+            else if (percentDiff <= 0.1) relevanceScore += 200;
+            else if (percentDiff <= 0.25) relevanceScore += 100;
+            else if (percentDiff <= 0.5) relevanceScore += 50;
           }
         }
 
@@ -645,10 +1159,9 @@ export default function DispatchForm() {
           productName: sobProdName,
           label: sobProdName ? `${sob.sobNo} — ${sobProdName}` : sob.sobNo,
           isSimilar,
+          isExact,
           poMatches,
-          poConflicts,
           packagingTypeMatches,
-          packagingTypeConflicts,
           relevanceScore,
           sharedWordCount,
           qtyDiff,
@@ -657,192 +1170,114 @@ export default function DispatchForm() {
         };
       });
 
-      // Disqualify any SOB with incompatible packaging (Box vs Insert vs Label have ZERO connection!)
-      const compatibleMapped = mapped.filter((m) => !m.packagingTypeConflicts);
-
-      const hasProductName = Boolean(line.productName && line.productName.trim());
-      const hasAnySimilar = compatibleMapped.some((m) => m.isSimilar);
-
-      let filtered = [];
-      if (!hasProductName) {
-        filtered = compatibleMapped;
-      } else {
-        // STRICT: If not a genuine brand/product match (isSimilar), SHOW NOTHING ("dont show dummy")!
-        filtered = compatibleMapped.filter((m) => m.isSimilar);
+      // The SOB the line is linked to must always be selectable, whatever the filters said
+      if (line.sobLine && line.sobLine !== "-" && !mapped.some((o) => o.sobNo === line.sobLine)) {
+        const cur = findSobIn(availableSobs, line.sobLine);
+        const curName = line.sobProductName || (cur ? sobProductNameOf(cur) : "");
+        mapped.push({
+          sobNo: line.sobLine,
+          productName: curName,
+          label: curName ? `${line.sobLine} — ${curName}` : line.sobLine,
+          isSimilar: false,
+          isExact: false,
+          poMatches: false,
+          packagingTypeMatches: false,
+          relevanceScore: 9999,
+          sharedWordCount: 0,
+          qtyDiff: Infinity,
+          isSelected: true,
+          isDisabled: false,
+        });
       }
 
-      return filtered.sort((a, b) => {
-        // 1. Current selected item always stays at top if present
+      return mapped.sort((a, b) => {
         if (a.isSelected && !b.isSelected) return -1;
         if (!a.isSelected && b.isSelected) return 1;
-
-        // 2. Sort by overall relevanceScore descending (highest word proximity + quantity match first)
-        if (b.relevanceScore !== a.relevanceScore) {
-          return b.relevanceScore - a.relevanceScore;
-        }
-
-        // 3. Similar match comes first
+        if (b.relevanceScore !== a.relevanceScore) return b.relevanceScore - a.relevanceScore;
         if (a.isSimilar && !b.isSimilar) return -1;
         if (!a.isSimilar && b.isSimilar) return 1;
-
-        // 4. Packaging type match
         if (a.packagingTypeMatches && !b.packagingTypeMatches) return -1;
         if (!a.packagingTypeMatches && b.packagingTypeMatches) return 1;
-
-        // 5. PO match
         if (a.poMatches && !b.poMatches) return -1;
         if (!a.poMatches && b.poMatches) return 1;
-
-        // 6. Closest quantity difference tie-breaker
-        if (a.qtyDiff !== b.qtyDiff) {
-          return (a.qtyDiff || Infinity) - (b.qtyDiff || Infinity);
-        }
-
-        return 0;
+        if (a.qtyDiff !== b.qtyDiff) return (a.qtyDiff || Infinity) - (b.qtyDiff || Infinity);
+        return (b.sobNo || "").localeCompare(a.sobNo || "");
       });
     },
-    [availableSobs, headerData.client, headerData.poNo]
+    [availableSobs, headerData.client, headerData.poNo, genericTokens, isSobInRange]
   );
 
-  // Helper to update active file or manual data
-  const updateActiveData = (updater) => {
-    if (selectedFileId) {
-      setFileDataMap((prev) => {
-        const current = prev[selectedFileId] || createEmptyFileData();
-        return {
-          ...prev,
-          [selectedFileId]: updater(current),
-        };
-      });
-    } else {
-      setManualData((prev) => updater(prev));
+  // One place that decides what the SOB dropdown and the batch cell of a row show
+  const getLineSobContext = (line) => {
+    const options = getSobsForLine(line);
+    let hasExactSingle = options.length === 1 && options[0].isSimilar;
+    if (hasExactSingle && !(line.sobLine && line.sobLine !== "-")) {
+      const only = findSobIn(availableSobs, options[0].sobNo);
+      if (
+        !only ||
+        !qtyFitsSob(line, only, getSessionLinesBefore(selectedFileId), {
+          client: headerData.client,
+          generic: genericTokens,
+        }).ok
+      ) {
+        hasExactSingle = false;
+      }
     }
+    const singleSobNo = hasExactSingle ? options[0].sobNo : "";
+    const isCurrentValid = Boolean(line.sobLine && options.some((o) => o.sobNo === line.sobLine));
+    const effectiveSobValue = isCurrentValid ? line.sobLine : singleSobNo;
+    return { options, hasExactSingle, effectiveSobValue };
   };
 
-  // Cleanup any assigned SOB that does not genuinely match the line's product
+  // Auto-select the SOB when a line has exactly one matching candidate (works for uploaded files too)
   useEffect(() => {
-    if (!lines || lines.length === 0 || isLoadingSobs || availableSobs.length === 0) return;
-    const hasInvalid = lines.some((l) => {
-      if (!l.sobLine || l.sobLine === "-") return false;
-      const opts = getSobsForLine(l);
-      return !opts.some((o) => o.sobNo === l.sobLine && o.isSimilar);
-    });
-    if (!hasInvalid) return;
-
-    updateActiveData((prev) => ({
-      ...prev,
-      lines: prev.lines.map((l) => {
-        if (!l.sobLine || l.sobLine === "-") return l;
-        const opts = getSobsForLine(l);
-        if (!opts.some((o) => o.sobNo === l.sobLine && o.isSimilar)) {
-          return {
-            ...l,
-            sobLine: "",
-            sobProductName: "",
-            ordered: 0,
-            balance: 0,
-            alreadyDisp: 0,
-            status: "Open",
-          };
-        }
-        return l;
-      }),
-    }));
-  }, [availableSobs, lines, isLoadingSobs, getSobsForLine]);
-
-  // Automatically pre-select SOB when a line has exactly 1 matching candidate in the ERP
-  useEffect(() => {
+    if (isParsing) return;
     if (!lines || lines.length === 0 || !availableSobs || availableSobs.length === 0) return;
 
-    const unassignedWithSingleCandidate = lines.filter((l) => {
-      if (l.sobLine && l.sobLine !== "-") return false;
-      const opts = getSobsForLine(l);
-      return opts.length === 1 && opts[0].isSimilar;
-    });
+    const isFree = (l) => !l.manualSob && !(l.sobLine && l.sobLine !== "-");
+    const session = getSessionLinesBefore(selectedFileId);
+    const qctx = { client: headerData.client, generic: genericTokens };
 
-    if (unassignedWithSingleCandidate.length === 0) return;
+    // the single matching SOB of a free line, only if its quantity fits
+    const pickable = (l) => {
+      if (!isFree(l)) return null;
+      const opts = getSobsForLine(l);
+      if (opts.length !== 1 || !opts[0].isSimilar) return null;
+      const sob = findSobIn(availableSobs, opts[0].sobNo);
+      if (!sob) return null;
+      return qtyFitsSob(l, sob, session, qctx).ok ? sob : null;
+    };
+
+    if (!lines.some((l) => pickable(l))) return;
 
     updateActiveData((prev) => ({
       ...prev,
       lines: prev.lines.map((l) => {
-        if (l.sobLine && l.sobLine !== "-") return l;
-        const opts = getSobsForLine(l);
-        if (opts.length !== 1 || !opts[0].isSimilar) return l;
-
-        const singleSobNo = opts[0].sobNo;
-        const selectedSob = availableSobs.find((s) => s.sobNo === singleSobNo);
-        if (!selectedSob) {
-          return { ...l, sobLine: singleSobNo, source: "From SOB" };
-        }
-
-        const sobProdName =
-          selectedSob.product?.productName ||
-          selectedSob.productName ||
-          "";
-        const prodName = l.productName || sobProdName;
-        const batches = Array.isArray(selectedSob.batches) ? selectedSob.batches : [];
-
-        let newBatchNo = l.batchNo;
-        let matchedBatch = batches.find((b) => isBatchNameMatch(b.batchName, l.batchNo));
-        if (!matchedBatch && batches.length === 1) {
-          matchedBatch = batches[0];
-          newBatchNo = matchedBatch.batchName;
-        }
-
-        const orderedQty = matchedBatch
-          ? (matchedBatch.qty || 0)
-          : (selectedSob.totalQuantity || 0);
-
-        const prevDisp = getPreviouslyDispatchedQty(selectedSob.sobNo, newBatchNo);
-        const dispQty = Number(l.dispatchQty) || 0;
-        const totalShipped = prevDisp + dispQty;
-        const isOverrun = orderedQty > 0 && totalShipped > orderedQty;
-        const balance = isOverrun ? totalShipped - orderedQty : Math.max(0, orderedQty - totalShipped);
-
-        return {
-          ...l,
-          sobLine: singleSobNo,
-          productName: prodName,
-          sobProductName: sobProdName,
-          batchNo: newBatchNo,
-          ordered: orderedQty,
-          alreadyDisp: prevDisp,
-          balance: balance,
-          isOverrun: isOverrun,
-          source: "From SOB",
-        };
+        const sob = pickable(l);
+        return sob ? applySobToLine(l, sob, session, false) : l;
       }),
     }));
-  }, [lines, availableSobs, getSobsForLine]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lines, availableSobs, getSobsForLine, isParsing, selectedFileId, headerData.client, genericTokens]);
 
-  // Handle header field change
+  /* ------------------------------------------------------------------------ */
+  /*  Header / file handlers                                                   */
+  /* ------------------------------------------------------------------------ */
   const handleHeaderChange = (field, value) => {
     updateActiveData((prev) => ({
       ...prev,
-      headerData: {
-        ...prev.headerData,
-        [field]: value,
-      },
+      headerData: { ...prev.headerData, [field]: value },
     }));
-    if (errors[field]) {
-      setErrors((prev) => ({ ...prev, [field]: "" }));
-    }
+    if (errors[field]) setErrors((prev) => ({ ...prev, [field]: "" }));
   };
 
-  const MAX_FILES = 5;
-
-  // Handle file uploads with multi-PDF parsing and ERP enrichment
   const handleFileChange = async (e) => {
     const rawSelectedFiles = Array.from(e.target.files || []);
     if (rawSelectedFiles.length === 0) return;
 
-    // Filter strictly for PDF files
-    const validPdfFiles = rawSelectedFiles.filter(
-      (file) => file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf")
-    );
-    const nonPdfFiles = rawSelectedFiles.filter(
-      (file) => file.type !== "application/pdf" && !file.name.toLowerCase().endsWith(".pdf")
-    );
+    const isPdf = (file) => file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+    const validPdfFiles = rawSelectedFiles.filter(isPdf);
+    const nonPdfFiles = rawSelectedFiles.filter((f) => !isPdf(f));
 
     if (nonPdfFiles.length > 0) {
       toast({
@@ -859,8 +1294,6 @@ export default function DispatchForm() {
       return;
     }
 
-    const files = validPdfFiles;
-
     const currentCount = draftFiles.length;
     if (currentCount >= MAX_FILES) {
       toast({
@@ -875,9 +1308,9 @@ export default function DispatchForm() {
     }
 
     const availableSlots = MAX_FILES - currentCount;
-    const filesToAdd = files.slice(0, availableSlots);
+    const filesToAdd = validPdfFiles.slice(0, availableSlots);
 
-    if (files.length > availableSlots) {
+    if (validPdfFiles.length > availableSlots) {
       toast({
         title: "File Limit Reached",
         description: `Only ${availableSlots} more file(s) could be added (max ${MAX_FILES} per batch).`,
@@ -896,413 +1329,244 @@ export default function DispatchForm() {
       rawFile: file,
     }));
 
-    // Instantly show the file in the draft list and activate its preview (< 50ms)
+    // Show the files immediately
     setDraftFiles((prev) => [...prev, ...newFiles]);
-    if (newFiles.length > 0) {
-      setSelectedFileId(newFiles[0].id);
-    }
+    if (newFiles.length > 0) setSelectedFileId(newFiles[0].id);
 
-    // Initialize blank file data structure immediately so UI is responsive
     const initialEntries = {};
     newFiles.forEach((f) => {
       initialEntries[f.id] = createEmptyFileData();
     });
     setFileDataMap((prev) => ({ ...prev, ...initialEntries }));
 
-    const pdfFiles = newFiles.filter(
-      (f) => f.type === "application/pdf" || f.name.toLowerCase().endsWith(".pdf")
-    );
+    setIsParsing(true);
 
-    if (pdfFiles.length > 0) {
-      setIsParsing(true);
-    }
-
+    // Lines of challans already in the list count as "previous dispatch" for the new ones
+    const sessionAcc = draftFilesRef.current.flatMap((df) => fileDataMapRef.current[df.id]?.lines || []);
     const updatedEntries = {};
+    let emptyCount = 0;
 
     for (let i = 0; i < newFiles.length; i++) {
       const fileItem = newFiles[i];
-      const isPdf = fileItem.type === "application/pdf" || fileItem.name.toLowerCase().endsWith(".pdf");
+      setParsingProgress(`Parsing file ${i + 1} of ${newFiles.length}: ${fileItem.name}...`);
+      try {
+        const parsed = await parseChallanPdfFile(fileItem.rawFile);
 
-      if (isPdf) {
-        setParsingProgress(`Parsing file ${i + 1} of ${pdfFiles.length}: ${fileItem.name}...`);
-        try {
-          const parsed = await parseChallanPdfFile(fileItem.rawFile);
-
-          // Extract PO numbers from parsed header and query ERP specifically for them
-          const rawPo = parsed.header?.poNo || "";
-          const poTokens = rawPo
-            .split(/[,;\/\s]+/)
-            .map((p) => p.trim())
-            .filter((p) => p.length >= 4 && !/^(?:po|pono|order|orderno)$/i.test(p));
-
-          // Extract distinct product search keywords from all lines
-          const productKeywords = [];
-          (parsed.lines || []).forEach((line) => {
-            const kws = extractProductSearchKeywords(line.productName);
-            kws.forEach((kw) => {
-              if (kw && kw.length >= 3 && !productKeywords.includes(kw)) {
-                productKeywords.push(kw);
-              }
-            });
-          });
-
-          let targetedSobs = [];
-          let targetedJobCards = [];
-
-          // 1. Resolve Primary Client Token
-          const rawClient = String(parsed.header?.client || "").trim();
-          const cleanClient = rawClient
-            .replace(/^(?:m[s\/]\.?|mr\.?|shree|shri|ms\.)\s*/i, "")
-            .replace(/\b(?:private\s*limited|pvt\s*\.?\s*ltd|limited|ltd|llp|inc|corp)\b/gi, " ")
-            .trim();
-          const clientTokens = cleanClient.split(/\s+/).filter((w) => w.length >= 3);
-          const primaryClientToken = clientTokens[0] || "";
-
-          // 2. Fetch targeted orders for this Client and PO in 1 fast, parallel batch
+        // The name printed on the challan is often not the ERP name: find the registered client
+        if (erpClientNamesRef.current.length === 0) {
           try {
-            const fetchPromises = [];
-
-            // Targeted query by Client Name (fetches client's active jobs & SOBs)
-            if (primaryClientToken) {
-              fetchPromises.push(
-                jobSheetService
-                  .getAll({ search: primaryClientToken, limit: 100 })
-                  .then((res) => ({ type: "js", docs: res?.data?.data?.docs || res?.data?.docs || res?.data?.data || [] }))
-                  .catch(() => ({ type: "js", docs: [] })),
-                salesOrderBookingService
-                  .getAll({ search: primaryClientToken, limit: 100 })
-                  .then((res) => ({ type: "sob", docs: res?.data?.data?.docs || res?.data?.docs || res?.data?.data || [] }))
-                  .catch(() => ({ type: "sob", docs: [] }))
-              );
-            }
-
-            // Targeted query by PO Number (if present on challan)
-            if (poTokens.length > 0) {
-              const primaryPo = poTokens[0];
-              fetchPromises.push(
-                salesOrderBookingService
-                  .getAll({ search: primaryPo, limit: 50 })
-                  .then((res) => ({ type: "sob", docs: res?.data?.data?.docs || res?.data?.docs || res?.data?.data || [] }))
-                  .catch(() => ({ type: "sob", docs: [] }))
-              );
-            }
-
-            if (fetchPromises.length > 0) {
-              const results = await Promise.all(fetchPromises);
-              results.forEach((r) => {
-                const docs = Array.isArray(r.docs) ? r.docs : [];
-                if (r.type === "sob") targetedSobs.push(...docs);
-                if (r.type === "jc" || r.type === "js") targetedJobCards.push(...docs);
-              });
-            }
-          } catch (err) {
-            console.warn("Could not query ERP for targeted client/PO:", err);
+            erpClientNamesRef.current = clientNamesOf(await fetchAllPages(clientService));
+          } catch {
+            /* keep the printed name */
           }
-
-          // 4. Fallback: If still no Job Sheets found, fetch active Job Sheets
-          if (targetedJobCards.length === 0) {
-            try {
-              const [activeJsRes] = await Promise.all([
-                jobSheetService
-                  .getAll({ limit: 100 })
-                  .then((res) => res?.data?.data?.docs || res?.data?.docs || res?.data?.data || (Array.isArray(res?.data) ? res.data : []))
-                  .catch(() => [])
-              ]);
-              targetedJobCards.push(...activeJsRes);
-            } catch (err) {
-              console.warn("Could not query active Job Sheets:", err);
-            }
-          }
-
-          // Combine with availableSobs and deduplicate by _id
-          const combinedMap = new Map();
-          (availableSobs || []).filter(isSobOnOrAfterSept1).forEach((s) => {
-            if (s._id) combinedMap.set(String(s._id), s);
-          });
-          targetedSobs.filter(isSobOnOrAfterSept1).forEach((s) => {
-            if (s._id) combinedMap.set(String(s._id), s);
-          });
-
-          const combinedSobList = Array.from(combinedMap.values()).filter(isSobOnOrAfterSept1);
-
-          if (combinedSobList.length > 0) {
-            setAvailableSobs(combinedSobList);
-          }
-
-          // Strictly filter Job Cards so only jobs whose SOB was booked on or after Sept 1, 2026 are considered
-          const postSeptJobCards = (targetedJobCards || []).filter((jc) => {
-            const details = Array.isArray(jc.artWorkDetails) && jc.artWorkDetails.length > 0
-              ? jc.artWorkDetails
-              : Array.isArray(jc.jobCardNo?.artWorkDetails) && jc.jobCardNo.artWorkDetails.length > 0
-              ? jc.jobCardNo.artWorkDetails
-              : [];
-            return details.some((d) => d.sobNo && combinedSobList.some((s) => s.sobNo === d.sobNo));
-          });
-
-          let extractedLines = parsed.lines || [];
-          if (combinedSobList.length > 0 || postSeptJobCards.length > 0) {
-            extractedLines = enrichLinesWithErpData(extractedLines, combinedSobList, parsed.header, postSeptJobCards);
-          }
-
-          // Single candidate auto-assignment: If an extracted line still doesn't have an SOB selected,
-          // but there is only 1 matching SOB in the ERP for that product and packaging type, auto-select it!
-          extractedLines = extractedLines.map((l) => {
-            if (l.sobLine && l.sobLine !== "-") return l;
-            if (!l.productName || !l.productName.trim()) return l;
-
-            const matchingCandidates = combinedSobList.filter((sob) => {
-              const sobProdName =
-                sob.product?.productName ||
-                sob.productName ||
-                (Array.isArray(sob.products) ? sob.products.map((p) => p?.productName).filter(Boolean).join(" ") : "") ||
-                "";
-              if (!sobProdName) return false;
-              if (hasIncompatiblePackagingTypes(l.productName, sobProdName)) return false;
-              const lFmt = extractPaperFormatTokens(l.productName);
-              const sFmt = extractPaperFormatTokens(sobProdName);
-              if (lFmt.length > 0 && sFmt.length > 0 && !lFmt.some((f) => sFmt.includes(f))) return false;
-              if (lFmt.length === 0 && sFmt.length > 0) return false;
-              return checkProductWordsMatch(l.productName, sobProdName, parsed.header?.client || "");
-            });
-
-            if (matchingCandidates.length === 1) {
-              const singleSob = matchingCandidates[0];
-              const batches = Array.isArray(singleSob.batches) ? singleSob.batches : [];
-              const isWithoutBatch = /without|with\s*out|no\s*batch/i.test(l.batchNo || "");
-              const matchedBatch =
-                batches.find((b) => isBatchNameMatch(b.batchName, l.batchNo)) ||
-                (!isWithoutBatch && batches.length === 1 ? batches[0] : null);
-
-              const orderedQty = matchedBatch
-                ? Number(matchedBatch.orderQty || matchedBatch.productionQty || matchedBatch.qty || 0)
-                : Number(singleSob.totalQuantity || l.ordered || 0);
-
-              const lineQty = Number(l.dispatchQty) || 0;
-
-              return {
-                ...l,
-                sobLine: singleSob.sobNo,
-                sobProductName: singleSob.product?.productName || singleSob.productName || "",
-                batchNo: matchedBatch ? matchedBatch.batchName : (l.batchNo || ""),
-                ordered: orderedQty,
-                balance: Math.max(0, orderedQty - lineQty),
-                source: "From SOB",
-              };
-            }
-
-            return l;
-          });
-
-          // Calculate alreadyDisp and balance from existingDispatches for each parsed line
-          extractedLines = extractedLines.map((l) => {
-            const prevDisp = getPreviouslyDispatchedQty(l.sobLine, l.batchNo);
-            const ord = Number(l.ordered) || 0;
-            const disp = Number(l.dispatchQty) || 0;
-            const totalShipped = prevDisp + disp;
-            const isOverrun = ord > 0 && totalShipped > ord;
-            const bal = isOverrun ? totalShipped - ord : Math.max(0, ord - totalShipped);
-            const isAutoMatched = Boolean(l.sobLine && l.sobLine !== "-");
-            return {
-              ...l,
-              isAutoMatched,
-              alreadyDisp: prevDisp,
-              balance: bal,
-              isOverrun: isOverrun,
-              status: isOverrun ? "Completed (Extra)" : bal === 0 && ord > 0 ? "Completed" : "Open",
-            };
-          });
-
-          updatedEntries[fileItem.id] = {
-            headerData: {
-              challanNo: parsed.header.challanNo || "",
-              challanDate: parsed.header.challanDate || getToday(),
-              dispatchType: "",
-              client: parsed.header.client || "",
-              poNo: parsed.header.poNo || "",
-              shipToAddress: parsed.header.shipToAddress || "",
-              transporter: parsed.header.transporter || "-",
-              lrDocketNo: parsed.header.lrDocketNo || "-",
-              vehicleNo: parsed.header.vehicleNo || "",
-              eWayBillNo: "",
-            },
-            lines: extractedLines,
-            boxesCount: parsed.boxesCount || 0,
-            grossWeight: 0,
-          };
-        } catch (err) {
-          console.error(`Error parsing ${fileItem.name}:`, err);
         }
+        const erpClient = resolveErpClientName(
+          [parsed.header.clientCandidates, parsed.header.clientFallbackLines],
+          erpClientNamesRef.current
+        );
+        if (erpClient) parsed.header.client = erpClient;
+
+        const resolvedLines = await resolveLines(parsed.header, parsed.lines || [], sessionAcc, {
+          onProgress: setParsingProgress,
+        });
+
+        if (resolvedLines.length === 0) emptyCount++;
+        sessionAcc.push(...resolvedLines);
+
+        const headerForState = {
+          challanNo: parsed.header.challanNo || "",
+          challanDate: parsed.header.challanDate || getToday(),
+          dispatchType: "",
+          client: parsed.header.client || "",
+          poNo: parsed.header.poNo || "",
+          shipToAddress: parsed.header.shipToAddress || "",
+          transporter: parsed.header.transporter || "-",
+          lrDocketNo: parsed.header.lrDocketNo || "-",
+          vehicleNo: parsed.header.vehicleNo || "",
+          eWayBillNo: "",
+        };
+
+        // remember what we matched against, so the auto re-match does not run again
+        resolvedKeyRef.current[fileItem.id] = `${headerForState.client.trim()}|${headerForState.poNo.trim()}`;
+
+        updatedEntries[fileItem.id] = {
+          headerData: headerForState,
+          lines: resolvedLines,
+          boxesCount: parsed.boxesCount || 0,
+          grossWeight: 0,
+          declaredTotalQty: parsed.declaredTotalQty || 0,
+          parseWarnings: parsed.warnings || [],
+        };
+      } catch (err) {
+        console.error(`Error parsing ${fileItem.name}:`, err);
+        toast({
+          title: "Could not read file",
+          description: `${fileItem.name}: ${err?.message || "unknown error"}. You can fill the details manually.`,
+          status: "error",
+          duration: 5000,
+          isClosable: true,
+        });
       }
     }
 
-    setIsParsing(false);
-    setParsingProgress("");
-
+    // data first, then the parsing flag (so effects never see half-updated state)
     if (Object.keys(updatedEntries).length > 0) {
       setFileDataMap((prev) => ({ ...prev, ...updatedEntries }));
     }
+    setIsParsing(false);
+    setParsingProgress("");
 
-    if (pdfFiles.length > 0) {
+    toast({
+      title: "Challan File(s) Processed",
+      description: `Processed ${newFiles.length} Delivery Challan file(s). Check the quantities, then review each file's details.`,
+      status: "success",
+      duration: 3500,
+      isClosable: true,
+    });
+    if (emptyCount > 0) {
       toast({
-        title: "Challan File(s) Processed",
-        description: `Successfully processed ${pdfFiles.length} Delivery Challan file(s). Click on any file to view or edit its details.`,
-        status: "success",
-        duration: 3500,
-        isClosable: true,
-      });
-    } else {
-      toast({
-        title: `${newFiles.length} file(s) attached`,
-        status: "info",
-        duration: 2500,
+        title: "No items detected",
+        description: `${emptyCount} file(s) had no readable product lines. Please add the lines manually.`,
+        status: "warning",
+        duration: 5000,
         isClosable: true,
       });
     }
 
-    if (fileInputRef.current) {
-      fileInputRef.current.value = "";
-    }
+    if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
-  // Remove Draft File
   const handleRemoveFile = (fileId) => {
-    setDraftFiles((prev) => {
-      const remaining = prev.filter((f) => f.id !== fileId);
-      if (selectedFileId === fileId) {
-        setSelectedFileId(remaining.length > 0 ? remaining[0].id : null);
-      }
-      return remaining;
-    });
+    const target = draftFiles.find((f) => f.id === fileId);
+    if (target?.url) URL.revokeObjectURL(target.url);
+    const remaining = draftFiles.filter((f) => f.id !== fileId);
+    setDraftFiles(remaining);
+    if (selectedFileId === fileId) {
+      setSelectedFileId(remaining.length > 0 ? remaining[0].id : null);
+    }
     setFileDataMap((prev) => {
       const next = { ...prev };
       delete next[fileId];
       return next;
     });
-    toast({
-      title: "File removed",
-      status: "info",
-      duration: 2000,
-      isClosable: true,
-    });
+    delete resolvedKeyRef.current[fileId];
+    toast({ title: "File removed", status: "info", duration: 2000, isClosable: true });
   };
 
-  // Dynamic SOB change handler
+  /* ------------------------------------------------------------------------ */
+  /*  Line handlers                                                            */
+  /* ------------------------------------------------------------------------ */
   const handleSobChange = (lineId, selectedSobNo) => {
-    const selectedSob = availableSobs.find((s) => s.sobNo === selectedSobNo);
+    const selectedSob = findSobIn(availableSobs, selectedSobNo);
+    const session = getSessionLinesBefore(selectedFileId);
+    // Typed by hand: the SOB says its client and PO, when none is filled yet
+    const c = selectedSob?.client;
+    const sobClient = (typeof c === "string" ? "" : c?.clientName) || selectedSob?.clientName || "";
+    const fillClient = Boolean(sobClient) && !String(headerData.client || "").trim();
+    if (fillClient && errors.client) setErrors((prev) => ({ ...prev, client: "" }));
 
     updateActiveData((prev) => ({
       ...prev,
+      ...(fillClient ? { headerData: { ...prev.headerData, client: sobClient, poNo: prev.headerData.poNo || selectedSob.poNo || "" } } : {}),
       lines: prev.lines.map((l) => {
         if (l.id !== lineId) return l;
-
+        if (!selectedSobNo) {
+          return {
+            ...l,
+            sobLine: "",
+            sobProductName: "",
+            ordered: 0,
+            alreadyDisp: 0,
+            balance: 0,
+            isOverrun: false,
+            batchWarning: "",
+            status: "Open",
+            manualSob: true,
+            isAutoMatched: false,
+          };
+        }
         if (!selectedSob) {
+          // SOB details are not loaded: do not keep numbers that belonged to the previous SOB
+          const prevDisp = getPreviouslyDispatchedQty(selectedSobNo, l.batchNo, null, session);
+          const { balance, isOverrun } = computeBalance(0, prevDisp, l.dispatchQty);
           return {
             ...l,
             sobLine: selectedSobNo,
+            ordered: 0,
+            alreadyDisp: prevDisp,
+            balance,
+            isOverrun,
+            status: "Open",
+            manualSob: true,
+            isAutoMatched: false,
           };
         }
-
-        const sobProdName =
-          selectedSob.product?.productName ||
-          selectedSob.productName ||
-          "";
-        const prodName = l.productName || sobProdName;
-        const batches = Array.isArray(selectedSob.batches) ? selectedSob.batches : [];
-
-        // If SOB has batches, pick the first batch or retain existing if matching
-        let newBatchNo = l.batchNo;
-        let matchedBatch = batches.find((b) => b.batchName === l.batchNo);
-        if (!matchedBatch && batches.length === 1) {
-          matchedBatch = batches[0];
-          newBatchNo = matchedBatch.batchName;
-        }
-
-        const orderedQty = matchedBatch
-          ? (matchedBatch.qty || 0)
-          : (selectedSob.totalQuantity || 0);
-
-        const prevDisp = getPreviouslyDispatchedQty(selectedSob.sobNo, newBatchNo);
-        const dispQty = Number(l.dispatchQty) || 0;
-        const totalShipped = prevDisp + dispQty;
-        const isOverrun = orderedQty > 0 && totalShipped > orderedQty;
-        const balance = isOverrun ? totalShipped - orderedQty : Math.max(0, orderedQty - totalShipped);
-
-        return {
-          ...l,
-          sobLine: selectedSob.sobNo,
-          productName: prodName,
-          sobProductName: sobProdName,
-          batchNo: newBatchNo,
-          ordered: orderedQty,
-          alreadyDisp: prevDisp,
-          balance: balance,
-          isOverrun: isOverrun,
-          source: "From SOB",
-        };
+        return applySobToLine(l, selectedSob, session, true);
       }),
     }));
   };
 
-  // Dynamic Batch change handler
   const handleBatchChange = (lineId, newBatchName) => {
+    const session = getSessionLinesBefore(selectedFileId);
     updateActiveData((prev) => ({
       ...prev,
       lines: prev.lines.map((l) => {
         if (l.id !== lineId) return l;
 
-        const currentSob = availableSobs.find((s) => s.sobNo === l.sobLine);
-        const batches = Array.isArray(currentSob?.batches) ? currentSob.batches : [];
-        const matchedBatch = batches.find((b) => b.batchName === newBatchName);
+        const currentSob = findSobIn(availableSobs, l.sobLine);
+        const batches = namedBatchesOf(currentSob);
+        const matchedBatch = batches.find(
+          (b) => isBatchNameMatch(b.batchName, newBatchName) || b.batchName === newBatchName
+        );
 
+        // batch picked -> its quantity | SOB has batches but typed name matches none -> 0 | no batches -> product qty
         const orderedQty = matchedBatch
-          ? (matchedBatch.qty || 0)
-          : (currentSob?.totalQuantity || l.ordered || 0);
+          ? getBatchQty(matchedBatch)
+          : batches.length > 0
+            ? 0
+            : Number(currentSob?.totalQuantity) || Number(l.ordered) || 0;
 
-        const prevDisp = getPreviouslyDispatchedQty(l.sobLine, newBatchName);
-        const dispQty = Number(l.dispatchQty) || 0;
-        const totalShipped = prevDisp + dispQty;
-        const isOverrun = orderedQty > 0 && totalShipped > orderedQty;
-        const balance = isOverrun ? totalShipped - orderedQty : Math.max(0, orderedQty - totalShipped);
+        const prevDisp = getPreviouslyDispatchedQty(l.sobLine, newBatchName, null, session);
+        const { balance, isOverrun } = computeBalance(orderedQty, prevDisp, l.dispatchQty);
 
         return {
           ...l,
           batchNo: newBatchName,
+          batchWarning:
+            batches.length > 0 && !matchedBatch && newBatchName
+              ? `Batch "${newBatchName}" not found in this SOB - select the correct batch.`
+              : "",
           ordered: orderedQty,
           alreadyDisp: prevDisp,
-          balance: balance,
-          isOverrun: isOverrun,
+          balance,
+          isOverrun,
+          status: lineStatusOf(orderedQty, prevDisp, l.dispatchQty),
         };
       }),
     }));
   };
 
-  // Add Line
   const handleAddLine = () => {
     const newLine = {
-      id: Date.now(),
+      id: `row_${Date.now()}`,
       sobLine: "",
+      productName: "",
       batchNo: "",
       ordered: 0,
       alreadyDisp: 0,
       balance: 0,
       dispatchQty: 0,
-      uom: "Pcs",
+      uom: DEFAULT_UOM,
+      source: "Manual",
+      manualSob: false,
     };
-    updateActiveData((prev) => ({
-      ...prev,
-      lines: [...prev.lines, newLine],
-    }));
+    updateActiveData((prev) => ({ ...prev, lines: [...prev.lines, newLine] }));
   };
 
-  // Remove Line
   const handleRemoveLine = (id) => {
-    updateActiveData((prev) => ({
-      ...prev,
-      lines: prev.lines.filter((l) => l.id !== id),
-    }));
+    updateActiveData((prev) => ({ ...prev, lines: prev.lines.filter((l) => l.id !== id) }));
   };
 
-  // Update line field with auto balance calculation taking alreadyDisp and overrun into account
   const handleLineChange = (id, field, val) => {
     updateActiveData((prev) => ({
       ...prev,
@@ -1311,284 +1575,210 @@ export default function DispatchForm() {
         const updated = { ...l, [field]: val };
         const already = Number(l.alreadyDisp) || 0;
         if (field === "dispatchQty") {
-          const numVal = Number(val) || 0;
-          const ord = Number(l.ordered) || 0;
-          const totalShipped = already + numVal;
-          if (ord > 0 && totalShipped > ord) {
-            updated.balance = totalShipped - ord;
-            updated.isOverrun = true;
-          } else {
-            updated.balance = Math.max(0, ord - totalShipped);
-            updated.isOverrun = false;
-          }
+          const { balance, isOverrun } = computeBalance(l.ordered, already, val);
+          updated.balance = balance;
+          updated.isOverrun = isOverrun;
+          updated.qtyWarning = ""; // user has checked / corrected this quantity
+          updated.status = lineStatusOf(l.ordered, already, val);
         } else if (field === "ordered") {
-          const numVal = Number(val) || 0;
-          const totalShipped = already + (Number(l.dispatchQty) || 0);
-          if (numVal > 0 && totalShipped > numVal) {
-            updated.balance = totalShipped - numVal;
-            updated.isOverrun = true;
-          } else {
-            updated.balance = Math.max(0, numVal - totalShipped);
-            updated.isOverrun = false;
-          }
+          const { balance, isOverrun } = computeBalance(val, already, l.dispatchQty);
+          updated.balance = balance;
+          updated.isOverrun = isOverrun;
+          updated.status = lineStatusOf(val, already, l.dispatchQty);
         }
         return updated;
       }),
     }));
   };
 
-  // Totals calculations
-  const totalQty = useMemo(() => {
-    return lines.reduce((acc, l) => acc + (Number(l.dispatchQty) || 0), 0);
-  }, [lines]);
+  /* ------------------------------------------------------------------------ */
+  /*  Totals / checks                                                          */
+  /* ------------------------------------------------------------------------ */
+  const totalDispatchQty = useMemo(() => lines.reduce((acc, l) => acc + (Number(l.dispatchQty) || 0), 0), [lines]);
+  const totalOrderedQty = useMemo(() => lines.reduce((acc, l) => acc + (Number(l.ordered) || 0), 0), [lines]);
 
-  // Field source breakdown calculation
-  const fieldSources = useMemo(() => {
-    let fromChallan = 0;
-    let fromSob = 0;
-    let manual = 0;
+  const declaredTotalQty = Number(activeData.declaredTotalQty) || 0;
+  const qtyMismatch = declaredTotalQty > 0 && Math.abs(totalDispatchQty - declaredTotalQty) > 0.5;
+  const parseWarnings = activeData.parseWarnings || [];
 
-    if (headerData.challanNo) fromChallan++;
-    if (headerData.client) fromChallan++;
-    if (headerData.poNo) fromChallan++;
-    if (headerData.vehicleNo) fromChallan++;
-
-    lines.forEach((l) => {
-      if (l.source === "From SOB") {
-        fromSob++;
-      } else if (l.source === "From Challan") {
-        fromChallan++;
-      } else {
-        manual++;
-      }
-    });
-
-    return { fromChallan, fromSob, fromProductMaster: 0, manual };
-  }, [headerData, lines]);
-
-  // Validation before posting
+  /* ------------------------------------------------------------------------ */
+  /*  Save                                                                     */
+  /* ------------------------------------------------------------------------ */
+  // No challan number typed: the Delivery challan series gives it when the dispatch is saved
   const validateForm = () => {
     const newErrors = {};
-    // No challan number typed: the Delivery challan series gives it when the dispatch is saved
-    if (!headerData.challanDate) {
-      newErrors.challanDate = "Challan Date is required";
-    }
-    if (!headerData.client?.trim()) {
-      newErrors.client = "Client is required";
-    }
+    if (!headerData.challanDate) newErrors.challanDate = "Challan Date is required";
+    if (!headerData.client?.trim()) newErrors.client = "Client is required";
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   };
 
-  const [isSaving, setIsSaving] = useState(false);
-
   const handleSave = async () => {
-    if (!validateForm()) {
-      toast({
-        title: "Required Fields Missing",
-        description: "Please fill all required challan header details.",
-        status: "warning",
-        duration: 3000,
-        isClosable: true,
-      });
+    if (isSaving) return;
+    if (isParsing || isRematching) {
+      toast({ title: "Please wait", description: "The SOBs are still being matched.", status: "info", duration: 3000, isClosable: true });
       return;
     }
 
+    // What to save: every uploaded challan (when more than one), else the form
+    const drafts = draftFiles.map((df) => ({ id: df.id, name: df.name, data: fileDataMap[df.id] })).filter((r) => r.data);
+    let records;
+    if (drafts.length > 1) {
+      const invalid = drafts.filter((r) => !r.data.headerData?.client?.trim() || !r.data.headerData?.challanDate);
+      if (invalid.length > 0) {
+        setSelectedFileId(invalid[0].id);
+        toast({ title: "Required Fields Missing", description: `Date and Client are required in: ${invalid.map((r) => r.name).join(", ")}`, status: "warning", duration: 5000, isClosable: true });
+        return;
+      }
+      records = drafts;
+    } else {
+      if (!validateForm()) {
+        toast({ title: "Required Fields Missing", description: "Please fill all required challan header details.", status: "warning", duration: 3000, isClosable: true });
+        return;
+      }
+      records = [{ id: selectedFileId, data: activeData }];
+    }
+
+    // Typing switched off: a number is never sent (the series numbers it)
+    const numberOf = (r) => (challanTyped ? r.data.headerData.challanNo?.trim() || "" : "");
+
+    // A typed challan number is once in this upload
+    const seen = new Set();
+    for (const r of records) {
+      const k = numberOf(r).toLowerCase();
+      if (k && seen.has(k)) {
+        toast({ title: "Duplicate Challan No", description: `Challan "${numberOf(r)}" is more than once in this upload.`, status: "warning", duration: 4500, isClosable: true });
+        return;
+      }
+      if (k) seen.add(k);
+    }
+
+    // The quantities against the total printed on the challan
+    const mismatched = records.filter((r) => {
+      const declared = Number(r.data.declaredTotalQty) || 0;
+      const sum = (r.data.lines || []).reduce((a, l) => a + (Number(l.dispatchQty) || 0), 0);
+      return declared > 0 && Math.abs(sum - declared) > 0.5;
+    });
+    if (mismatched.length > 0 && !window.confirm(`The dispatch quantity is not the challan's total in: ${mismatched.map((r) => numberOf(r) || r.name || "this challan").join(", ")}.\n\nSave anyway?`)) return;
+
     setIsSaving(true);
     try {
-      // Determine what to save: if multiple files with valid challanNo exist, save all of them; otherwise save activeData
-      const validDrafts = draftFiles
-        .map((df) => fileDataMap[df.id])
-        .filter((fd) => fd && fd.headerData?.client?.trim());
-
-      const recordsToSave = validDrafts.length > 1 ? validDrafts : [activeData];
-
-      // Check for duplicate challan numbers in the database first
-      for (const item of recordsToSave) {
-        const cNo = item.headerData.challanNo?.trim();
-        if (cNo && challanTyped) {
-          try {
-            const checkRes = await dispatchService.getAll({ search: cNo, limit: 10 });
-            const rawDocs =
-              checkRes?.data?.data?.data ||
-              checkRes?.data?.data?.docs ||
-              checkRes?.data?.docs ||
-              checkRes?.data?.data ||
-              (Array.isArray(checkRes?.data) ? checkRes.data : []);
-            const existingDocs = Array.isArray(rawDocs) ? rawDocs : [];
-            const exactMatch = existingDocs.find(
-              (d) => (d.challanNo || "").trim().toLowerCase() === cNo.toLowerCase()
-            );
-            if (exactMatch) {
-              toast({
-                title: "Duplicate Challan",
-                description: `Delivery Challan "${cNo}" is already saved in the system. Duplicate dispatches cannot be created.`,
-                status: "warning",
-                duration: 4500,
-                isClosable: true,
-              });
-              setIsSaving(false);
-              return;
-            }
-          } catch (checkErr) {
-            console.warn("Could not check duplicate challan:", checkErr);
-          }
-        }
+      // What went before, read again, so the quantities are never from old data
+      const docs = await fetchAllPages(dispatchService);
+      if (docs.length > 0) {
+        existingDispatchesRef.current = docs;
+        setExistingDispatches(docs);
       }
 
-      let totalSavedCount = 0;
-      const savedDispatchesList = [];
+      const saved = [];
+      const savedIds = new Set();
       // Each challan is saved on its own: what went and what was refused (with the server's reason) are said apart
-      const failedChallans = [];
+      const failed = [];
+      const sessionAcc = []; // lines of the challans saved earlier in this save
 
-      for (const item of recordsToSave) {
-        // Typing switched off: never sent (the series numbers it)
-        const cNo = challanTyped ? item.headerData.challanNo?.trim() || "" : "";
-
+      for (const r of records) {
+        const item = r.data;
+        const cNo = numberOf(r);
         const linesToSave = [];
 
         (item.lines || []).forEach((l) => {
           const ord = Number(l.ordered) || 0;
           const disp = Number(l.dispatchQty) || 0;
-          const already =
-            l.alreadyDisp != null && !isNaN(Number(l.alreadyDisp)) && Number(l.alreadyDisp) > 0
-              ? Number(l.alreadyDisp)
-              : getPreviouslyDispatchedQty(l.sobLine, l.batchNo, cNo);
-
-          // An order already fully dispatched may still send what it produced beyond it (Completed (Extra), or a
-          // reopened order's new job): the server's dispatch check decides, never a guess here. A done line with
-          // nothing typed for this challan is only left out
+          const already = getPreviouslyDispatchedQty(l.sobLine, l.batchNo, cNo, sessionAcc);
+          // An order already fully dispatched may still send what it produced beyond it: the server's check decides, never
+          // a guess here. A done line with nothing typed for this challan is only left out
           if (ord > 0 && already >= ord && disp <= 0) return;
-          const totalShipped = already + disp;
-          let bal = 0;
-          let lineStatus = "Open";
-
-          if (ord > 0 && totalShipped > ord) {
-            bal = totalShipped - ord;
-            lineStatus = "Completed (Extra)";
-          } else if (ord > 0 && totalShipped === ord && (disp > 0 || already > 0)) {
-            bal = 0;
-            lineStatus = "Completed";
-          } else {
-            bal = Math.max(0, ord - totalShipped);
-            if (disp > 0 && bal > 0) {
-              lineStatus = "Partial";
-            } else if (bal === 0 && (disp > 0 || already > 0)) {
-              lineStatus = "Completed";
-            } else {
-              lineStatus = "Open";
-            }
-          }
-
-          const matchedSob = (availableSobs || []).find((s) => s.sobNo === l.sobLine);
-          const officialProdName =
-            l.sobProductName ||
-            matchedSob?.product?.productName ||
-            matchedSob?.productName ||
-            (Array.isArray(matchedSob?.products) ? matchedSob.products[0]?.productName : "") ||
-            l.productName ||
-            "";
-
           linesToSave.push({
             sobNo: l.sobLine || "",
-            productName: officialProdName,
+            productName: l.sobProductName || sobProductNameOf(findSobIn(availableSobsRef.current, l.sobLine)) || l.productName || "",
             batchNo: l.batchNo || "",
+            fgBatch: l.fgBatch || "",
             ordered: ord,
             produced: l.produced != null && !isNaN(Number(l.produced)) ? Number(l.produced) : null,
             alreadyDisp: already,
-            balance: bal,
+            balance: computeBalance(ord, already, disp).balance,
             dispatchQty: disp,
-            fgBatch: l.fgBatch || "",
-            uom: l.uom || "PCS",
-            status: lineStatus,
+            uom: l.uom || DEFAULT_UOM,
+            status: lineStatusOf(ord, already, disp),
             source: l.source || "",
           });
         });
 
         if (linesToSave.length === 0) {
-          failedChallans.push({ challanNo: cNo || "(from the series)", reason: "it has nothing to send (its products are already dispatched and no quantity is typed)" });
+          failed.push({ challanNo: cNo || "(from the series)", reason: "it has nothing to send (its products are already dispatched and no quantity is typed)" });
           continue;
         }
 
+        const h = item.headerData;
         const payload = {
           challanNo: cNo,
-          challanDate: item.headerData.challanDate || new Date().toISOString(),
-          dispatchType: item.headerData.dispatchType || "standard",
-          client: item.headerData.client?.trim(),
-          poNo: item.headerData.poNo?.trim() || "",
-          shipToAddress: item.headerData.shipToAddress?.trim() || "",
-          transporter: item.headerData.transporter?.trim() || "",
-          lrDocketNo: item.headerData.lrDocketNo?.trim() || "",
-          vehicleNo: item.headerData.vehicleNo?.trim() || "",
-          eWayBillNo: item.headerData.eWayBillNo?.trim() || "",
+          challanDate: h.challanDate || getToday(),
+          dispatchType: h.dispatchType || "standard",
+          client: h.client?.trim(),
+          poNo: h.poNo?.trim() || "",
+          shipToAddress: h.shipToAddress?.trim() || "",
+          transporter: h.transporter?.trim() || "",
+          lrDocketNo: h.lrDocketNo?.trim() || "",
+          vehicleNo: h.vehicleNo?.trim() || "",
+          eWayBillNo: h.eWayBillNo?.trim() || "",
           boxesCount: Number(item.boxesCount) || 0,
           grossWeight: Number(item.grossWeight) || 0,
-          // Beyond the over-delivery allowance: why (only for whoever holds dispatch_over_deliver)
-          ...(item.headerData.overDeliveryReason?.trim() ? { overDeliveryReason: item.headerData.overDeliveryReason.trim() } : {}),
+          // Beyond the over-delivery allowance: why (only for whoever may)
+          ...(h.overDeliveryReason?.trim() ? { overDeliveryReason: h.overDeliveryReason.trim() } : {}),
           lines: linesToSave,
         };
 
         let res;
         try {
           res = await dispatchService.create(payload);
-        } catch (saveErr) {
-          failedChallans.push({ challanNo: cNo || "(from the series)", reason: saveErr?.response?.data?.message || saveErr?.message || "it could not be saved" });
+        } catch (err) {
+          failed.push({ challanNo: cNo || "(from the series)", reason: err?.response?.data?.message || err?.message || "it could not be saved" });
           continue;
         }
-        const createdDoc = res?.data?.data || res?.data || payload;
-        const mergedDoc = {
-          ...payload,
-          ...(createdDoc && typeof createdDoc === "object" ? createdDoc : {}),
-          _id: createdDoc?._id || `temp_${Date.now()}_${totalSavedCount}`,
-          createdAt: createdDoc?.createdAt || new Date().toISOString(),
-          challanDate: payload.challanDate,
-        };
-        savedDispatchesList.push(mergedDoc);
-        totalSavedCount++;
+        const made = res?.data?.data || res?.data || payload;
+        saved.push({ ...payload, ...(made && typeof made === "object" ? made : {}), createdAt: made?.createdAt || new Date().toISOString(), challanDate: payload.challanDate });
+        if (r.id) savedIds.add(r.id);
+        linesToSave.forEach((ln) => sessionAcc.push({ sobLine: ln.sobNo, batchNo: ln.batchNo, dispatchQty: ln.dispatchQty }));
       }
 
-      if (failedChallans.length > 0) {
+      if (failed.length > 0) {
         toast({
-          title: failedChallans.length === 1 ? `Challan ${failedChallans[0].challanNo} not saved` : `${failedChallans.length} challans not saved`,
-          description: `${failedChallans.map((f) => `${f.challanNo}: ${f.reason}`).join(". ")}${totalSavedCount > 0 ? `. Saved: ${savedDispatchesList.map((d) => d.challanNo).join(", ")}.` : ""}`,
+          title: failed.length === 1 ? `Challan ${failed[0].challanNo} not saved` : `${failed.length} challans not saved`,
+          description: `${failed.map((f) => `${f.challanNo}: ${f.reason}`).join(". ")}${saved.length > 0 ? `. Saved: ${saved.map((d) => d.challanNo).join(", ")}.` : ""}`,
           status: "error",
           duration: 10000,
           isClosable: true,
         });
       }
-      if (totalSavedCount > 0) {
+      if (saved.length > 0) {
         toast({
-          title: totalSavedCount === 1 ? "Challan Saved" : "Challans Saved",
-          description: `Delivery Challan ${savedDispatchesList.map((d) => d.challanNo).join(", ")} saved and dispatched.`,
+          title: saved.length === 1 ? "Challan Saved" : "Challans Saved",
+          description: `Delivery Challan ${saved.map((d) => d.challanNo).join(", ")} saved and dispatched.`,
           status: "success",
           duration: 3500,
           isClosable: true,
         });
-        // Some refused: the page stays with only those, to correct and save again (the saved ones are gone from it)
-        if (failedChallans.length > 0) {
-          const savedNos = savedDispatchesList.map((d) => String(d.challanNo || "").trim().toLowerCase());
-          setDraftFiles((files) => files.filter((df) => !savedNos.includes(String(fileDataMap[df.id]?.headerData?.challanNo || "").trim().toLowerCase())));
+        if (failed.length === 0) {
+          navigate("/admin/dispatch", { state: { newlyCreatedDispatches: saved } });
         } else {
-          navigate("/admin/dispatch", { state: { newlyCreatedDispatches: savedDispatchesList } });
+          // Some refused: the page stays with only those, to correct and save again
+          const left = draftFiles.filter((df) => !savedIds.has(df.id));
+          setDraftFiles(left);
+          setSelectedFileId(left[0]?.id ?? null);
+          setExistingDispatches((list) => [...saved, ...list]);
         }
       }
     } catch (err) {
       console.error("Error saving dispatch record:", err);
-      toast({
-        title: "Failed to Save",
-        description:
-          err?.response?.data?.message ||
-          err?.message ||
-          "An error occurred while saving the dispatch.",
-        status: "error",
-        duration: 4000,
-        isClosable: true,
-      });
+      toast({ title: "Failed to Save", description: err?.response?.data?.message || err?.message || "An error occurred while saving the dispatch.", status: "error", duration: 4000, isClosable: true });
     } finally {
       setIsSaving(false);
     }
   };
 
+  /* ------------------------------------------------------------------------ */
+  /*  Render                                                                   */
+  /* ------------------------------------------------------------------------ */
   return (
     <>
       <Helmet>
@@ -1605,17 +1795,39 @@ export default function DispatchForm() {
         pb={2}
       >
         {isParsing && (
-          <Box
+          <Flex
             position="absolute"
             top={0}
             left={0}
             right={0}
             bottom={0}
-            bg="rgba(255, 255, 255, 0.45)"
-            zIndex={1000}
+            bg="rgba(255, 255, 255, 0.78)"
+            backdropFilter="blur(2px)"
+            zIndex={1500}
             cursor="wait"
             pointerEvents="all"
-          />
+            align="center"
+            justify="center"
+          >
+            <VStack
+              spacing={3}
+              bg="white"
+              p={6}
+              borderRadius="xl"
+              boxShadow="2xl"
+              border="1px solid #CBD5E1"
+              textAlign="center"
+              maxW="420px"
+            >
+              <Spinner size="xl" color="brand.500" thickness="4px" speed="0.7s" />
+              <Text fontWeight="bold" fontSize="md" color="gray.800">
+                Resolving Order Records & SOBs...
+              </Text>
+              <Text fontSize="xs" color="gray.600">
+                {parsingProgress || "Checking ERP records across POs and products. Please wait until matching completes."}
+              </Text>
+            </VStack>
+          </Flex>
         )}
 
         <Flex
@@ -1627,7 +1839,7 @@ export default function DispatchForm() {
           overflow="hidden"
           pointerEvents={isParsing ? "none" : "auto"}
         >
-          {/* Left Side: Full Left Screen PDF Document Preview — Strictly Fixed / Stationary */}
+          {/* Left Side: PDF Document Preview */}
           <Box
             w={{ base: "100%", lg: "50%" }}
             h={{ base: "480px", lg: "100%" }}
@@ -1649,11 +1861,9 @@ export default function DispatchForm() {
               flexDirection="column"
               overflow="hidden"
             >
-              {/* Header with Title, File Pager < 1 of 2 >, and Document Controls */}
               {selectedFile && (
                 <Flex justify="space-between" align="center" px={3} py={1.5} bg="white" borderBottom="1px solid #E2E8F0">
                   <HStack spacing={2} align="center" minW="0" flex="1">
-                    {/* File Pager < 1 of 2 > */}
                     {draftFiles.length > 1 && (
                       <HStack spacing={1} bg="#F1F5F9" px={1.5} py="2px" borderRadius="md" flexShrink={0}>
                         <IconButton
@@ -1735,7 +1945,6 @@ export default function DispatchForm() {
                 </Flex>
               )}
 
-              {/* PDF Viewer Body */}
               <Box
                 flex="1"
                 w="100%"
@@ -1780,7 +1989,7 @@ export default function DispatchForm() {
             </Box>
           </Box>
 
-          {/* Right Side: Step 1, Step 2, Step 3 & Action Buttons (Scrolls Independently) */}
+          {/* Right Side: Step 1, Step 2, Step 3 & Action Buttons */}
           <VStack
             flex="1"
             minW="0"
@@ -1796,16 +2005,9 @@ export default function DispatchForm() {
               "&::-webkit-scrollbar-thumb": { background: "#CBD5E1", borderRadius: "4px" },
             }}
           >
-            {/* Step 1: Upload Delivery Challan(s) Card */}
+            {/* Step 1 */}
             <SectionLayout>
-              <Box
-                w="100%"
-                bg="white"
-                borderRadius="md"
-                border="1px solid #E2E8F0"
-                p={2.5}
-                shadow="xs"
-              >
+              <Box w="100%" bg="white" borderRadius="md" border="1px solid #E2E8F0" p={2.5} shadow="xs">
                 <Flex justify="space-between" align="center" mb={1.5} wrap="wrap" gap={2}>
                   <HStack spacing={2} align="center">
                     <Box color="#275B9B" fontSize="1rem">
@@ -1816,12 +2018,11 @@ export default function DispatchForm() {
                     </Text>
                   </HStack>
                   <Text fontSize="0.65rem" color="gray.500">
-                    Max 5 files
+                    Max {MAX_FILES} files
                   </Text>
                 </Flex>
                 <Divider mb={2} borderColor="#E2E8F0" />
 
-                {/* Hidden file input */}
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -1832,7 +2033,6 @@ export default function DispatchForm() {
                   disabled={draftFiles.length >= MAX_FILES}
                 />
 
-                {/* Drag and Drop Zone */}
                 <Box
                   border="1.5px dashed"
                   borderColor={draftFiles.length >= MAX_FILES ? "#E2E8F0" : "#CBD5E0"}
@@ -1843,11 +2043,7 @@ export default function DispatchForm() {
                   cursor={draftFiles.length >= MAX_FILES ? "not-allowed" : "pointer"}
                   bg={draftFiles.length >= MAX_FILES ? "#F7FAFC" : "#FAFCFF"}
                   opacity={draftFiles.length >= MAX_FILES ? 0.6 : 1}
-                  _hover={
-                    draftFiles.length >= MAX_FILES
-                      ? {}
-                      : { borderColor: "#275B9B", bg: "#F0F7FF" }
-                  }
+                  _hover={draftFiles.length >= MAX_FILES ? {} : { borderColor: "#275B9B", bg: "#F0F7FF" }}
                   onDragOver={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
@@ -1860,9 +2056,7 @@ export default function DispatchForm() {
                     }
                   }}
                   onClick={() => {
-                    if (draftFiles.length < MAX_FILES) {
-                      fileInputRef.current?.click();
-                    }
+                    if (draftFiles.length < MAX_FILES) fileInputRef.current?.click();
                   }}
                   transition="all 0.2s"
                 >
@@ -1885,309 +2079,247 @@ export default function DispatchForm() {
                       ) : (
                         <Text fontSize="0.74rem" color="gray.700" fontWeight="500">
                           Drag and drop Delivery Challan file(s) here, or{" "}
-                          <Text
-                            as="span"
-                            color="#275B9B"
-                            fontWeight="600"
-                            textDecoration="underline"
-                          >
+                          <Text as="span" color="#275B9B" fontWeight="600" textDecoration="underline">
                             browse
                           </Text>
                         </Text>
                       )}
                       <Text fontSize="0.65rem" color="gray.500">
-                        Only PDF delivery challans supported ({draftFiles.length}/5 uploaded)
+                        Only PDF delivery challans supported ({draftFiles.length}/{MAX_FILES} uploaded)
                       </Text>
                     </VStack>
                   )}
                 </Box>
-
-                {/* Upload box ends cleanly with no attached files list here */}
               </Box>
             </SectionLayout>
 
-            {/* Step 2: Key Challan Header */}
+            {/* Step 2 */}
             <SectionLayout>
-                <Box
-                  w="100%"
-                  bg="white"
-                  borderRadius="md"
-                  border="1px solid #E2E8F0"
-                  p={4}
-                  shadow="xs"
-                >
-                  <HStack spacing={2} mb={2} align="center">
+              <Box w="100%" bg="white" borderRadius="md" border="1px solid #E2E8F0" p={4} shadow="xs">
+                <HStack spacing={2} mb={2} align="center">
+                  <Box color="#275B9B" fontSize="1.1rem">
+                    <FiFileText />
+                  </Box>
+                  <Text fontWeight="600" fontSize="0.85rem" color="#2D3748">
+                    Step 2 — Key Challan Header
+                  </Text>
+                </HStack>
+                <Divider mb={3} borderColor="#E2E8F0" />
+
+                <VStack spacing={3} align="stretch">
+                  <Flex direction={{ base: "column", md: "row" }} gap={3} w="100%" align="flex-start">
+                    <FormControl isInvalid={!!errors.challanNo} w={{ base: "100%", md: "50%" }}>
+                      <CustomFormLabel>Challan No</CustomFormLabel>
+                      {/* Empty: the Delivery challan series gives the number when it is saved; typing off: read only */}
+                      <CustomInput
+                        placeholder={challanSeries?.next ? `Next from the series: ${challanSeries.next}` : "Given from the series when saved"}
+                        value={challanTyped ? headerData.challanNo : ""}
+                        isReadOnly={!challanTyped}
+                        title={challanTyped ? "Leave empty to take the next number of the Delivery challan series" : "The challan number comes from the Delivery challan series"}
+                        onChange={(e) => handleHeaderChange("challanNo", e.target.value)}
+                        style={{ height: "1.5rem", fontSize: "0.75rem" }}
+                      />
+                      {errors.challanNo && (
+                        <FormErrorMessage fontSize="0.7rem">{errors.challanNo}</FormErrorMessage>
+                      )}
+                    </FormControl>
+
+                    <FormControl isInvalid={!!errors.challanDate} w={{ base: "100%", md: "50%" }}>
+                      <CustomFormLabel>
+                        Challan Date <Text as="span" color="red.500">*</Text>
+                      </CustomFormLabel>
+                      <CustomInput
+                        type="date"
+                        value={headerData.challanDate}
+                        onChange={(e) => handleHeaderChange("challanDate", e.target.value)}
+                        style={{ height: "1.5rem", fontSize: "0.75rem" }}
+                      />
+                      {errors.challanDate && (
+                        <FormErrorMessage fontSize="0.7rem">{errors.challanDate}</FormErrorMessage>
+                      )}
+                    </FormControl>
+                  </Flex>
+
+                  {/* Beyond the over-delivery allowance: only for whoever may, with the reason */}
+                  {challanSeries?.mayOverDeliver && (
+                    <FormControl w="100%">
+                      <CustomFormLabel>Over-delivery reason</CustomFormLabel>
+                      <CustomInput
+                        placeholder="Only when a line goes beyond the allowed % above its order"
+                        value={headerData.overDeliveryReason || ""}
+                        onChange={(e) => handleHeaderChange("overDeliveryReason", e.target.value)}
+                        style={{ height: "1.5rem", fontSize: "0.75rem" }}
+                      />
+                    </FormControl>
+                  )}
+
+                  <Flex direction={{ base: "column", md: "row" }} gap={3} w="100%" align="flex-start">
+                    <FormControl isInvalid={!!errors.client} w={{ base: "100%", md: "33.33%" }}>
+                      <CustomFormLabel>
+                        Client <Text as="span" color="red.500">*</Text>
+                      </CustomFormLabel>
+                      <CustomInput
+                        placeholder="Client Name"
+                        value={headerData.client}
+                        onChange={(e) => handleHeaderChange("client", e.target.value)}
+                        style={{ height: "1.5rem", fontSize: "0.75rem" }}
+                      />
+                      {errors.client && <FormErrorMessage fontSize="0.7rem">{errors.client}</FormErrorMessage>}
+                    </FormControl>
+
+                    <FormControl w={{ base: "100%", md: "33.33%" }}>
+                      <CustomFormLabel>PO No</CustomFormLabel>
+                      <CustomInput
+                        placeholder="Client PO Number"
+                        value={headerData.poNo}
+                        onChange={(e) => handleHeaderChange("poNo", e.target.value)}
+                        style={{ height: "1.5rem", fontSize: "0.75rem" }}
+                      />
+                    </FormControl>
+
+                    <FormControl w={{ base: "100%", md: "33.33%" }}>
+                      <CustomFormLabel>Ship-to Address</CustomFormLabel>
+                      <CustomInput
+                        placeholder="Delivery / Consignee Address"
+                        value={headerData.shipToAddress}
+                        onChange={(e) => handleHeaderChange("shipToAddress", e.target.value)}
+                        style={{ height: "1.5rem", fontSize: "0.75rem" }}
+                      />
+                    </FormControl>
+                  </Flex>
+
+                  <Flex direction={{ base: "column", md: "row" }} gap={3} w="100%" align="flex-start" wrap="wrap">
+                    <FormControl w={{ base: "100%", md: "calc(50% - 6px)", xl: "calc(25% - 9px)" }}>
+                      <CustomFormLabel>Transporter</CustomFormLabel>
+                      <CustomInput
+                        placeholder="Transport Company"
+                        value={headerData.transporter}
+                        onChange={(e) => handleHeaderChange("transporter", e.target.value)}
+                        style={{ height: "1.5rem", fontSize: "0.75rem" }}
+                      />
+                    </FormControl>
+
+                    <FormControl w={{ base: "100%", md: "calc(50% - 6px)", xl: "calc(25% - 9px)" }}>
+                      <CustomFormLabel>LR / Docket No</CustomFormLabel>
+                      <CustomInput
+                        placeholder="Docket No"
+                        value={headerData.lrDocketNo}
+                        onChange={(e) => handleHeaderChange("lrDocketNo", e.target.value)}
+                        style={{ height: "1.5rem", fontSize: "0.75rem" }}
+                      />
+                    </FormControl>
+
+                    <FormControl w={{ base: "100%", md: "calc(50% - 6px)", xl: "calc(25% - 9px)" }}>
+                      <CustomFormLabel>Vehicle No</CustomFormLabel>
+                      <CustomInput
+                        placeholder="e.g. GJ-01-XX-1234"
+                        value={headerData.vehicleNo}
+                        onChange={(e) => handleHeaderChange("vehicleNo", e.target.value)}
+                        style={{ height: "1.5rem", fontSize: "0.75rem" }}
+                      />
+                    </FormControl>
+
+                    <FormControl w={{ base: "100%", md: "calc(50% - 6px)", xl: "calc(25% - 9px)" }}>
+                      <CustomFormLabel>E-Way Bill No</CustomFormLabel>
+                      <CustomInput
+                        placeholder="E-Way Bill Number"
+                        value={headerData.eWayBillNo}
+                        onChange={(e) => handleHeaderChange("eWayBillNo", e.target.value)}
+                        style={{ height: "1.5rem", fontSize: "0.75rem" }}
+                      />
+                    </FormControl>
+                  </Flex>
+                </VStack>
+              </Box>
+            </SectionLayout>
+
+            {/* Step 3 */}
+            <SectionLayout>
+              <Box w="100%" bg="white" borderRadius="md" border="1px solid #E2E8F0" p={4} shadow="xs">
+                <Flex justify="space-between" align="center" mb={2} wrap="wrap" gap={2}>
+                  <HStack spacing={2} align="center">
                     <Box color="#275B9B" fontSize="1.1rem">
-                      <FiFileText />
+                      <FiTruck />
                     </Box>
                     <Text fontWeight="600" fontSize="0.85rem" color="#2D3748">
-                      Step 2 — Key Challan Header
+                      Step 3 — Pick SOB Lines &amp; Qty
                     </Text>
-                  </HStack>
-                  <Divider mb={3} borderColor="#E2E8F0" />
-
-                  {/* Header Form Grid */}
-                  <VStack spacing={3} align="stretch">
-                    {/* Row 1: Challan No, Challan Date */}
-                    <Flex
-                      direction={{ base: "column", md: "row" }}
-                      gap={3}
-                      w="100%"
-                      align="flex-start"
-                    >
-                      <FormControl
-                        isInvalid={!!errors.challanNo}
-                        w={{ base: "100%", md: "50%" }}
-                      >
-                        <CustomFormLabel>
-                          Challan No
-                        </CustomFormLabel>
-                        {/* Empty: the Delivery challan series gives the number when it is saved; typing off: read only */}
-                        <CustomInput
-                          placeholder={challanSeries?.next ? `Next from the series: ${challanSeries.next}` : "Given from the series when saved"}
-                          value={challanTyped ? headerData.challanNo : ""}
-                          isReadOnly={!challanTyped}
-                          title={challanTyped ? "Leave empty to take the next number of the Delivery challan series" : "The challan number comes from the Delivery challan series"}
-                          onChange={(e) =>
-                            handleHeaderChange("challanNo", e.target.value)
-                          }
-                          style={{ height: "1.5rem", fontSize: "0.75rem" }}
-                        />
-                        {errors.challanNo && (
-                          <FormErrorMessage fontSize="0.7rem">
-                            {errors.challanNo}
-                          </FormErrorMessage>
-                        )}
-                      </FormControl>
-
-                      <FormControl
-                        isInvalid={!!errors.challanDate}
-                        w={{ base: "100%", md: "50%" }}
-                      >
-                        <CustomFormLabel>
-                          Challan Date <Text as="span" color="red.500">*</Text>
-                        </CustomFormLabel>
-                        <CustomInput
-                          type="date"
-                          value={headerData.challanDate}
-                          onChange={(e) =>
-                            handleHeaderChange("challanDate", e.target.value)
-                          }
-                          style={{ height: "1.5rem", fontSize: "0.75rem" }}
-                        />
-                        {errors.challanDate && (
-                          <FormErrorMessage fontSize="0.7rem">
-                            {errors.challanDate}
-                          </FormErrorMessage>
-                        )}
-                      </FormControl>
-                    </Flex>
-
-                    {/* Beyond the over-delivery allowance: only for whoever holds dispatch_over_deliver, with the reason */}
-                    {challanSeries?.mayOverDeliver && (
-                      <FormControl w="100%">
-                        <CustomFormLabel>Over-delivery reason</CustomFormLabel>
-                        <CustomInput
-                          placeholder="Only when a line goes beyond the allowed % above its order"
-                          value={headerData.overDeliveryReason || ""}
-                          onChange={(e) => handleHeaderChange("overDeliveryReason", e.target.value)}
-                          style={{ height: "1.5rem", fontSize: "0.75rem" }}
-                        />
-                      </FormControl>
+                    {lines.length > 0 && (
+                      <Badge colorScheme="blue" fontSize="0.7rem">
+                        {lines.length} {lines.length === 1 ? "Item" : "Items"}
+                      </Badge>
                     )}
-
-                    {/* Row 2: Client Name, PO No, Ship-to Address */}
-                    <Flex
-                      direction={{ base: "column", md: "row" }}
-                      gap={3}
-                      w="100%"
-                      align="flex-start"
-                    >
-                      <FormControl
-                        isInvalid={!!errors.client}
-                        w={{ base: "100%", md: "33.33%" }}
-                      >
-                        <CustomFormLabel>
-                          Client <Text as="span" color="red.500">*</Text>
-                        </CustomFormLabel>
-                        <CustomInput
-                          placeholder="Client Name"
-                          value={headerData.client}
-                          onChange={(e) =>
-                            handleHeaderChange("client", e.target.value)
-                          }
-                          style={{ height: "1.5rem", fontSize: "0.75rem" }}
-                        />
-                        {errors.client && (
-                          <FormErrorMessage fontSize="0.7rem">
-                            {errors.client}
-                          </FormErrorMessage>
-                        )}
-                      </FormControl>
-
-                      <FormControl w={{ base: "100%", md: "33.33%" }}>
-                        <CustomFormLabel>PO No</CustomFormLabel>
-                        <CustomInput
-                          placeholder="Client PO Number"
-                          value={headerData.poNo}
-                          onChange={(e) =>
-                            handleHeaderChange("poNo", e.target.value)
-                          }
-                          style={{ height: "1.5rem", fontSize: "0.75rem" }}
-                        />
-                      </FormControl>
-
-                      <FormControl w={{ base: "100%", md: "33.33%" }}>
-                        <CustomFormLabel>Ship-to Address</CustomFormLabel>
-                        <CustomInput
-                          placeholder="Delivery / Consignee Address"
-                          value={headerData.shipToAddress}
-                          onChange={(e) =>
-                            handleHeaderChange("shipToAddress", e.target.value)
-                          }
-                          style={{ height: "1.5rem", fontSize: "0.75rem" }}
-                        />
-                      </FormControl>
-                    </Flex>
-
-                    {/* Row 3: Transporter, LR/Docket No, Vehicle No, E-Way Bill No */}
-                    <Flex
-                      direction={{ base: "column", md: "row" }}
-                      gap={3}
-                      w="100%"
-                      align="flex-start"
-                      wrap="wrap"
-                    >
-                      <FormControl w={{ base: "100%", md: "calc(50% - 6px)", xl: "calc(25% - 9px)" }}>
-                        <CustomFormLabel>Transporter</CustomFormLabel>
-                        <CustomInput
-                          placeholder="Transport Company"
-                          value={headerData.transporter}
-                          onChange={(e) =>
-                            handleHeaderChange("transporter", e.target.value)
-                          }
-                          style={{ height: "1.5rem", fontSize: "0.75rem" }}
-                        />
-                      </FormControl>
-
-                      <FormControl w={{ base: "100%", md: "calc(50% - 6px)", xl: "calc(25% - 9px)" }}>
-                        <CustomFormLabel>LR / Docket No</CustomFormLabel>
-                        <CustomInput
-                          placeholder="Docket No"
-                          value={headerData.lrDocketNo}
-                          onChange={(e) =>
-                            handleHeaderChange("lrDocketNo", e.target.value)
-                          }
-                          style={{ height: "1.5rem", fontSize: "0.75rem" }}
-                        />
-                      </FormControl>
-
-                      <FormControl w={{ base: "100%", md: "calc(50% - 6px)", xl: "calc(25% - 9px)" }}>
-                        <CustomFormLabel>Vehicle No</CustomFormLabel>
-                        <CustomInput
-                          placeholder="e.g. GJ-01-XX-1234"
-                          value={headerData.vehicleNo}
-                          onChange={(e) =>
-                            handleHeaderChange("vehicleNo", e.target.value)
-                          }
-                          style={{ height: "1.5rem", fontSize: "0.75rem" }}
-                        />
-                      </FormControl>
-
-                      <FormControl w={{ base: "100%", md: "calc(50% - 6px)", xl: "calc(25% - 9px)" }}>
-                        <CustomFormLabel>E-Way Bill No</CustomFormLabel>
-                        <CustomInput
-                          placeholder="E-Way Bill Number"
-                          value={headerData.eWayBillNo}
-                          onChange={(e) =>
-                            handleHeaderChange("eWayBillNo", e.target.value)
-                          }
-                          style={{ height: "1.5rem", fontSize: "0.75rem" }}
-                        />
-                      </FormControl>
-                    </Flex>
-                  </VStack>
-                </Box>
-              </SectionLayout>
-
-              {/* Step 3: Dispatch Lines Card */}
-              <SectionLayout>
-            <Box
-              w="100%"
-              bg="white"
-              borderRadius="md"
-              border="1px solid #E2E8F0"
-              p={4}
-              shadow="xs"
-            >
-              <Flex justify="space-between" align="center" mb={2}>
-                    <HStack spacing={2} align="center">
-                      <Box color="#275B9B" fontSize="1.1rem">
-                        <FiTruck />
-                      </Box>
-                      <Text fontWeight="600" fontSize="0.85rem" color="#2D3748">
-                        Step 3 — Pick SOB Lines &amp; Qty
-                      </Text>
-                      {lines.length > 0 && (
-                        <Badge colorScheme="blue" fontSize="0.7rem">
-                          {lines.length} {lines.length === 1 ? "Item" : "Items"}
-                        </Badge>
-                      )}
-                    </HStack>
-                  </Flex>
-                  <Divider mb={3} borderColor="#E2E8F0" />
-
-                  {/* Lines Table */}
-                  <TableContainer
-                    border="1px solid"
-                    borderColor="#E2E8F0"
-                    borderRadius="md"
+                    {lines.length > 0 && (
+                      <Badge
+                        data-testid="dispatch-total"
+                        colorScheme={qtyMismatch || parseWarnings.length > 0 ? "orange" : "green"}
+                        title={[qtyMismatch ? "The dispatch quantity is not the total printed on the challan" : "", ...parseWarnings].filter(Boolean).join("\n") || undefined} fontSize="0.7rem">
+                        Dispatch: {totalDispatchQty.toLocaleString("en-IN")}
+                        {declaredTotalQty > 0 ? ` / Challan: ${declaredTotalQty.toLocaleString("en-IN")}` : ` / Ordered: ${totalOrderedQty.toLocaleString("en-IN")}`}
+                      </Badge>
+                    )}
+                  </HStack>
+                  <HStack spacing={2}>
+                  <Button size="xs" h="1.5rem" fontSize="0.7rem" variant="outline" colorScheme="blue" isDisabled={isParsing} onClick={handleAddLine} data-testid="dispatch-add-line">
+                    + Add line
+                  </Button>
+                  <Button
+                    size="xs"
+                    h="1.5rem"
+                    fontSize="0.7rem"
+                    variant="outline"
+                    colorScheme="blue"
+                    leftIcon={<FiRefreshCw />}
+                    isLoading={isRematching}
+                    isDisabled={isParsing || lines.length === 0}
+                    onClick={() => handleRematch(selectedFileId)}
+                    title="Match the lines with the SOBs again (the SOBs you picked are kept)"
                   >
-                    <Table size="sm" variant="simple">
-                      <Thead bg="#F7FAFC">
+                    Re-match SOBs
+                  </Button>
+                  </HStack>
+                </Flex>
+                <Divider mb={3} borderColor="#E2E8F0" />
+
+                <TableContainer border="1px solid" borderColor="#E2E8F0" borderRadius="md">
+                  {/* Fixed widths: every column, the quantity above all, in view without scrolling sideways */}
+                  <Table size="sm" variant="simple" sx={{ tableLayout: "fixed", "th, td": { px: "5px", whiteSpace: "normal", wordBreak: "normal", overflowWrap: "normal", textTransform: "none", letterSpacing: "normal" } }}>
+                    <Thead bg="#F7FAFC">
+                      <Tr>
+                        <Th fontSize="0.7rem" color="gray.600" py={2} w="4%">#</Th>
+                        <Th fontSize="0.7rem" color="gray.600" py={2} w="28%">SOB Line / Product</Th>
+                        <Th fontSize="0.7rem" color="gray.600" py={2} w="16%">Batch No</Th>
+                        <Th fontSize="0.7rem" color="gray.600" py={2} isNumeric w="12%">Ordered</Th>
+                        <Th fontSize="0.7rem" color="gray.600" py={2} isNumeric w="9%">Prev Disp</Th>
+                        <Th fontSize="0.7rem" color="gray.600" py={2} isNumeric w="12%">Balance</Th>
+                        <Th fontSize="0.7rem" color="gray.600" py={2} w="13%">Dispatch Qty *</Th>
+                        <Th fontSize="0.7rem" color="gray.600" py={2} w="6%" aria-label="Delete" />
+                      </Tr>
+                    </Thead>
+                    <Tbody>
+                      {lines.length === 0 ? (
                         <Tr>
-                          <Th fontSize="0.7rem" color="gray.600" py={2} w="6%">
-                            #
-                          </Th>
-                          <Th fontSize="0.7rem" color="gray.600" py={2} w="32%">
-                            SOB Line / Product
-                          </Th>
-                          <Th fontSize="0.7rem" color="gray.600" py={2} w="18%">
-                            Batch No
-                          </Th>
-                          <Th fontSize="0.7rem" color="gray.600" py={2} isNumeric w="11%">
-                            Ordered
-                          </Th>
-                          <Th fontSize="0.7rem" color="gray.600" py={2} isNumeric w="10%">
-                            Prev Disp
-                          </Th>
-                          <Th fontSize="0.7rem" color="gray.600" py={2} isNumeric w="11%">
-                            Balance
-                          </Th>
-                          <Th fontSize="0.7rem" color="gray.600" py={2} w="12%">
-                            Dispatch Qty *
-                          </Th>
-                          <Th fontSize="0.7rem" color="gray.600" py={2} w="8%">
-                            Action
-                          </Th>
+                          <Td colSpan={8} textAlign="center" py={8} color="gray.500">
+                            <VStack spacing={1}>
+                              <Text fontSize="0.78rem" color="gray.500">
+                                No dispatch lines added yet.
+                              </Text>
+                              <Text fontSize="0.72rem" color="gray.400">
+                                Upload a delivery challan PDF to extract dispatch items.
+                              </Text>
+                            </VStack>
+                          </Td>
                         </Tr>
-                      </Thead>
-                      <Tbody>
-                        {lines.length === 0 ? (
-                          <Tr>
-                            <Td colSpan={8} textAlign="center" py={8} color="gray.500">
-                              <VStack spacing={1}>
-                                <Text fontSize="0.78rem" color="gray.500">
-                                  No dispatch lines added yet.
-                                </Text>
-                                <Text fontSize="0.72rem" color="gray.400">
-                                  Upload a delivery challan PDF to extract dispatch items.
-                                </Text>
-                              </VStack>
-                            </Td>
-                          </Tr>
-                        ) : (
-                          lines.map((line, idx) => (
+                      ) : (
+                        lines.map((line, idx) => {
+                          const { options: lineSobOptions, hasExactSingle, effectiveSobValue } =
+                            getLineSobContext(line);
+                          const currentSob = findSobIn(availableSobs, effectiveSobValue);
+                          const sobBatches = namedBatchesOf(currentSob);
+                          const hasOrdered = Number(line.ordered) > 0;
+                          const uomLabel = String(line.uom || DEFAULT_UOM).toLowerCase();
+
+                          return (
                             <Tr key={line.id} _hover={{ bg: "#F8FAFC" }}>
                               <Td fontSize="0.75rem" fontWeight="600" color="gray.500">
                                 {idx + 1}
@@ -2195,91 +2327,74 @@ export default function DispatchForm() {
                               <Td>
                                 <VStack align="stretch" spacing={1}>
                                   {line.productName && (
-                                    <Text
-                                      fontSize="0.72rem"
-                                      fontWeight="600"
-                                      color="#1E1E2D"
-                                      noOfLines={1}
-                                    >
+                                    <Text fontSize="0.72rem" fontWeight="600" color="#1E1E2D" noOfLines={2} title={line.productName}>
                                       {line.productName}
                                     </Text>
                                   )}
-                                  {(() => {
-                                    const lineSobOptions = getSobsForLine(line);
-                                    const hasExactSingle = lineSobOptions.length === 1 && lineSobOptions[0].isSimilar;
-                                    const singleSobNo = hasExactSingle ? lineSobOptions[0].sobNo : "";
-                                    const isCurrentValid = Boolean(
-                                      line.sobLine && lineSobOptions.some((o) => o.sobNo === line.sobLine && o.isSimilar)
-                                    );
-                                    const effectiveSobValue = isCurrentValid ? line.sobLine : singleSobNo;
-
-                                    return (
-                                      <CustomSelect
-                                        placeholder={hasExactSingle ? undefined : "Select SOB..."}
-                                        value={effectiveSobValue}
-                                        onChange={(e) => handleSobChange(line.id, e.target.value)}
-                                        size="xs"
-                                        minW="320px"
-                                        menuMaxH="260px"
-                                        isSearchable={true}
-                                        style={{ height: "1.6rem", fontSize: "0.72rem" }}
-                                      >
-                                        {lineSobOptions.map((opt) => (
-                                          <option
-                                            key={opt.sobNo}
-                                            value={opt.sobNo}
-                                          >
-                                            {opt.label}
-                                          </option>
-                                        ))}
-                                      </CustomSelect>
-                                    );
-                                  })()}
+                                  <CustomSelect
+                                    placeholder={hasExactSingle ? undefined : "Select SOB..."}
+                                    value={effectiveSobValue}
+                                    onChange={(e) => handleSobChange(line.id, e.target.value)}
+                                    size="xs"
+                                    minW="0"
+                                    menuMaxH="260px"
+                                    isSearchable={true}
+                                    style={{ height: "1.6rem", fontSize: "0.72rem" }}
+                                  >
+                                    {lineSobOptions.map((opt) => (
+                                      <option key={opt.sobNo} value={opt.sobNo}>
+                                        {opt.label}
+                                      </option>
+                                    ))}
+                                  </CustomSelect>
                                 </VStack>
                               </Td>
                               <Td>
-                                {(() => {
-                                  const lineOpts = getSobsForLine(line);
-                                  const hasExactSingle = lineOpts.length === 1 && lineOpts[0].isSimilar;
-                                  const isCurrentValid = Boolean(
-                                    line.sobLine && lineOpts.some((o) => o.sobNo === line.sobLine && o.isSimilar)
-                                  );
-                                  const effectiveSob = isCurrentValid ? line.sobLine : (hasExactSingle ? lineOpts[0].sobNo : "");
-                                  const currentSob = availableSobs.find((s) => s.sobNo === effectiveSob);
-                                  const sobBatches = Array.isArray(currentSob?.batches) ? currentSob.batches : [];
-
-                                  if (sobBatches.length > 0) {
-                                    return (
-                                      <CustomSelect
-                                        placeholder="Select Batch"
-                                        value={line.batchNo || ""}
-                                        onChange={(e) => handleBatchChange(line.id, e.target.value)}
-                                        size="xs"
-                                        minW="160px"
-                                        menuMaxH="220px"
-                                        style={{ height: "1.6rem", fontSize: "0.72rem" }}
-                                      >
-                                        {sobBatches.map((b, bIdx) => (
-                                          <option key={b._id || `${b.batchName}_${bIdx}`} value={b.batchName}>
-                                            {b.batchName} {b.qty ? `(${b.qty.toLocaleString("en-IN")} pcs)` : ""}
-                                          </option>
-                                        ))}
-                                        {line.batchNo && !sobBatches.some((b) => b.batchName === line.batchNo) && (
-                                          <option value={line.batchNo}>{line.batchNo}</option>
-                                        )}
-                                      </CustomSelect>
-                                    );
-                                  }
-
-                                  return (
-                                    <CustomInput
-                                      placeholder="Batch No"
-                                      value={line.batchNo || ""}
-                                      onChange={(e) => handleBatchChange(line.id, e.target.value)}
-                                      style={{ height: "1.6rem", fontSize: "0.72rem" }}
-                                    />
-                                  );
-                                })()}
+                                <Box title={line.batchWarning || undefined} {...(line.batchWarning ? ORANGE : {})}>
+                                {sobBatches.length > 0 ? (
+                                  <CustomSelect
+                                    placeholder="Select Batch"
+                                    value={line.batchNo || ""}
+                                    onChange={(e) => handleBatchChange(line.id, e.target.value)}
+                                    size="xs"
+                                    minW="0"
+                                    menuMaxH="220px"
+                                    style={{ height: "1.6rem", fontSize: "0.72rem" }}
+                                  >
+                                    {sobBatches.map((b, bIdx) => (
+                                      <option key={b._id || `${b.batchName}_${bIdx}`} value={b.batchName}>
+                                        {b.batchName}{" "}
+                                        {getBatchQty(b)
+                                          ? `(${getBatchQty(b).toLocaleString("en-IN")} ${uomLabel})`
+                                          : ""}
+                                      </option>
+                                    ))}
+                                    {line.batchNo && !sobBatches.some((b) => b.batchName === line.batchNo) && (
+                                      <option value={line.batchNo}>{line.batchNo}</option>
+                                    )}
+                                  </CustomSelect>
+                                ) : (
+                                  <CustomInput
+                                    placeholder="Batch No"
+                                    value={line.batchNo || ""}
+                                    onChange={(e) => handleBatchChange(line.id, e.target.value)}
+                                    style={{ height: "1.6rem", fontSize: "0.72rem" }}
+                                  />
+                                )}
+                                {(fgLots[String(line.sobLine || "").trim()] || []).length > 1 && (
+                                  <CustomSelect
+                                    aria-label="Finished goods lot"
+                                    value={line.fgBatch || ""}
+                                    onChange={(e) => handleLineChange(line.id, "fgBatch", e.target.value)}
+                                    style={{ height: "1.4rem", fontSize: "0.7rem", marginTop: "4px" }}
+                                  >
+                                    <option value="">Any lot (oldest first)</option>
+                                    {fgLots[String(line.sobLine || "").trim()].map((x) => (
+                                      <option key={x.batch} value={x.batch}>{`${x.batch || "No batch"} · ${x.quantity}`}</option>
+                                    ))}
+                                  </CustomSelect>
+                                )}
+                                </Box>
                               </Td>
                               <Td isNumeric fontSize="0.75rem" color="gray.600">
                                 {line.ordered || 0}
@@ -2287,43 +2402,51 @@ export default function DispatchForm() {
                               <Td isNumeric fontSize="0.75rem" color="#275B9B" fontWeight="600">
                                 {line.alreadyDisp || 0}
                               </Td>
-                              <Td isNumeric fontSize="0.75rem" fontWeight="600" color={line.isOverrun ? "#8950FC" : Number(line.balance) === 0 ? "green.600" : "orange.600"}>
-                                <VStack align="flex-end" spacing={0}>
-                                  <Text>{line.isOverrun ? `+${line.balance}` : (line.balance ?? 0)}</Text>
-                                  {Number(line.alreadyDisp) > 0 && (
-                                    <Text fontSize="0.65rem" color="gray.500" fontWeight="normal">
-                                      (Prev: {line.alreadyDisp})
-                                    </Text>
-                                  )}
-                                  {line.isOverrun ? (
-                                    <Badge colorScheme="purple" fontSize="0.6rem" px={1} py={0}>
-                                      Completed (Extra)
-                                    </Badge>
-                                  ) : Number(line.ordered) > 0 && Number(line.alreadyDisp) >= Number(line.ordered) ? (
-                                    <Badge colorScheme="green" fontSize="0.6rem" px={1} py={0}>
-                                      Completed
-                                    </Badge>
-                                  ) : null}
-                                </VStack>
+                              <Td
+                                isNumeric
+                                fontSize="0.75rem"
+                                fontWeight="600"
+                                color={
+                                  !hasOrdered
+                                    ? "gray.400"
+                                    : line.isOverrun
+                                      ? "#8950FC"
+                                      : Number(line.balance) === 0
+                                        ? "green.600"
+                                        : "orange.600"
+                                }
+                              >
+                                {/* No ordered quantity (no SOB / batch not found): a "0" would look like
+                                    "fully dispatched", so show a dash instead */}
+                                {!hasOrdered ? (
+                                  <Text title="No ordered quantity - select the SOB / batch">—</Text>
+                                ) : (
+                                  <VStack align="flex-end" spacing={0}>
+                                    <Text>{line.isOverrun ? `+${line.balance}` : line.balance ?? 0}</Text>
+                                    {line.isOverrun ? (
+                                      <Badge colorScheme="purple" fontSize="0.6rem" px={1} py={0}>
+                                        Completed (Extra)
+                                      </Badge>
+                                    ) : Number(line.alreadyDisp) >= Number(line.ordered) ? (
+                                      <Badge colorScheme="green" fontSize="0.6rem" px={1} py={0}>
+                                        Completed
+                                      </Badge>
+                                    ) : null}
+                                  </VStack>
+                                )}
                               </Td>
                               <Td>
-                                <CustomInput
-                                  type="number"
-                                  min="0"
-                                  placeholder="Qty"
-                                  value={line.dispatchQty || ""}
-                                  onChange={(e) =>
-                                    handleLineChange(line.id, "dispatchQty", e.target.value)
-                                  }
-                                  style={{ height: "1.5rem", fontSize: "0.75rem" }}
-                                />
-                                {(fgLots[String(line.sobLine || "").trim()] || []).length > 1 && (
-                                  <CustomSelect aria-label="Finished goods lot" value={line.fgBatch || ""} onChange={(e) => handleLineChange(line.id, "fgBatch", e.target.value)}
-                                    style={{ height: "1.4rem", fontSize: "0.7rem", marginTop: "4px" }}>
-                                    <option value="">Any lot (oldest first)</option>
-                                    {fgLots[String(line.sobLine || "").trim()].map((x) => <option key={x.batch} value={x.batch}>{`${x.batch || "No batch"} · ${x.quantity}`}</option>)}
-                                  </CustomSelect>
-                                )}
+                                <Box title={line.qtyWarning || undefined} {...(line.qtyWarning ? ORANGE : {})}>
+                                  <CustomInput
+                                    type="number"
+                                    min="0"
+                                    placeholder="Qty"
+                                    value={line.dispatchQty || ""}
+                                    onChange={(e) => handleLineChange(line.id, "dispatchQty", e.target.value)}
+                                    style={{ height: "1.5rem", fontSize: "0.75rem" }}
+                                  />
+                                  
+                                </Box>
                               </Td>
                               <Td textAlign="center">
                                 <IconButton
@@ -2336,34 +2459,35 @@ export default function DispatchForm() {
                                 />
                               </Td>
                             </Tr>
-                          ))
-                        )}
-                      </Tbody>
-                    </Table>
-                  </TableContainer>
-                </Box>
-              </SectionLayout>
+                          );
+                        })
+                      )}
+                    </Tbody>
+                  </Table>
+                </TableContainer>
+              </Box>
+            </SectionLayout>
 
-          {/* Action Buttons Footer */}
-          <ButtonsLayout>
-            <CustomButton
-              designType={1}
-              onClick={handleSave}
-              isLoading={isSaving}
-              style={{ height: "1.5rem", fontSize: "0.75rem" }}
-            >
-              Save
-            </CustomButton>
-            <CustomButton
-              designType={3}
-              onClick={() => navigate("/admin/dispatch")}
-              style={{ height: "1.5rem", fontSize: "0.75rem" }}
-            >
-              Cancel
-            </CustomButton>
-          </ButtonsLayout>
-        </VStack>
-      </Flex>
+            {/* Action Buttons */}
+            <ButtonsLayout>
+              <CustomButton
+                designType={1}
+                onClick={handleSave}
+                isLoading={isSaving}
+                style={{ height: "1.5rem", fontSize: "0.75rem" }}
+              >
+                Save
+              </CustomButton>
+              <CustomButton
+                designType={3}
+                onClick={() => navigate("/admin/dispatch")}
+                style={{ height: "1.5rem", fontSize: "0.75rem" }}
+              >
+                Cancel
+              </CustomButton>
+            </ButtonsLayout>
+          </VStack>
+        </Flex>
       </Box>
     </>
   );

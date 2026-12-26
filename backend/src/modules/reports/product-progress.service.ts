@@ -111,6 +111,30 @@ export class ProductProgressService {
     return res.rows.map((r) => ({ parentId: r.sheet_id, id: r.id, number: r.number, status: r.status, createdAt: new Date(r.created_at), updatedAt: new Date(r.updated_at), completedAt: r.completed_at === null ? null : new Date(r.completed_at) }));
   }
 
+  /**
+   * What these orders' customers still wait for, per batch (or the order itself), as the dispatch form counts it: ordered
+   * less what went, short pieces still owed and customers' returns counted back
+   */
+  private async pendingDispatch(ctx: Ctx, orderIds: string[]) {
+    const out = new Map<string, { batchNo: string; ordered: number; qty: number }[]>();
+    if (!orderIds.length) return out;
+    const rows = (await ctx.tx.execute<{ order_id: string; batch_no: string | null; ordered: number; gone: number }>(sql`
+      with gone as (
+        select g.order_id, g.batch_id, sum(g.qty)::int as qty from (
+          select dl.order_id, dl.batch_id, dl.quantity - case when dl.short_owed then dl.short_qty else 0 end as qty
+          from dispatch_lines dl join documents d on d.id = dl.dispatch_id where dl.order_id in ${orderIds} and d.status = 'dispatched'
+          union all
+          select rl.order_id, rl.batch_id, -rl.quantity from customer_return_lines rl join documents d on d.id = rl.return_id where rl.order_id in ${orderIds} and d.status = 'posted'
+        ) g group by g.order_id, g.batch_id
+      )
+      select o.id as order_id, b.name as batch_no, coalesce(b.quantity, o.quantity)::int as ordered, coalesce(g.qty, 0)::int as gone
+      from orders_received o left join order_batches b on b.order_id = o.id and o.batch_required
+        left join gone g on g.order_id = o.id and g.batch_id is not distinct from b.id
+      where o.id in ${orderIds} order by o.id, b.line_no`)).rows;
+    for (const r of rows) pushTo(out, r.order_id, { batchNo: r.batch_no ?? '', ordered: Number(r.ordered), qty: Math.max(0, Number(r.ordered) - Number(r.gone)) });
+    return out;
+  }
+
   /** The live one (latest), else the latest cancelled one */
   private pick(list: Child[]): Child | null {
     const live = list.filter((d) => d.status !== 'cancelled');
@@ -137,6 +161,11 @@ export class ProductProgressService {
     const dispatches = byParent(dispatchBuilt
       ? (await this.children(ctx, ids, 'dispatched_as', DISPATCH_TYPE, 'dispatches', 'dispatched_at', sql`, null as designer`)).filter((d) => d.status !== 'cancelled')
       : []);
+    // An order partly gone: what is still to go, by batch, and its challans
+    const partly = orders.filter((o) => o.status !== 'closed' && (dispatches.get(o.id) ?? []).some((d) => d.status === 'dispatched')).map((o) => o.id);
+    const toGo = await this.pendingDispatch(ctx, partly);
+    const dispatchIds = [...dispatches.values()].flat().map((d) => d.id);
+    const challans = new Map(dispatchIds.length ? (await ctx.tx.execute<{ id: string; challan_no: string | null }>(sql`select id, challan_no from dispatches where id in ${dispatchIds}`)).rows.map((r) => [r.id, r.challan_no]) : []);
     const out = new Map<string, { trail: Trail; designer: string | null }>();
     for (const o of orders) {
       const sob = sobOf.get(o.id) ?? null;
@@ -156,7 +185,7 @@ export class ProductProgressService {
           cards: myCards.map((c) => ({ ...c, sheetId: c.parentId })),
           stillToPlan: toPlan.get(o.id) ?? 0,
           // Done once the order is closed (fully dispatched), when its last dispatch went; until then Pending Dispatch
-          dispatch: { built: dispatchBuilt, doneAt: o.status === 'closed' ? lastOf(myDispatches.map((x) => x.completedAt)) : null, docs: myDispatches },
+          dispatch: { built: dispatchBuilt, doneAt: o.status === 'closed' ? lastOf(myDispatches.map((x) => x.completedAt)) : null, docs: myDispatches, challans: myDispatches.filter((d) => d.status === 'dispatched').map((d) => challans.get(d.id) ?? d.number ?? '').filter(Boolean), pending: toGo.get(o.id) ?? [] },
         },
       });
     }
@@ -177,6 +206,10 @@ export class ProductProgressService {
     const aw = trail.artwork;
     const live = <T extends { status: string }>(d: T | null) => (d && d.status !== 'cancelled' ? d : null);
     const sheetsDone = trail.sheets.length > 0 && trail.sheets.every((s) => s.status === 'complete');
+    // Its dispatch: completed, partial (some of it went), or still pending at the Dispatch stage
+    const gone = trail.dispatch.challans ?? [];
+    const dispatchStatus = done ? 'completed' : gone.length ? 'partial' : current.step === 6 ? 'pending_dispatch' : null;
+    const stillToGo = (trail.dispatch.pending ?? []).filter((p) => p.qty > 0);
     const noCardFor = trail.sheets.some((s) => !trail.cards.some((c) => c.sheetId === s.id));
     return {
       id: o.id, orderId: o.id, orderNo: o.number, orderNumber: o.number,
@@ -185,6 +218,11 @@ export class ProductProgressService {
       designer: designer ?? '-', artworkNumber: aw?.number ?? '-',
       jobSheetNo: trail.sheets.map((s) => s.number).join(', ') || '-', jobCardNo: trail.cards.map((c) => c.number).join(', ') || '-',
       paperType: o.paper_type_name ?? '-', paperSpec: paperSpecOf(o.paper_type_name, o.gsm) ?? '-', qty: o.quantity, plantId: o.plant_id,
+      challanNo: gone.join(', ') || '-', dispatchStatus,
+      dispatchStatusDisplay: dispatchStatus === 'completed' ? 'Completed' : dispatchStatus === 'partial' ? 'Partial' : dispatchStatus ? 'Pending Dispatch' : '-',
+      pendingQty: dispatchStatus === 'partial' ? stillToGo.reduce((t, p) => t + p.qty, 0) : 0,
+      totalBatches: (trail.dispatch.pending ?? []).filter((p) => p.batchNo).length, pendingBatches: stillToGo.filter((p) => p.batchNo).length,
+      pendingDispatchItems: dispatchStatus === 'partial' ? stillToGo.map((p) => ({ productName: o.product_name, sobNo: sob?.number ?? '-', batchNo: p.batchNo, qty: p.qty })) : [],
       currentStage: stage.name, currentStageKey: stage.key, stageProgress: { step: current.step, total: STAGES.length, isDone: done },
       isSobCompleted: live(sob)?.status === 'complete', isArtworkCompleted: live(aw)?.status === 'approved', artworkStatus: aw?.status ?? 'pending',
       artworkCompletedDate: iso(live(aw)?.approvedAt), stillToPlan: trail.stillToPlan,

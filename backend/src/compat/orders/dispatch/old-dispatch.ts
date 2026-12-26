@@ -21,7 +21,7 @@ const text = (v: string | null | undefined): string => v ?? '';
  * status); `orderTotalQty` and `orderNo` as the current app's list adds them (the order's whole quantity, its number).
  * Record status 1, or 3 once cancelled (isDeleted too); dispatchStatus: the platform's (draft, dispatched, cancelled).
  */
-export const oldDispatch = (d: Dispatch, orderQuantity: (orderId: string) => number | null) => ({
+export const oldDispatch = (d: Dispatch, orderQuantity: (orderId: string) => number | null, orderPo: (orderId: string) => string | null = () => null) => ({
   id: d.id,
   number: d.number,
   challanNo: d.challanNo ?? '',
@@ -55,6 +55,8 @@ export const oldDispatch = (d: Dispatch, orderQuantity: (orderId: string) => num
     orderId: l.orderId,
     orderNo: l.orderNo,
     orderTotalQty: orderQuantity(l.orderId),
+    // The order's own PO number (the list shows it before the one typed on the challan)
+    orderPoNo: text(orderPo(l.orderId)),
     // What submitted Packing Slips packed of it (ERPNext: Delivery Note Item › Packed Qty)
     packedQty: l.packedQty,
     // Its delivery (owner 2026-12-21): damaged and short on arrival

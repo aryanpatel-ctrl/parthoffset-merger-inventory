@@ -597,7 +597,7 @@ export const certificatesOfAnalysis = pgTable('certificates_of_analysis', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('certificates_of_analysis_tenant_id').on(t.tenantId, t.id),
-  uniqueIndex('certificates_of_analysis_once').on(t.tenantId, t.sobId, sql`lower(${t.productName})`, sql`lower(${t.batchNo})`).where(sql`${t.cancelledAt} is null`),
+  uniqueIndex('certificates_of_analysis_once').on(t.tenantId, t.sobId, sql`lower(${t.productName})`, sql`lower(${t.batchNo})`, sql`coalesce(${t.dispatchId}, '00000000-0000-0000-0000-000000000000'::uuid)`).where(sql`${t.cancelledAt} is null`),
   index('certificates_of_analysis_company_id_fk_idx').on(t.tenantId, t.companyId),
   index('certificates_of_analysis_plant_id_fk_idx').on(t.tenantId, t.plantId),
   index('certificates_of_analysis_dispatch_id_fk_idx').on(t.tenantId, t.dispatchId),

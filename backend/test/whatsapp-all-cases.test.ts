@@ -428,8 +428,7 @@ describe('an operator\'s phone link (owner 2026-12-26)', () => {
     await settle();
     expect(fake.sent).toHaveLength(1);
     expect(fake.sent[0].to).toContain('919876543210');
-    expect(fake.sent[0].text).toContain('નમસ્તે Ramesh');
-    expect(fake.sent[0].text).toContain('नमस्ते Ramesh');
+    expect(fake.sent[0].text).toContain('Hello Ramesh');
     expect(fake.sent[0].text).toContain(url);
     expect(fake.sent[0].text).not.toMatch(/purchase|supplier/i);
     // Stopped before it went: not sent

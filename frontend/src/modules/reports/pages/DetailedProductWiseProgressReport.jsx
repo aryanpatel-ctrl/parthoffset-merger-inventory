@@ -161,7 +161,8 @@ const getStageProgressDetails = (row) => {
   const rawS5End = (isRowJobCardGenerated && isJcCompleted && currentStep > 5) ? (stageDates.dispatch || row?.stageDate) : null;
   const s5End = (s5Start && rawS5End && new Date(rawS5End).getTime() < new Date(s5Start).getTime()) ? s5Start : rawS5End;
 
-  const isDispatchDone = currentStep === 6 && (
+  // Done is the server's word: a part gone is Partial, nothing gone is Pending Dispatch
+  const isDispatchDone = row?.stageProgress?.isDone !== false && row?.dispatchStatus !== "partial" && currentStep === 6 && (
     row?.status === "Done" ||
     row?.status === "Completed" ||
     row?.dispatchStatus === "complete" ||
@@ -609,6 +610,14 @@ export default function DetailedProductWiseProgressReport() {
         color: "#0BB783",
         border: "#B5F5D0",
         label: "Done",
+      };
+    }
+    if (s === "partial") {
+      return {
+        bg: "#FEF3C7",
+        color: "#92400E",
+        border: "#FDE68A",
+        label: "Partial",
       };
     }
     if (s === "overdue") {
@@ -1372,7 +1381,7 @@ export default function DetailedProductWiseProgressReport() {
                       row.jobCardStatus === "completed" ||
                       row.jobCardStatusDisplay === "Completed"
                     );
-                    const isRowDispatched = currentStep === 6 && (
+                    const isRowDispatched = row.stageProgress?.isDone !== false && row.dispatchStatus !== "partial" && currentStep === 6 && (
                       row.status === "Done" ||
                       row.status === "Completed" ||
                       row.dispatchStatus === "complete" ||
@@ -1382,7 +1391,7 @@ export default function DetailedProductWiseProgressReport() {
                       (Boolean(row.challanNo) && row.challanNo !== "-") ||
                       (row.currentStage === "Dispatch" && row.dispatchStatus !== "pending_dispatch" && row.dispatchStatusDisplay !== "Pending Dispatch")
                     );
-                    const statusBadge = getStatusBadge(isRowDispatched ? "Done" : row.status);
+                    const statusBadge = getStatusBadge(isRowDispatched ? "Done" : row.dispatchStatus === "partial" && !/^(overdue|at risk)$/i.test(row.status || "") ? "Partial" : row.status);
 
                     return (
                       <Tr
@@ -1480,7 +1489,7 @@ export default function DetailedProductWiseProgressReport() {
 
                         {/* 3. ORDER ID */}
                         <Td minW="95px" py={2.5} px={3} fontSize="12px" color="#7E8299" fontWeight="500" whiteSpace="nowrap">
-                          {row.orderId && !String(row.orderId).trim().toUpperCase().startsWith("SOB") ? row.orderId : "-"}
+                          {row.orderNo || "-"}
                         </Td>
 
                         {/* 4. QTY */}
@@ -1665,7 +1674,7 @@ export default function DetailedProductWiseProgressReport() {
                                       {row.productName}
                                     </Text>
                                     <Text fontSize="10px" color="#7E8299">
-                                      {row.productCode || row.orderId}
+                                      {row.productCode || row.orderNo}
                                     </Text>
                                   </Box>
                                   <Badge

@@ -1,6 +1,6 @@
 /**
  * Certificate of Analysis (the old team's screen, 2026-12-21) over the compat routes its page uses: the dispatched
- * product lines, the read-only details from the dispatch, the order and the SOB, saved once per SOB, product and batch
+ * product lines, the read-only details from the dispatch, the order and the SOB, saved once per dispatch, SOB, product and batch
  * (saved again: changed), changed, cancelled with a reason (never deleted; a new one may follow), the rights
  * (coa_read / coa_create / coa_update / coa_delete, at the plant), and nothing made by a dispatch on its own.
  */
@@ -16,6 +16,7 @@ import { SettingsService } from '../src/core/settings/settings.service';
 import { gstinCheckChar } from '../src/core/tax/gstin';
 import { Ctx, DbService } from '../src/db/db.service';
 import { DispatchService } from '../src/modules/dispatch/dispatch.service';
+import { ShippingLabelService } from '../src/modules/dispatch/shipping-label.service';
 import { CategoriesService } from '../src/modules/masters/categories.service';
 import { ClientsService } from '../src/modules/masters/clients.service';
 import { ItemsService } from '../src/modules/masters/items.service';
@@ -53,8 +54,8 @@ const ok = async (p: PromiseLike<{ status: number; body: { message: string; data
 };
 
 /** An order to its SOB (front CMYK + a coating, die cut), its Job Sheet completed, its pieces in finished goods, and dispatched */
-const dispatched = async (challanNo: string) => inT(async (ctx) => {
-  const [o] = await app.get(OrdersService).create(ctx, { plantId: t.ahd, orderModeId: t.mode, clientId: t.client, productId: t.product, quantity: 5000, poNo: 'PO-COA-1', poDate: '2026-12-01' });
+const dispatched = async (challanNo: string, poNo = 'PO-COA-1') => inT(async (ctx) => {
+  const [o] = await app.get(OrdersService).create(ctx, { plantId: t.ahd, orderModeId: t.mode, clientId: t.client, productId: t.product, quantity: 5000, poNo, poDate: '2026-12-01' });
   const { sob } = await app.get(OrderFlowService).completeOrder(ctx, o.id);
   await app.get(SobService).update(ctx, sob.id, { processSide: 'front', sizeInMm: '120x80x40', front: { colors: { c: true, m: true, y: true, k: true } }, dieCut: true });
   await app.get(OrderFlowService).completeSob(ctx, sob.id);
@@ -134,7 +135,7 @@ describe('Certificate of Analysis', () => {
     const details = await ok(as('reader').get(`/certificate-of-analysis/details?dispatchId=${legacyId(x.dispatch.id)}&sobNo=${x.sobNo}&productName=Demo%2040%20carton`));
     expect(details).toMatchObject({
       clientName: 'Acme Pharma Ltd', poNo: 'PO-COA-1', poDate: '2026-12-01', invoiceNo: 'DC/COA/1', productName: 'Demo 40 carton', quantity: '3000 PCS', packing: '-', totalShipper: '-',
-      specs: { dimension: '120x80x40 mm', paper: '300 GSM', printingMethod: 'Offset Printing', colour: 'Front: C, M, Y, K', dieCut: 'Yes', coating: 'NO', foils: 'NO', emboss: 'NO', pesting: 'NO', pantone: '-' },
+      specs: { dimension: '120x80x40 mm', paper: '300 GSM', printingMethod: 'Offset Printing', colour: 'Front: C, M, Y, K', dieCut: 'Yes', dieCutEmboss: '-', cutting: '-', folding: '-', coating: 'NO', foils: 'NO', emboss: 'NO', pesting: 'NO', pantone: '-' },
     });
     // Another plant's reader sees nothing of it
     expect((await as('vapi').get(`/certificate-of-analysis/details?dispatchId=${legacyId(x.dispatch.id)}&sobNo=${x.sobNo}`)).status).toBe(403);
@@ -175,11 +176,39 @@ describe('Certificate of Analysis', () => {
     expect((await owner.query('select count(*)::int as n from certificates_of_analysis')).rows[0].n).toBe(2);
   });
 
+  test('sent in two challans: a certificate each; the order is Partial until all of it went', async () => {
+    const x = await dispatched('DC/COA/2A', 'PO-COA-2');
+    const row = async () => (await ok(http().get('/admin/reports/product-progress?all=true').set('Authorization', `Bearer ${t.users.admin.token}`))).find((r: { orderId: string }) => r.orderId === x.orderId);
+    expect(await row()).toMatchObject({
+      currentStage: 'Work Order', stageProgress: { isDone: false }, challanNo: 'DC/COA/2A', dispatchStatus: 'partial', dispatchStatusDisplay: 'Partial', pendingQty: 2000, totalBatches: 0, pendingBatches: 0,
+      pendingDispatchItems: [{ productName: 'Demo 40 carton', sobNo: x.sobNo, batchNo: '', qty: 2000 }],
+    });
+    const base = { sobNo: x.sobNo, client: 'Acme Pharma Ltd', productName: 'Demo 40 carton', batchNo: '-', date: '2026-12-21', coaData: {} };
+    const first = await ok(as('maker').post('/certificate-of-analysis', { ...base, dispatchId: legacyId(x.dispatch.id), dispatchQty: '3000 PCS', challanNo: 'DC/COA/2A' }), 201);
+
+    // The rest goes on a second challan: it waits for its own certificate, the first one is left alone
+    const second = await inT((ctx) => app.get(DispatchService).create(ctx, { clientId: t.client, challanNo: 'DC/COA/2B', lines: [{ orderId: x.orderId, dispatchQty: 2000 }], dispatchNow: true }));
+    const waiting = async () => (await ok(as('reader').get('/certificate-of-analysis/dispatched-products?limit=100'))).data.filter((r: { sobNo: string }) => r.sobNo === x.sobNo).map((r: { challanNo: string; dispatchQty: number }) => [r.challanNo, r.dispatchQty]);
+    expect(await waiting()).toEqual([['DC/COA/2B', 2000]]);
+    // Its shipping label says the packing: full shippers and the partial one
+    await inT((ctx) => app.get(ShippingLabelService).create(ctx, { dispatchLineId: second.lines[0].id, shippingAddress: '17 B Example Estate', nos: 50, bundle: 15, partialShipperHandling: 'separate' }));
+    expect(await ok(as('reader').get(`/certificate-of-analysis/details?dispatchId=${legacyId(second.id)}&sobNo=${x.sobNo}`))).toMatchObject({ packing: '2 full Shipper(s) (750 pcs each) + 1 partial Shipper (500 pcs)' });
+    const other = await ok(as('maker').post('/certificate-of-analysis', { ...base, dispatchId: legacyId(second.id), dispatchQty: '2000 PCS', challanNo: 'DC/COA/2B' }), 201);
+    expect(other._id).not.toBe(first._id);
+    expect(await waiting()).toEqual([]);
+    expect(await row()).toMatchObject({ stageProgress: { isDone: true }, challanNo: expect.stringContaining('DC/COA/2B'), dispatchStatus: 'completed', pendingQty: 0, pendingDispatchItems: [] });
+
+    // The dispatch list says the order's own PO number on each line
+    const list = await ok(as('admin').get('/dispatch?limit=100'));
+    const mine = (Array.isArray(list) ? list : list.data ?? list.dispatches).find((d: { challanNo: string }) => d.challanNo === 'DC/COA/2B');
+    expect(JSON.stringify(mine)).toContain('"orderPoNo":"PO-COA-2"');
+  });
+
   test('made from an SOB with a completed Job Sheet, before it goes', async () => {
     const options = await ok(as('reader').get('/certificate-of-analysis/sob-options'));
     expect(options.length).toBeGreaterThan(0);
     const o = options[0];
-    expect(o).toMatchObject({ clientName: 'Acme Pharma Ltd', productName: 'Demo 40 carton', poNo: 'PO-COA-1', qty: 5200 });
+    expect(o).toMatchObject({ clientName: 'Acme Pharma Ltd', productName: 'Demo 40 carton', poNo: expect.stringMatching(/^PO-COA-[12]$/), qty: 5200 });
     const details = await ok(as('reader').get(`/certificate-of-analysis/details?sobNo=${o.sobNo}`));
     expect(details).toMatchObject({ invoiceNo: '-', dispatchId: null, quantity: '-', productName: 'Demo 40 carton' });
   });

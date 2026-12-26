@@ -1,9 +1,9 @@
 /**
  * The operator's phone page (owner 2026-12-26): their one personal link (/operator/<company>/<token>), no sign-in, no
- * menu, in Gujarati or Hindi. It shows the job they have now and big buttons only: Start (the first sheet checked point
+ * menu, in simple English. It shows the job they have now and big buttons only: Start (the first sheet checked point
  * by point), Pause (why, then the good, the waste and the material used since the last start), Start again, Finish, and
  * Help (machine broken, more material, a plate or die problem). One question a screen. The server keeps every rule; its
- * refusals come as codes, said here in the operator's language
+ * refusals come as codes, said here in simple English
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
@@ -12,8 +12,6 @@ import { Box, Button, Flex, Image, Spinner, Text } from "@chakra-ui/react";
 import { PUBLIC_SERVER_ORIGIN as API } from "../../config/constants";
 import { pointWord, processWord, REASON_ORDER, reasonWord, REFUSALS, toolWord, unitWord, WAITS, WORDS } from "./operatorWords";
 
-const LANG = "operator-language";
-const savedLang = () => { try { return localStorage.getItem(LANG) === "hi" ? "hi" : "gu"; } catch { return "gu"; } };
 const n = (v) => Number(v || 0).toLocaleString("en-IN", { maximumFractionDigits: 3 });
 const round = (v, d) => Math.round((v + Number.EPSILON) * 10 ** d) / 10 ** d;
 const newScan = () => `PH-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -92,7 +90,6 @@ function PhotoButton({ w, photo, onPhoto, onFail }) {
 export default function OperatorPage() {
   const { company, token } = useParams();
   const base = `${API}/api/public/operator/${encodeURIComponent(company)}/${encodeURIComponent(token)}`;
-  const [lang, setLang] = useState(savedLang);
   const [page, setPage] = useState(null);
   const [gone, setGone] = useState(false);
   const [offline, setOffline] = useState(false);
@@ -102,9 +99,8 @@ export default function OperatorPage() {
   const [busy, setBusy] = useState(false);
   const [wrong, setWrong] = useState("");
   const [said, setSaid] = useState(null);
-  const w = WORDS[lang];
+  const w = WORDS;
 
-  const language = (l) => { setLang(l); try { localStorage.setItem(LANG, l); } catch { /* private window: this visit only */ } };
 
   const load = useCallback(async () => {
     try {
@@ -147,7 +143,7 @@ export default function OperatorPage() {
       } else if (json.errorCode === "why_less") {
         setFlow((f) => ({ ...f, at: "why" }));
       } else {
-        setWrong(REFUSALS[lang][json.errorCode] || REFUSALS[lang].other);
+        setWrong(REFUSALS[json.errorCode] || REFUSALS.other);
         // Its state moved on meanwhile (the supervisor, another phone): read again
         if (["not_yours", "wait", "count", "machine_down", "tool", "paused", "not_started", "first_sheet"].includes(json.errorCode)) { setFlow(null); load(); }
       }
@@ -160,13 +156,10 @@ export default function OperatorPage() {
   const bar = (
     <Flex justify="space-between" align="center" mb={3}>
       <Text fontSize="lg" fontWeight="bold">{page ? `${w.hello}, ${page.name}` : ""}</Text>
-      <Flex gap={1}>
-        {[["gu", "ગુજરાતી"], ["hi", "हिन्दी"]].map(([k, label]) => <Button key={k} size="sm" variant={lang === k ? "solid" : "outline"} colorScheme="blue" onClick={() => language(k)} data-testid={`lang-${k}`}>{label}</Button>)}
-      </Flex>
     </Flex>
   );
   const shell = (body) => (
-    <Box minH="100vh" bg="gray.50" lang={lang}>
+    <Box minH="100vh" bg="gray.50" lang="en">
       <Helmet><title>Parth Offset</title><meta name="robots" content="noindex" /></Helmet>
       <Box maxW="480px" mx="auto" p={4} pb={10}>
         {bar}
@@ -181,7 +174,7 @@ export default function OperatorPage() {
   if (!page) return shell(<Flex justify="center" mt={16}><Spinner size="xl" /></Flex>);
   if (!jobs.length) return shell(<Note icon="🙂" mt={8} data-testid="op-none">{w.noWork}<Text fontSize="lg" fontWeight="normal" mt={1}>{w.noWorkSub}</Text></Note>);
 
-  const unit = (u) => unitWord(u, lang);
+  const unit = (u) => unitWord(u);
   const picture = (j, size) => j.hasPicture && <Image src={`${base}/picture/${encodeURIComponent(j.key)}`} alt="" maxH={size} mx="auto" borderRadius="lg" objectFit="contain" fallback={null} />;
 
   if (!job) {
@@ -191,7 +184,7 @@ export default function OperatorPage() {
         {jobs.map((j) => (
           <Box key={j.key} as="button" bg="white" borderWidth="2px" borderColor={j.state === "wait" ? "gray.200" : "green.400"} borderRadius="xl" p={3} textAlign="left" onClick={() => setPicked(j.key)} data-testid="op-job">
             {picture(j, "110px")}
-            <Text fontSize="xl" fontWeight="bold" mt={1}>{processWord(j, lang)}</Text>
+            <Text fontSize="xl" fontWeight="bold" mt={1}>{processWord(j)}</Text>
             <Text fontSize="lg">{j.productName}</Text>
             <Text fontSize="lg" color="gray.600">{n(j.outQty)} {unit(j.outUnit)}{j.state === "paused" ? ` · ${w.paused}` : j.state === "wait" ? " · ⏳" : ""}</Text>
           </Box>
@@ -203,7 +196,7 @@ export default function OperatorPage() {
   const top = (
     <Box bg="white" borderRadius="xl" borderWidth="1px" borderColor="gray.200" p={4} mb={4} textAlign="center">
       {picture(job, "180px")}
-      <Text fontSize="2xl" fontWeight="bold" mt={2} data-testid="op-process">{processWord(job, lang)}{job.machine ? ` · ${job.machine}` : ""}</Text>
+      <Text fontSize="2xl" fontWeight="bold" mt={2} data-testid="op-process">{processWord(job)}{job.machine ? ` · ${job.machine}` : ""}</Text>
       <Text fontSize="lg" color="gray.700">{job.productName}</Text>
       <Text fontSize="sm" color="gray.500">{job.number}</Text>
       <Text fontSize="3xl" fontWeight="bold" color="blue.700" mt={1}>{w.make}: {n(job.outQty)} {unit(job.outUnit)}</Text>
@@ -216,7 +209,7 @@ export default function OperatorPage() {
   if (flow) {
     const ask = (title, body, sub) => shell(
       <Box data-testid={`op-ask-${flow.kind}-${flow.at}`}>
-        <Text fontSize="sm" color="gray.600" textAlign="center">{processWord(job, lang)} · {job.productName}</Text>
+        <Text fontSize="sm" color="gray.600" textAlign="center">{processWord(job)} · {job.productName}</Text>
         <Text fontSize="2xl" fontWeight="bold" textAlign="center" mb={sub ? 0 : 4} mt={1}>{title}</Text>
         {sub && <Text fontSize="lg" color="gray.600" textAlign="center" mb={4}>{sub}</Text>}
         {wrongBox}
@@ -240,7 +233,7 @@ export default function OperatorPage() {
         return ask(good ? w.howGood : w.howWaste, <>
           <Pad key={flow.at} value={flow[flow.at]} decimals={0} onChange={(v) => step({ [flow.at]: v })} />
           <Big color="green" onClick={() => {
-            if (made > max) return setWrong(`${REFUSALS[lang].too_many} (${w.onlyLeft}: ${n(max)})`);
+            if (made > max) return setWrong(`${REFUSALS.too_many} (${w.onlyLeft}: ${n(max)})`);
             if (good) return step({ at: "waste" });
             return made > 0 && typed.length ? step({ at: "use", one: null }) : after();
           }} isLoading={busy} data-testid="op-next">{w.next} →</Big>
@@ -265,7 +258,7 @@ export default function OperatorPage() {
       </>, w.sinceLast);
     };
     const reasons = (list, choose) => [...list].sort((a, b) => ((REASON_ORDER.indexOf(a.code) + 1) || 99) - ((REASON_ORDER.indexOf(b.code) + 1) || 99))
-      .map((r) => { const x = reasonWord(r, lang); return <Pick key={r.code} icon={x.icon} onClick={() => choose(r.code)} isDisabled={busy} data-testid={`op-reason-${r.code}`}>{x.text}</Pick>; });
+      .map((r) => { const x = reasonWord(r); return <Pick key={r.code} icon={x.icon} onClick={() => choose(r.code)} isDisabled={busy} data-testid={`op-reason-${r.code}`}>{x.text}</Pick>; });
 
     if (flow.kind === "first" && job.firstSheet) {
       const points = job.firstSheet.points;
@@ -273,7 +266,7 @@ export default function OperatorPage() {
       const mark = (value) => step({ points: { ...flow.points, [p.parameter]: value }, i: flow.i + 1 });
       if (p) {
         const limits = [p.min !== null && p.min !== undefined && n(p.min), p.max !== null && p.max !== undefined && n(p.max)].filter((x) => x !== false).join(" - ");
-        return ask(pointWord(p.parameter, lang), p.numeric ? <>
+        return ask(pointWord(p.parameter), p.numeric ? <>
           <Pad key={p.parameter} value={String(flow.points[p.parameter] ?? "")} decimals={3} onChange={(v) => step({ points: { ...flow.points, [p.parameter]: v } })} />
           <Big color="green" isDisabled={!flow.points[p.parameter]} onClick={() => mark(flow.points[p.parameter])} data-testid="op-next">{w.next} →</Big>
         </> : <>
@@ -282,7 +275,7 @@ export default function OperatorPage() {
         </>, `${w.firstTitle} · ${flow.i + 1}/${points.length}${p.numeric ? ` · ${limits} ${p.unit || ""}` : p.expected && !/^pass$/i.test(p.expected) ? ` · ${p.expected}` : ""}`);
       }
       return ask(w.firstTitle, <>
-        <PhotoButton w={w} photo={flow.photo} onPhoto={(photo) => step({ photo })} onFail={() => setWrong(REFUSALS[lang].photo)} />
+        <PhotoButton w={w} photo={flow.photo} onPhoto={(photo) => step({ photo })} onFail={() => setWrong(REFUSALS.photo)} />
         <Big color="green" isLoading={busy} onClick={() => send("first-sheet", { points: points.map((x) => ({ parameter: x.parameter, value: flow.points[x.parameter] })), photo: flow.photo }, (d) => (d.firstSheetResult === "rejected"
           ? { color: "orange", icon: "🔧", text: w.firstBad } : { text: d.firstSheetResult === "wait_qc" ? w.waitQc : w.started }))} data-testid="op-send">{w.send}</Big>
       </>);
@@ -330,14 +323,14 @@ export default function OperatorPage() {
     }
     if (flow.kind === "machine") {
       return ask(w.machineSure, <>
-        <PhotoButton w={w} photo={flow.photo} onPhoto={(photo) => step({ photo })} onFail={() => setWrong(REFUSALS[lang].photo)} />
+        <PhotoButton w={w} photo={flow.photo} onPhoto={(photo) => step({ photo })} onFail={() => setWrong(REFUSALS.photo)} />
         <Big color="red" icon="🔧" isLoading={busy} onClick={() => send("machine", { photo: flow.photo }, { text: w.told })} data-testid="op-send">{w.machine}</Big>
       </>);
     }
     if (flow.kind === "tool") {
-      if (!flow.tool) return ask(w.whichTool, job.tools.map((t) => { const x = toolWord(t, lang); return <Pick key={t.id} icon={x.icon} sub={t.code} onClick={() => step({ tool: t.id })} data-testid="op-tool">{x.text}</Pick>; }));
+      if (!flow.tool) return ask(w.whichTool, job.tools.map((t) => { const x = toolWord(t); return <Pick key={t.id} icon={x.icon} sub={t.code} onClick={() => step({ tool: t.id })} data-testid="op-tool">{x.text}</Pick>; }));
       return ask(w.toolBad, <>
-        <PhotoButton w={w} photo={flow.photo} onPhoto={(photo) => step({ photo })} onFail={() => setWrong(REFUSALS[lang].photo)} />
+        <PhotoButton w={w} photo={flow.photo} onPhoto={(photo) => step({ photo })} onFail={() => setWrong(REFUSALS.photo)} />
         <Big color="red" icon="🛠️" isLoading={busy} onClick={() => send("tool", { tool: flow.tool, photo: flow.photo }, { text: w.told })} data-testid="op-send">{w.send}</Big>
       </>);
     }
@@ -366,7 +359,7 @@ export default function OperatorPage() {
             {a.name} {n(a.quantity)} {unit(a.unit)}: {a.status === "approved" ? (a.given ? w.given : w.approved) : a.status === "rejected" ? w.rejected : w.asked}
           </Note>
         ))}
-        {job.state === "wait" && job.waits.map((x) => <Note key={x} icon="⏳" data-testid="op-wait">{WAITS[lang][x] || WAITS[lang].other}</Note>)}
+        {job.state === "wait" && job.waits.map((x) => <Note key={x} icon="⏳" data-testid="op-wait">{WAITS[x] || WAITS.other}</Note>)}
         {job.state === "ready" && (job.firstSheet
           ? <>
             {job.firstSheet.failedBefore && <Note color="orange">{w.checkAgain}</Note>}
@@ -390,7 +383,7 @@ export default function OperatorPage() {
           ? <Note color="orange" icon={job.blocked === "machine" ? "🔧" : "🛠️"} data-testid="op-blocked">{job.blocked === "machine" ? w.machineDown : w.toolWait}</Note>
           : <>
             {/* What stopped it is put right: said so, not why it stopped */}
-            {["NO_TOOL", "BREAKDOWN"].includes(job.pause?.code) ? <Note color="green" py={2}>{w.ready}</Note> : <Note color="yellow" py={2}>⏸ {w.paused}{job.pause ? `: ${reasonWord(job.pause, lang).text}` : ""}</Note>}
+            {["NO_TOOL", "BREAKDOWN"].includes(job.pause?.code) ? <Note color="green" py={2}>{w.ready}</Note> : <Note color="yellow" py={2}>⏸ {w.paused}{job.pause ? `: ${reasonWord(job.pause).text}` : ""}</Note>}
             <Big color="green" icon="▶️" minH="110px" isLoading={busy} onClick={() => send("resume", {}, { text: w.started })} data-testid="op-again">{w.again}</Big>
             {help}
           </>)}

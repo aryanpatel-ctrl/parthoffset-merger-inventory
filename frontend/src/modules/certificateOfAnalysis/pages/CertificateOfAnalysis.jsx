@@ -59,6 +59,15 @@ const listOf = (res) => {
   return Array.isArray(rows) ? rows : [];
 };
 
+/** A certificate's own: one per dispatch, SOB, product and batch (made before it goes: no dispatch) */
+const keyOf = (o) =>
+  [o.dispatchId, o.sobNo, o.productName || o.product, o.batchNo]
+    .map((v) => {
+      const s = String(v || "").trim().toLowerCase();
+      return s === "-" ? "" : s;
+    })
+    .join("|");
+
 const coaTableSx = {
   borderCollapse: "collapse",
   "td, th": {
@@ -137,7 +146,7 @@ export default function CertificateOfAnalysis() {
         };
         const [res, coaRes] = await Promise.all([
           certificateOfAnalysisService.getDispatchedProducts(params),
-          certificateOfAnalysisService.getAll({ limit: 500, sort: "-createdAt" }).catch(() => ({})),
+          certificateOfAnalysisService.getAll({ limit: 5000, sort: "-createdAt" }).catch(() => ({})),
         ]);
         const payload = res?.data || res || {};
         const list = Array.isArray(payload.data) ? payload.data : [];
@@ -165,13 +174,6 @@ export default function CertificateOfAnalysis() {
             .some((v) => String(v || "").toLowerCase().includes(q));
         });
 
-        const keyOf = (o) =>
-          [o.sobNo, o.productName || o.product, o.batchNo]
-            .map((v) => {
-              const s = String(v || "").trim().toLowerCase();
-              return s === "-" ? "" : s;
-            })
-            .join("|");
         const savedKeys = new Set(savedCoas.map(keyOf));
         const dedupedList = list.filter((item) => !savedKeys.has(keyOf(item)));
 
@@ -267,13 +269,6 @@ export default function CertificateOfAnalysis() {
   }, [company]);
 
   const saveCoaItems = useCallback(async () => {
-    const keyOf = (o) =>
-      [o.sobNo, o.productName || o.product, o.batchNo]
-        .map((v) => {
-          const s = String(v || "").trim().toLowerCase();
-          return s === "-" ? "" : s;
-        })
-        .join("|");
 
     const savedRowIds = new Set(
       rows.filter((r) => r.coaData).map((r) => String(r._id || ""))
@@ -350,8 +345,8 @@ export default function CertificateOfAnalysis() {
     setDownloadingModalPdf(true);
     try {
       const { saved, failed } = await saveCoaItems();
-      // Nothing saved and something refused: its own toast said so
-      if (!saved && failed) return;
+      // Something refused: its own toast said so, and the certificate stays open to save again
+      if (failed) return;
       toast({
         title: "Saved",
         description: saved ? "Certificate of Analysis saved." : "This Certificate of Analysis is saved already.",
@@ -380,7 +375,7 @@ export default function CertificateOfAnalysis() {
     try {
       await downloadCoaPdf(coaItems);
       // Downloaded by every reader; saved too when the user may save
-      if (canSave) await saveCoaItems();
+      if (canSave && (await saveCoaItems()).failed) return;
       onClose();
     } catch (err) {
       console.error("Failed to generate COA PDF:", err);

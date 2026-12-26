@@ -36,7 +36,7 @@ const oldCoa = (c: Coa) => ({
  *   GET    /certificate-of-analysis/sob-options          the SOBs one may be made from before they go (a completed Job Sheet)
  *   GET    /certificate-of-analysis/:id                  one
  *   POST   /certificate-of-analysis                      saved: { sobNo, productName, batchNo, dispatchQty, challanNo, date, coaData,
- *                                                        dispatchId? }; one of that SOB, product and batch already: changed
+ *                                                        dispatchId? }; one of that dispatch, SOB, product and batch already: changed
  *   PUT    /certificate-of-analysis/:id                  changed: { dispatchQty, challanNo, date, coaData }
  *   POST   /certificate-of-analysis/:id/cancel           cancelled: { reason }
  *   DELETE /certificate-of-analysis/:id                  cancelled the same (never deleted): { reason } or ?reason=
@@ -121,7 +121,7 @@ export class CompatCoaController {
 
   @Post()
   @HttpCode(201)
-  @RightInService('coa_create for a new certificate, coa_update when one of its SOB, product and batch is live: at the SOB\'s plant')
+  @RightInService('coa_create for a new certificate, coa_update when one of its dispatch, SOB, product and batch is live: at the SOB\'s plant')
   async create(@Auth() who: Principal, @Body() body: Body) {
     const saved = await runAs(this.db, who, async (ctx) => {
       const sobId = await this.sobOf(ctx, body);

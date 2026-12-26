@@ -81,8 +81,13 @@ export class CompatDispatchController {
     for (const id of ids) {
       const d = await this.dispatches.get(ctx, id);
       const quantities = new Map<string, number>();
-      for (const l of d.lines) quantities.set(l.orderId, (await order(l.orderId)).quantity);
-      out.push(oldDispatch(d, (orderId) => quantities.get(orderId) ?? null));
+      const pos = new Map<string, string | null>();
+      for (const l of d.lines) {
+        const o = await order(l.orderId);
+        quantities.set(l.orderId, o.quantity);
+        pos.set(l.orderId, o.poNo ?? null);
+      }
+      out.push(oldDispatch(d, (orderId) => quantities.get(orderId) ?? null, (orderId) => pos.get(orderId) ?? null));
     }
     return out;
   }

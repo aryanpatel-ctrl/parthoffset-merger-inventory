@@ -231,7 +231,9 @@ export default function ProductDetailReport() {
     return `${diffDays} days ago (${formatted})`;
   };
 
-  const isDispatchDone = currentStep === 6 && (
+  const isPartialDispatch = product.dispatchStatus === "partial";
+  // Done is the server's word: a part gone is Partial, nothing gone is Pending Dispatch
+  const isDispatchDone = product.stageProgress?.isDone !== false && !isPartialDispatch && currentStep === 6 && (
     product.status === "Done" ||
     product.status === "Completed" ||
     product.dispatchStatus === "complete" ||
@@ -873,7 +875,9 @@ export default function ProductDetailReport() {
               ? "Completed"
               : (product.dispatchStatus === "pending_dispatch" || product.dispatchStatusDisplay === "Pending Dispatch")
                 ? "Pending Dispatch"
-                : "In Progress")
+                : isPartialDispatch
+                  ? "Partial"
+                  : "In Progress")
           : "Pending",
       startDate: currentStep >= 6 && s6Start ? formatDate(s6Start) : "-",
       endDate: isDispatchDone && (s6End || s6Start) ? formatDate(s6End || s6Start) : "-",
@@ -883,6 +887,8 @@ export default function ProductDetailReport() {
           label: "CHALLAN NO.",
           value: product.challanNo && product.challanNo !== "-" ? product.challanNo : (product.dispatchStatus === "pending_dispatch" ? "Pending Dispatch" : "-"),
         },
+        ...(Number(product.pendingQty) > 0 ? [{ label: "PENDING QTY", value: Number(product.pendingQty).toLocaleString("en-IN") }] : []),
+        ...(Number(product.pendingBatches) > 0 ? [{ label: "PENDING BATCHES", value: `${product.pendingBatches} of ${product.totalBatches}` }] : []),
         { label: "", value: "" },
         { label: "HANDLED BY", value: loggedInUserName },
       ],
@@ -973,7 +979,7 @@ export default function ProductDetailReport() {
       offsetDays: 0,
       durationDays: currentStep >= 6 ? Math.max(1, ganttS6Days) : 1,
       displayDuration: currentStep >= 6 ? ganttS6Duration : "-",
-      meta: product.challanNo && product.challanNo !== "-" ? `Challan: ${product.challanNo}` : (product.dispatchStatus === "pending_dispatch" ? "Pending Dispatch" : (currentStep >= 6 ? "Dispatch" : "-")),
+      meta: product.challanNo && product.challanNo !== "-" ? `Challan: ${product.challanNo}${Number(product.pendingQty) > 0 ? ` · ${Number(product.pendingQty).toLocaleString("en-IN")} still to go` : ""}` : (product.dispatchStatus === "pending_dispatch" ? "Pending Dispatch" : (currentStep >= 6 ? "Dispatch" : "-")),
     },
   ];
 
@@ -1093,11 +1099,7 @@ export default function ProductDetailReport() {
   activities.push({
     title: (
       <>
-        {(product.orderId && !String(product.orderId).trim().toUpperCase().startsWith("SOB"))
-          ? `Order ${product.orderId} received from `
-          : (product.orderNo && !String(product.orderNo).trim().toUpperCase().startsWith("SOB"))
-            ? `Order ${product.orderNo} received from `
-            : "Order received from "}
+        {product.orderNo ? `Order ${product.orderNo} received from ` : "Order received from "}
         <Text as="span" fontWeight="700" color="#0F172A">
           {product.client}
         </Text>
@@ -1610,6 +1612,18 @@ export default function ProductDetailReport() {
             </Box>
           )}
 
+          {/* Partly gone: what is still to go, by batch */}
+          {isPartialDispatch && (product.pendingDispatchItems || []).length > 0 && (
+            <Flex mb={2.5} align="center" gap={2} wrap="wrap" data-testid="pending-dispatch">
+              <Text fontSize="11px" fontWeight="700" color="#92400E">Still to dispatch</Text>
+              {product.pendingDispatchItems.map((x) => (
+                <Box key={x.batchNo || "order"} px={2.5} py={1} borderRadius="6px" bg="white" border="1px solid #FCD34D" fontSize="11px" fontWeight="600" color="#92400E">
+                  {x.batchNo ? `${x.batchNo} · ` : ""}{Number(x.qty).toLocaleString("en-IN")} pcs
+                </Box>
+              ))}
+            </Flex>
+          )}
+
           {/* Gantt Grid Container */}
           <Box overflowX="auto" w="100%">
             <Box minW="760px">
@@ -1639,7 +1653,7 @@ export default function ProductDetailReport() {
                 {ganttStages.map((s) => {
                   const isCompleted = s.status === "Completed";
                   const isNotGenerated = s.step === 5 && s.status === "Not Generated";
-                  const isPendingDispatch = s.step === 6 && (s.status === "Pending Dispatch" || (!isDispatchDone && currentStep === 6));
+                  const isPendingDispatch = s.step === 6 && (s.status === "Pending Dispatch" || s.status === "Partial" || (!isDispatchDone && currentStep === 6));
                   const isJobCardPending = s.step === 5 && !isJobCardDone && currentStep >= 5;
                   const isInProgress = (s.status === "In Progress" || s.status === "Pending Approval" || s.status === "Rejected" || s.status === "Correction Required" || isPendingDispatch || isNotGenerated) && s.status !== "Pending";
                   const isSobPending = s.step === 2 && !isSobDone && currentStep >= 2;

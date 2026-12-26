@@ -23,7 +23,7 @@ const BODY: Record<string, string> = {
   po_hold_reminder: 'Dear {{1}},\n\nA reminder: purchase order {{2}} from {{3}} is still on hold (since {{4}}).\n\nPlease do not dispatch these items until we confirm.',
   po_resumed: 'Dear {{1}},\n\nPurchase order {{2}} from {{3}} is no longer on hold.\n\nPlease go ahead with it as agreed.',
   po_delivery_reminder: 'Dear {{1}},\n\nA reminder: purchase order {{2}} from {{3}} was due on {{4}} and the goods have not reached us yet.\n\nPlease send them, or tell us the new delivery date.',
-  operator_link: 'નમસ્તે {{1}},\nતમારું કામ આ લિંક પર દેખાશે. આ મેસેજ સાચવી રાખો, દર વખતે આ જ લિંક ખોલો.\n\nनमस्ते {{1}},\nआपका काम इस लिंक पर दिखेगा। यह मैसेज संभाल कर रखें, हर बार यही लिंक खोलें।',
+  operator_link: 'Hello {{1}},\nYour work will show on this link. Please keep this message and open the same link every time.',
 };
 /** To our own people: not signed by the purchase team */
 const INTERNAL = ['operator_link'];
@@ -35,7 +35,7 @@ const BUTTON: Record<string, { label: string; page: string }> = {
   rfq_deadline_changed: { label: 'Submit quotation', page: 'vendor-quote' },
   po_order: { label: 'View & confirm order', page: 'vendor-po' },
   po_revised: { label: 'View & confirm order', page: 'vendor-po' },
-  operator_link: { label: 'કામ ખોલો / काम खोलें', page: 'operator' },
+  operator_link: { label: 'Open my work', page: 'operator' },
 };
 
 export const plainTextOf = (m: TemplateMessage, publicUrl: string): string => {

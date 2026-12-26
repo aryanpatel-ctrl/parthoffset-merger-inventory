@@ -586,12 +586,13 @@ export default function DispatchListing() {
             statusText = "Open";
           } else if (ord != null && disp != null && ord > 0 && ord >= disp && ord === disp) {
             statusText = "Completed";
-          } else if (bal != null && bal === 0 && disp != null && disp > 0) {
+          } else if (ord != null && ord > 0 && bal != null && bal === 0 && disp != null && disp > 0) {
             statusText = "Completed";
-          } else if (disp != null && disp > 0 && ord != null && ord !== disp) {
+          } else if (disp != null && disp > 0 && ord != null && ord > 0 && ord !== disp) {
             statusText = "Partial";
           } else {
-            statusText = line.status || "Open";
+            // Nothing known ordered: never called complete
+            statusText = /^complete/i.test(line.status || "") && !(ord > 0) ? "Open" : line.status || "Open";
           }
 
           const lineItem = {
@@ -614,6 +615,7 @@ export default function DispatchListing() {
             productName: pName,
             batchNo: line.batchNo || "-",
             ordered: ord != null ? ord : "-",
+            orderPoNo: line.orderPoNo || "",
             orderTotalQty: line.orderTotalQty != null && !isNaN(Number(line.orderTotalQty)) ? Number(line.orderTotalQty) : null,
             alreadyDisp: line.alreadyDisp != null && !isNaN(Number(line.alreadyDisp)) ? Number(line.alreadyDisp) : 0,
             produced: line.produced != null && line.produced !== "" ? line.produced : "-",
@@ -681,7 +683,8 @@ export default function DispatchListing() {
 
       const latestLine = lines[0];
       const validClient = lines.find((l) => l.client && l.client !== "-")?.client || latestLine.client || "-";
-      const validPo = lines.find((l) => l.poNo && l.poNo !== "-")?.poNo || latestLine.poNo || "-";
+      // PO No: the order's own; the one typed on the challan only when the order has none
+      const validPo = lines.find((l) => l.orderPoNo)?.orderPoNo || lines.find((l) => l.poNo && l.poNo !== "-")?.poNo || latestLine.poNo || "-";
 
       // Group by distinct batch names to prevent multiplying ordered/produced across multiple challans
       const batchMap = new Map();
@@ -711,10 +714,10 @@ export default function DispatchListing() {
           hasOrdered = true;
         }
 
-        // Distinct batch production quantity
-        const prodVal = bLines.find((l) => typeof l.produced === "number" || (!isNaN(Number(l.produced)) && l.produced !== "-"))?.produced;
-        if (prodVal != null && prodVal !== "-") {
-          sumProduced += Number(prodVal);
+        // Distinct batch production quantity: each challan kept what was produced by then, so the most of them
+        const made = bLines.map((l) => (l.produced == null || l.produced === "-" || l.produced === "" ? NaN : Number(l.produced))).filter((n) => !Number.isNaN(n));
+        if (made.length > 0) {
+          sumProduced += Math.max(...made);
           hasProduced = true;
         }
 
@@ -725,7 +728,7 @@ export default function DispatchListing() {
 
       // Check if original order total quantity was enriched from the Order/SOB
       const knownOrderTotal = lines.find((l) => typeof l.orderTotalQty === "number" && l.orderTotalQty > 0)?.orderTotalQty;
-      const totalOrderQty = knownOrderTotal != null ? knownOrderTotal : (hasOrdered ? sumOrdered : null);
+      const totalOrderQty = knownOrderTotal != null ? knownOrderTotal : (hasOrdered && sumOrdered > 0 ? sumOrdered : null);
 
       if (typeof totalOrderQty === "number" && totalOrderQty > 0) {
         if (sumDispatched > totalOrderQty) {
@@ -745,13 +748,13 @@ export default function DispatchListing() {
         const rawBal = latestBLine.balance != null && latestBLine.balance !== "-"
           ? Number(String(latestBLine.balance).replace("+", ""))
           : null;
-        if (rawBal != null && !isNaN(rawBal)) {
+        if (rawBal != null && !isNaN(rawBal) && rawBal > 0) {
           if (latestBLine.isOverrun) {
             totalOverrun = rawBal;
             hasOverrun = true;
           } else {
             totalPending = rawBal;
-            if (rawBal > 0) hasPending = true;
+            hasPending = true;
           }
         }
       }
@@ -768,13 +771,13 @@ export default function DispatchListing() {
         groupIsOverrun = true;
         groupBalance = `+${totalOverrun}`;
         groupStatus = "Completed (Extra)";
-      } else if (hasPending || hasOverrun || sumDispatched > 0) {
+      } else if (typeof totalOrderQty === "number" && totalOrderQty > 0 && sumDispatched >= totalOrderQty) {
         groupIsOverrun = false;
         groupBalance = 0;
         groupStatus = "Completed";
       } else {
-        groupStatus = latestLine.status || "Open";
-        groupBalance = latestLine.balance ?? "-";
+        groupStatus = /^complete/i.test(latestLine.status || "") ? "Open" : latestLine.status || "Open";
+        groupBalance = latestLine.balance || "-";
         groupIsOverrun = latestLine.isOverrun || false;
       }
 
