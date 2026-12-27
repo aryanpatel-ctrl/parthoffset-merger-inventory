@@ -18,7 +18,7 @@ import {
   BiBrush,
   BiPackage,
 } from "react-icons/bi";
-import { FiBarChart2, FiCalendar, FiClipboard, FiClock, FiCornerDownLeft, FiDroplet, FiFileText, FiLayers, FiPrinter, FiSliders, FiSettings, FiShoppingCart, FiTrash2, FiBox, FiCheckSquare, FiSearch, FiEdit3, FiActivity, FiGitPullRequest, FiSlash, FiFileText as FiDocument } from "react-icons/fi";
+import { FiBarChart2, FiCalendar, FiClipboard, FiCornerDownLeft, FiDroplet, FiFileText, FiLayers, FiPrinter, FiSliders, FiSettings, FiShoppingCart, FiTrash2, FiBox, FiCheckSquare, FiSearch, FiEdit3, FiActivity, FiGitPullRequest, FiSlash, FiFileText as FiDocument } from "react-icons/fi";
 import {
   GiCardboardBoxClosed,
   GiCutDiamond,
@@ -153,7 +153,7 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
         link: "/admin",
         subComponents: MANUFACTURING_STEPS.map((s) => ({
           name: s.name,
-          icon: s.built ? FiClipboard : FiClock,
+          icon: s.icon,
           link: manufacturingLink(s),
           ...(s.built ? {} : { soon: true }),
         })),
