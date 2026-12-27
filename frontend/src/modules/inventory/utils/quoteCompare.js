@@ -12,7 +12,7 @@
 
 import { formatDate, formatNumber } from "../../../shared/doc/format.js";
 import { itemTypeLabel } from "./materialRequisition.js";
-import { companyTimeZone, endOfDayIn } from "../../../utils/companyTime";
+import { companyTimeZone, endOfDayIn } from "../../../utils/companyTime.js";
 
 // ---------------------------------------------------------------- money
 

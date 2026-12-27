@@ -158,10 +158,10 @@ export class DowntimeService {
     const [m] = await ctx.tx.select({ name: machines.name }).from(machines).where(eq(machines.id, d.machineId)).limit(1);
     const [r] = await ctx.tx.select({ label: reasons.label }).from(reasons).where(eq(reasons.id, d.reasonId)).limit(1);
     const status = doc.status as DowntimeStatus;
-    let op: { woId: string; woNumber: string; seq: number; label: string; inUnit: string; state: string | null; stillToRun: number; outside: number; productName: string | null } | null = null;
+    let op: { woId: string; woNumber: string; seq: number; label: string; inUnit: string; state: string | null; stillToRun: number; outside: number; waitingQc: number; productName: string | null } | null = null;
     if (d.woId && d.seq) {
       const f = await this.floor.readyFor(ctx, d.woId, d.seq);
-      op = { woId: d.woId, woNumber: f.view.number, seq: d.seq, label: f.op.label, inUnit: f.op.inUnit, state: f.op.state, stillToRun: f.ready, outside: f.outside, productName: f.view.productName };
+      op = { woId: d.woId, woNumber: f.view.number, seq: d.seq, label: f.op.label, inUnit: f.op.inUnit, state: f.op.state, stillToRun: f.ready, outside: f.outside, waitingQc: f.qc.get(d.seq)?.pending ?? 0, productName: f.view.productName };
     }
     const jobWork = await ctx.tx.select({ id: jobWorkOrders.id, number: documents.number, status: documents.status, quantity: jobWorkOrders.quantity }).from(jobWorkOrders)
       .innerJoin(documents, eq(documents.id, jobWorkOrders.id)).where(eq(jobWorkOrders.downtimeId, id)).orderBy(asc(jobWorkOrders.createdAt));

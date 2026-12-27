@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { Helmet } from "react-helmet";
-import { Box, Button, Flex, Image, Spinner, Text } from "@chakra-ui/react";
+import { Box, Button, Flex, Image, Select, Spinner, Text, Textarea } from "@chakra-ui/react";
 import { PUBLIC_SERVER_ORIGIN as API } from "../../config/constants";
 import { pointWord, processWord, REASON_ORDER, reasonWord, REFUSALS, toolWord, unitWord, WAITS, WORDS } from "./operatorWords";
 
@@ -69,7 +69,7 @@ function Pad({ value, onChange, decimals }) {
       <Box display="grid" gridTemplateColumns="repeat(3, 1fr)" gap={2} mt={3}>
         {["1", "2", "3", "4", "5", "6", "7", "8", "9", decimals ? "." : "", "0", "⌫"].map((k, i) => (k
           ? <Button key={k} h="62px" fontSize="3xl" bg="white" borderWidth="1px" borderColor="gray.300" borderRadius="xl" onClick={() => press(k)} data-testid={`pad-${k === "⌫" ? "back" : k}`}>{k}</Button>
-          : <Box key={i} />))}
+          : <Box key={`gap-${i}`} />))}
       </Box>
     </Box>
   );
@@ -143,9 +143,11 @@ export default function OperatorPage() {
       } else if (json.errorCode === "why_less") {
         setFlow((f) => ({ ...f, at: "why" }));
       } else {
+        // The server finds it not OK: its photo and why are asked
+        if (["photo_needed", "reason_needed", "note_needed"].includes(json.errorCode)) setFlow((f) => ({ ...f, at: "bad" }));
         setWrong(REFUSALS[json.errorCode] || REFUSALS.other);
         // Its state moved on meanwhile (the supervisor, another phone): read again
-        if (["not_yours", "wait", "count", "machine_down", "tool", "paused", "not_started", "first_sheet"].includes(json.errorCode)) { setFlow(null); load(); }
+        if (["not_yours", "wait", "count", "machine_down", "tool", "paused", "not_started", "first_sheet", "rejected"].includes(json.errorCode)) { setFlow(null); load(); }
       }
     } catch { setWrong(w.noNet); }
     setBusy(false);
@@ -274,10 +276,22 @@ export default function OperatorPage() {
           <Big color="red" icon="✕" minH="110px" onClick={() => mark("Fail")} data-testid="op-point-bad">{w.notOk}</Big>
         </>, `${w.firstTitle} · ${flow.i + 1}/${points.length}${p.numeric ? ` · ${limits} ${p.unit || ""}` : p.expected && !/^pass$/i.test(p.expected) ? ` · ${p.expected}` : ""}`);
       }
-      return ask(w.firstTitle, <>
+      // Not OK: its photo and why (owner 2026-12-27), the reasons of Master › Reasons › QC reject, "Other" last
+      const off = (x) => { const v = flow.points[x.parameter]; return x.numeric ? (x.min != null && Number(v) < Number(x.min)) || (x.max != null && Number(v) > Number(x.max)) : v === "Fail"; };
+      const bad = points.some(off) || flow.at === "bad";
+      const list = [...(page.reasons.sheet || [])].sort((a, b) => (a.code === "OTHER") - (b.code === "OTHER"));
+      const why = list.find((r) => r.code === flow.reason);
+      const note = why?.needsNote ? (flow.note || "").trim() : "";
+      const ready = !bad || (flow.photo && why && (!why.needsNote || note));
+      return ask(bad ? w.whatWrong : w.firstTitle, <>
+        {bad && <Select h="72px" fontSize="xl" bg="white" borderWidth="2px" borderColor="gray.300" borderRadius="xl" value={flow.reason || ""} onChange={(e) => step({ reason: e.target.value })} aria-label={w.chooseWhy} data-testid="op-sheet-reason">
+          <option value="">{w.chooseWhy}</option>
+          {list.map((r) => <option key={r.code} value={r.code}>{r.label}</option>)}
+        </Select>}
+        {bad && why?.needsNote && <Textarea fontSize="xl" bg="white" borderWidth="2px" borderColor="gray.300" borderRadius="xl" maxLength={200} placeholder={w.writeWhy} value={flow.note || ""} onChange={(e) => step({ note: e.target.value })} aria-label={w.writeWhy} data-testid="op-sheet-note" />}
         <PhotoButton w={w} photo={flow.photo} onPhoto={(photo) => step({ photo })} onFail={() => setWrong(REFUSALS.photo)} />
-        <Big color="green" isLoading={busy} onClick={() => send("first-sheet", { points: points.map((x) => ({ parameter: x.parameter, value: flow.points[x.parameter] })), photo: flow.photo }, (d) => (d.firstSheetResult === "rejected"
-          ? { color: "orange", icon: "🔧", text: w.firstBad } : { text: d.firstSheetResult === "wait_qc" ? w.waitQc : w.started }))} data-testid="op-send">{w.send}</Big>
+        <Big color={bad ? "red" : "green"} isLoading={busy} isDisabled={!ready} onClick={() => send("first-sheet", { ...(bad ? { reason: flow.reason, note } : {}), points: points.map((x) => ({ parameter: x.parameter, value: flow.points[x.parameter] })), photo: flow.photo }, (d) => (d.firstSheetResult === "rejected"
+          ? { color: "orange", icon: "📨", text: w.firstBad } : { text: d.firstSheetResult === "wait_qc" ? w.waitQc : w.started }))} data-testid="op-send">{w.send}</Big>
       </>);
     }
 
@@ -371,6 +385,7 @@ export default function OperatorPage() {
           <Big color="green" icon="🔍" minH="110px" onClick={() => open("first")} data-testid="op-first">{w.firstTitle}</Big>
           {help}
         </>}
+        {job.state === "rejected" && <Note color="red" icon="✋" data-testid="op-rejected">{w.rejectedWait}</Note>}
         {job.state === "wait_qc" && <><Note color="blue" icon="⏳" data-testid="op-wait-qc">{w.waitQc}</Note>{help}</>}
         {job.state === "running" && <>
           <Note color="green" py={2}>● {w.running}</Note>

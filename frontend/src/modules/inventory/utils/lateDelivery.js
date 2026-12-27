@@ -3,7 +3,7 @@
  * the date its MR needs the goods. Shown on the PO and on the MR as an extra sentence on the notice line.
  */
 import { formatDate, plural } from "../../../shared/doc/format.js";
-import { dayNumber } from "../../../utils/companyTime";
+import { dayNumber } from "../../../utils/companyTime.js";
 
 // Whole calendar days in India time
 const istDay = (d) => dayNumber(d);

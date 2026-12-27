@@ -158,7 +158,7 @@ export class CompatShopFloorController {
     return holder.id;
   }
 
-  /** What the operator told, answered { answer: damaged | ready (a tool), returned | none (material left) } */
+  /** What the operator told, answered { answer: damaged | ready (a tool), recheck (a rejected first sheet), returned | none (material left) } */
   @Post(':id/:seq/operator/reports/:reportId')
   @HttpCode(200)
   @RequirePermission(FLOOR)

@@ -1,4 +1,5 @@
 // Node smoke test (npm run test:quotes) for the RFQ quote comparison helpers (src/modules/inventory/utils/quoteCompare.js)
+import { setItemTypeWords } from "../src/modules/inventory/utils/materialRequisition.js";
 import assert from "node:assert/strict";
 const q = await import(new URL("../src/modules/inventory/utils/quoteCompare.js", import.meta.url).href);
 
@@ -12,6 +13,9 @@ assert.equal(q.formatMoney("abc"), "₹0.00");
 assert.equal(q.formatQtyUnit(1000, "Sheets"), "1,000 sheets");
 assert.equal(q.formatQtyUnit(2.5, "KG"), "2.5 kg");
 assert.equal(q.formatQtyUnit("", "Sheets"), "");
+
+// The item types' names come from the server (its lists): set here as the app sets them when they arrive
+setItemTypeWords([{ value: "paper", label: "Paper" }, { value: "ink", label: "Ink & chemicals" }]);
 
 // ---------------------------------------------------------------- sizes and specs
 assert.equal(q.formatSize("30.00 (762.00 mm)", "20.00 (508.00 mm)"), "30 × 20 in");

@@ -52,7 +52,7 @@ export const FLOOR_TABS = {
   done: { label: "Done", color: "#0BB783" },
 };
 export const floorStateColour = (state = "") =>
-  state === "Placed" ? "#8950FC" : state === "Ready" ? "#1BC5BD" : state === "Running" ? "#3699FF" : state === "With QC" ? "#F6AD55" : state.startsWith("Paused") ? "#FFA800" : state === "Done" ? "#0BB783" : "#6c757d";
+  state === "Placed" ? "#8950FC" : state === "Rejected" ? "#F64E60" : state === "Ready" ? "#1BC5BD" : state === "Running" ? "#3699FF" : state === "With QC" ? "#F6AD55" : state.startsWith("Paused") ? "#FFA800" : state === "Done" ? "#0BB783" : "#6c757d";
 
 /** The In-process QC page's tabs (step 9): QC's queue of first sheets and lots */
 export const QC_TABS = {

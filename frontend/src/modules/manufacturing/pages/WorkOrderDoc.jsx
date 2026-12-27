@@ -354,7 +354,6 @@ export default function WorkOrderDoc() {
         })()}
         {/* Placed and released step by step on its Shop Floor card (owner 2026-12-24) */}
         {(wo.status === "ready_to_schedule" || onFloor) && <CustomButton onClick={() => navigate(`/admin/manufacturing/shop-floor/${id}`)} style={btn} data-testid="wo-open-board">Open Shop Floor</CustomButton>}
-        {onFloor && <CustomButton designType={3} onClick={() => navigate("/admin/manufacturing/shop-floor")} style={btn} data-testid="wo-open-floor">Open Shop Floor</CustomButton>}
         {/* Its end, one button at a time: receive what its last step gave, then Complete, then Close after Final QC */}
         {fin && wo.status === "running" && fin.available > 0 && (
           <Tooltip label={receiveWhy} isDisabled={!receiveWhy} shouldWrapChildren hasArrow>

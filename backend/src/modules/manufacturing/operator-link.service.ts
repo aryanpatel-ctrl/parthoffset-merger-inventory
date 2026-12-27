@@ -214,7 +214,7 @@ export class OperatorLinkService {
 
   /**
    * What the operator told, answered: a tool problem `damaged` (blocked in Tooling, a new one is made) or `ready` (they
-   * may start again); material left `returned` (counted by the store, back into stock) or `none` (nothing came back)
+   * may start again); a rejected first sheet `recheck` (put right: the operator may check a new one); material left `returned` (counted by the store, back into stock) or `none` (nothing came back)
    */
   async answer(ctx: Ctx, woId: string, seq: number, reportId: string, answer: unknown) {
     await this.lock(ctx, woId);
@@ -234,11 +234,13 @@ export class OperatorLinkService {
       if (notReady.length) throw new DomainError(`${notReady.map((t) => `${t.toolCode ?? t.label} is ${(t.conditionLabel ?? 'not ready').toLowerCase()}`).join(', ')}: make it Ready in Tooling first`, 409);
       // A new one made in its place goes out to the operation
       for (const t of c.tools) if (t.toolId && t.condition === 'ready') await this.tools.move(ctx, t.toolId, 'issue', { docId: woId, issuedTo: `${c.wo.number} operation ${seq} ${c.op.label}` });
+    } else if (r.kind === 'first_sheet' && r.result === 'rejected' && answer === 'recheck') {
+      // The operation goes back to where it stood; the operator checks a new first sheet
     } else if (r.kind === 'left_over' && answer === 'returned') {
       await this.material.returnUnused(ctx, woId, seq, { lines: [{ mrLineId: r.mrLineId as string, quantity: Number(r.quantity), returnTo: 'stock', reason: 'Left over at the finish, counted by the store' }] });
     } else if (!(r.kind === 'left_over' && answer === 'none')) throw new DomainError('Choose what is done with it', 422);
     await ctx.tx.update(operatorReports).set({ status, answeredBy: ctx.userId, answeredAt: new Date() }).where(eq(operatorReports.id, r.id));
-    await this.audit.record(ctx, { docType: WORK_ORDER, docId: woId, action: 'update', changes: [{ field: `operation ${seq} operator's report`, from: r.kind.replace('_', ' '), to: String(answer) }] });
+    await this.audit.record(ctx, { docType: WORK_ORDER, docId: woId, action: 'update', changes: [{ field: `operation ${seq} operator's report`, from: `${r.kind.replace('_', ' ')}${r.kind === 'first_sheet' ? ' rejected' : ''}`, to: String(answer) }] });
   }
 
   // ------------------------------------------------------------------ the operator's side
@@ -284,6 +286,11 @@ export class OperatorLinkService {
     return ctx.tx.select().from(operatorReports).where(and(eq(operatorReports.woId, woId), eq(operatorReports.seq, seq), eq(operatorReports.kind, kind), sql`${operatorReports.status} <> 'done'`)).orderBy(desc(operatorReports.createdAt));
   }
 
+  /** Its first sheet is rejected and the supervisor has not acted: the operator can't go on (owner 2026-12-27) */
+  private async sheetRejected(ctx: Ctx, woId: string, seq: number) {
+    return (await this.openReports(ctx, woId, seq, 'first_sheet')).some((r) => r.result === 'rejected');
+  }
+
   /** One job as the phone shows it */
   private async jobOf(ctx: Ctx, woId: string, seq: number) {
     const c = await this.floor.console(ctx, woId, seq);
@@ -293,10 +300,11 @@ export class OperatorLinkService {
       && (await this.openReports(ctx, woId, seq, 'first_sheet')).some((r) => r.result === 'approved');
     const toolProblem = run ? (await this.openReports(ctx, woId, seq, 'tool'))[0] ?? null : null;
     const pauseCode = run?.status === 'paused' ? await this.lastPause(ctx, run.id) : null;
-    const state = !run ? (c.canStart ? 'ready' : 'wait')
+    const rejected = c.qc.firstSheetNeeded && c.qc.firstSheet !== 'approved' && await this.sheetRejected(ctx, woId, seq);
+    const state = !run ? (rejected ? 'rejected' : c.canStart ? 'ready' : 'wait')
       : run.countDue ? 'count'
         : run.status === 'paused' ? 'paused'
-          : c.qc.firstSheetNeeded && c.qc.firstSheet !== 'approved' ? (waitsQc ? 'wait_qc' : 'first_sheet') : 'running';
+          : c.qc.firstSheetNeeded && c.qc.firstSheet !== 'approved' ? (rejected ? 'rejected' : waitsQc ? 'wait_qc' : 'first_sheet') : 'running';
     const day = Date.now() - 24 * 3600 * 1000;
     const [sheet] = await ctx.tx.select({ image: jobSheets.frontImageUrl }).from(workOrders).innerJoin(jobSheets, eq(jobSheets.id, workOrders.jobSheetId)).where(eq(workOrders.id, woId)).limit(1);
     return {
@@ -328,7 +336,9 @@ export class OperatorLinkService {
     const words = (list: { code: string; label: string }[]) => list.map(({ code, label }) => ({ code, label }));
     return {
       name: person.name, jobs,
-      reasons: { pause: words(pauses), short: words((await offered(ctx, 'close_short')).filter((r) => r.code !== 'CUSTOMER')), extra: words(await offered(ctx, 'extra_material')) },
+      reasons: { pause: words(pauses), short: words((await offered(ctx, 'close_short')).filter((r) => r.code !== 'CUSTOMER')), extra: words(await offered(ctx, 'extra_material')),
+        // Why a first sheet is not OK (owner 2026-12-27): Master › Reasons › QC reject
+        sheet: (await offered(ctx, 'qc_reject')).map(({ code, label, needsNote }) => ({ code, label, needsNote })) },
     };
   }
 
@@ -401,13 +411,27 @@ export class OperatorLinkService {
     });
   }
 
+  /** Why a first sheet is not OK: its photo, a reason of the list, and in words when the reason asks for them */
+  private async sheetWhy(ctx: Ctx, input: { photo?: unknown; reason?: unknown; note?: unknown }): Promise<string> {
+    if (typeof input.photo !== 'string' || !input.photo) throw no('photo_needed', 'Take a photo of the sheet that is not OK');
+    const code = typeof input.reason === 'string' ? input.reason.toUpperCase() : '';
+    const reason = (await offered(ctx, 'qc_reject')).find((r) => r.code === code);
+    if (!reason) throw no('reason_needed', 'Choose why the first sheet is not OK (Master › Reasons › QC reject)');
+    const note = typeof input.note === 'string' ? input.note.trim() : '';
+    if (reason.needsNote && !note) throw no('note_needed', `${reason.label}: write what is wrong`);
+    if (note.length > 200) throw no('note_needed', 'Write it in 200 characters or less');
+    return note ? `${reason.label}: ${note}` : reason.label;
+  }
+
   /**
    * The first sheet as the operator checked it, point by point, with its photo. All OK: it runs (or waits for QC to pass
-   * it, where the Process Master says so). Any not OK: nothing runs; it is told to the supervisor and checked again
+   * it, where the Process Master says so). Any not OK: its photo and why (owner 2026-12-27: Master › Reasons › QC reject);
+   * nothing runs, the operation reads Rejected and the operator can't go on until the supervisor has acted
    */
-  firstSheet(company: string, token: string, key: unknown, input: { points?: unknown }, photo: KeepPhoto) {
+  firstSheet(company: string, token: string, key: unknown, input: { points?: unknown; photo?: unknown; reason?: unknown; note?: unknown }, photo: KeepPhoto) {
     return this.act(company, token, key, async (ctx, person, woId, seq, c) => {
       if (!c.qc.firstSheetNeeded || c.qc.firstSheet === 'approved') return;
+      if (await this.sheetRejected(ctx, woId, seq)) throw no('rejected', 'Its first sheet is rejected: the supervisor checks it first');
       if (!c.run && !c.canStart) throw no('wait', c.startWhy.join('; '));
       if (c.run?.status === 'paused') throw no('paused', 'Press Start again first');
       if (!c.qc.template) throw no('supervisor', `${c.op.label} has no QC template (Master › QC Check Lists)`);
@@ -415,15 +439,16 @@ export class OperatorLinkService {
       const { marks, missing, result } = markPoints(c.qc.template.points, points);
       if (missing.length) throw no('missing', `Not answered: ${missing.join(', ')}`);
       const byQc = await this.qc.firstSheetByQc(ctx, c.op.operation);
-      const photoFileId = await photo(ctx, woId);
       const passed = result === 'approved';
+      const why = passed ? null : await this.sheetWhy(ctx, input);
+      const photoFileId = await photo(ctx, woId);
       if (!c.run && passed) await this.begin(ctx, person, woId, seq);
       // Their own check is the record; where QC passes it, QC makes the record and this waits beside it
-      if (!byQc && (passed || c.run)) await this.floor.inspect(ctx, woId, seq, { kind: 'first_sheet', inspectorId: person.id, points, note: `Checked by the operator, ${FROM_PHONE}` }, { selfCheck: true });
+      if (!byQc && (passed || c.run)) await this.floor.inspect(ctx, woId, seq, { kind: 'first_sheet', inspectorId: person.id, points, note: `Checked by the operator, ${FROM_PHONE}${why ? `: ${why}` : ''}` }, { selfCheck: true });
       await ctx.tx.update(operatorReports).set({ status: 'done', answeredAt: new Date() }).where(and(eq(operatorReports.woId, woId), eq(operatorReports.seq, seq), eq(operatorReports.kind, 'first_sheet'), eq(operatorReports.status, 'open')));
-      await ctx.tx.insert(operatorReports).values({ tenantId: ctx.tenantId, woId, seq, personId: person.id, kind: 'first_sheet', status: passed && byQc ? 'open' : 'done', result, points: marks, photoFileId });
-      const failed = marks.filter((m) => !m.pass).map((m) => `${m.parameter} ${m.numeric ? m.value : 'not OK'}`).join(', ');
-      if (!passed) await this.tell(ctx, person, woId, c, `First sheet not OK: ${failed}`);
+      await ctx.tx.insert(operatorReports).values({ tenantId: ctx.tenantId, woId, seq, personId: person.id, kind: 'first_sheet', status: passed && !byQc ? 'done' : 'open', result, points: marks, photoFileId, note: why });
+      const failed = marks.filter((m) => !m.pass).map((m) => `${m.parameter} ${m.numeric ? m.value : 'not OK'}`).join(', ') + (why ? ` (${why})` : '');
+      if (!passed) await this.tell(ctx, person, woId, c, `First sheet rejected, waits for you: ${failed}`);
       else if (byQc) await this.tell(ctx, person, woId, c, 'First sheet waits for QC', QC_RIGHT);
       await this.noted(ctx, person, woId, seq, passed ? `first sheet OK${byQc ? ', waits for QC' : ', running'}` : `first sheet not OK: ${failed}`);
       return { firstSheetResult: passed ? (byQc ? 'wait_qc' : 'approved') : 'rejected' };

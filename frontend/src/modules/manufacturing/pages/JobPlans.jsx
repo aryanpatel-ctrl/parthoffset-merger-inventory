@@ -52,7 +52,7 @@ export default function JobPlans() {
         deletePermission={false}
         viewPermission
         viewurl="/job-plan/view"
-        renderExtraActions={(p) => <RowOpen onOpen={() => setWhole(`/job-plan/${p._id ?? p.id}`)} label="Job details" testId={`job-whole-${p.number}`} />}
+        renderExtraActions={(p) => <RowOpen onOpen={() => setWhole(`/job-plan/${p._id ?? p.id}`)} label="Job details" info testId={`job-whole-${p.number}`} />}
         extraActionsInMenu
         moduleName="jobPlans"
       />

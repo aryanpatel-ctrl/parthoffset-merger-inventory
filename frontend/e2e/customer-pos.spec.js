@@ -125,9 +125,12 @@ test("Orders taken directly read as one PO, are searched, opened and hidden agai
   await expect(row).toHaveCount(1);
 
   await row.getByRole("button", { name: "Show products" }).click();
-  // An Order opens its own page
-  await orders.getByRole("link", { name: /^OR-/ }).first().click();
-  await expect(page).toHaveURL(/\/admin\/order-received\/view\//);
+  // An Order opens in its form: there is no separate order page (owner 2026-12-25)
+  const order = orders.getByRole("link", { name: /^OR-/ }).first();
+  const orderNo = (await order.innerText()).trim();
+  await order.click();
+  await expect(page).toHaveURL(/\/admin\/order-received\/update\//);
+  await expect(page.getByText(orderNo).first()).toBeVisible();
 });
 
 test("a reader sees the POs and no action", async ({ seed, pageAs, api }) => {

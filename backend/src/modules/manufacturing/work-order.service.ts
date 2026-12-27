@@ -25,7 +25,7 @@ import { makeUpShare } from './domain/in-process-qc-rules';
 import { activeReasonsOf, reasonByCode } from '../masters/reason-views';
 import { OPERATION_TOOLS } from './domain/schedule-rules';
 import { JobPlanService } from './job-plan.service';
-import { lineAdjustmentsOf, runKey, runsOf, RunSummary } from './shop-floor-reads';
+import { lineAdjustmentsOf, REJECTED, rejectedSheetsOf, runKey, runsOf, RunSummary } from './shop-floor-reads';
 import { JOB_PLAN, MADE_AS, NEXT_STEP_STARTS, PLACE_AFTER_DONE, RELEASE_AFTER_DAYS, RELEASE_LATE, RELEASE_TOOLS, STANDARD_PRODUCTION_DAYS, WORK_ORDER } from './manufacturing-types';
 
 /** What a planner changes on a work order while it is Created: the material need-by date (with its reason), the priority, notes */
@@ -260,14 +260,23 @@ export class WorkOrderService {
 
   // ------------------------------------------------------------------ short by QC scrap (owner 2026-12-26)
 
-  /** What QC's scrap leaves the work order short, not settled yet, and why Make up / Close short can't be pressed */
+  /**
+   * What QC's scrap leaves the work order short, not settled yet, and why Make up / Close short can't be pressed. Once every
+   * operation is done what it really made decides: enough for its target, nothing is short; else no more than is missing
+   */
   async shortage(ctx: Ctx, id: string) {
     const wo = await this.header(ctx, id);
     const doc = await this.docs.get(ctx, id);
-    const ops = await ctx.tx.select({ seq: workOrderOperations.seq, operation: workOrderOperations.operation, outQty: workOrderOperations.outQty, outUnit: workOrderOperations.outUnit })
+    const ops = await ctx.tx.select({ seq: workOrderOperations.seq, operation: workOrderOperations.operation, after: workOrderOperations.after, outQty: workOrderOperations.outQty, outUnit: workOrderOperations.outUnit })
       .from(workOrderOperations).where(eq(workOrderOperations.woId, id)).orderBy(asc(workOrderOperations.seq));
     const kinds = await this.opTypes.catalogue(ctx);
-    const short = await this.qc.shortageOf(ctx, id, ops.map((o) => ({ ...o, label: kinds.has(o.operation) ? kinds.label(o.operation) : o.operation })));
+    const scrapped = await this.qc.shortageOf(ctx, id, ops.map((o) => ({ ...o, label: kinds.has(o.operation) ? kinds.label(o.operation) : o.operation })));
+    const missing = scrapped.lines.length ? await this.missingOf(ctx, id, wo.targetQty, ops) : null;
+    const lines = missing === null ? scrapped.lines : missing > 0 ? scrapped.lines.reduce<{ left: number; out: typeof scrapped.lines }>((t, l) => {
+      const pieces = Math.min(l.pieces, t.left);
+      return { left: t.left - pieces, out: [...t.out, { ...l, pieces }] };
+    }, { left: missing, out: [] }).out : [];
+    const short = { ...scrapped, lines, pieces: lines.reduce((t, l) => t + l.pieces, 0) };
     const why = !ISSUING.includes(doc.status) ? `${doc.label} is ${doc.status.replace(/_/g, ' ')}: scrap is settled while it runs` : !short.lines.length ? 'Nothing scrapped by QC is still to settle' : null;
     const made = await ctx.tx.select({ id: workOrders.id, number: documents.number, status: documents.status, targetQty: workOrders.targetQty })
       .from(workOrders).innerJoin(documents, eq(documents.id, workOrders.id)).where(eq(workOrders.makeUpOf, id)).orderBy(asc(workOrders.createdAt));
@@ -275,6 +284,16 @@ export class WorkOrderService {
       ...short, makeUpWhy: why, closeShortWhy: why, makeUps: made.map((m) => ({ ...m, number: this.docs.labelOf(WORK_ORDER, m.number) })), makeUpOf: wo.makeUpOf,
       closeShortReasons: short.lines.length ? await activeReasonsOf(ctx, 'close_short') : [],
     };
+  }
+
+  /** The pieces a work order with every operation done is under its target (0: it made enough); null: still being made */
+  private async missingOf(ctx: Ctx, id: string, target: number, ops: { seq: number; operation: string; after: number[] }[]) {
+    const runs = await runsOf(ctx, [id]);
+    if (ops.some((o) => runs.get(runKey(id, o.seq))?.status !== 'done')) return null;
+    const qc = await this.qc.figures(ctx, id, ops.map((o) => ({ seq: o.seq, operation: o.operation, runId: runs.get(runKey(id, o.seq))?.id ?? null, good: runs.get(runKey(id, o.seq))?.good ?? 0 })));
+    const last = ops.filter((o) => !ops.some((x) => x.after.includes(o.seq)));
+    const made = Math.min(...last.map((o) => qc.get(o.seq)?.forward ?? 0));
+    return Math.max(0, target - Math.floor(made));
   }
 
   /**
@@ -660,6 +679,7 @@ export class WorkOrderService {
       };
     });
     const runs = await runsOf(ctx, [id]);
+    const rejected = await rejectedSheetsOf(ctx, [id]);
     // When the next one may start (owner 2026-12-24: once the one before is finished; a setting)
     const nextStarts = (await this.settings.get<string>(ctx, NEXT_STEP_STARTS, { plantId: wo.plantId })).value === 'output' ? 'output' as const : 'finished' as const;
     // In-process QC (step 9): under lot QC only what QC accepted goes on to the ones after it
@@ -679,7 +699,8 @@ export class WorkOrderService {
         const r = runs.get(runKey(id, b));
         return nextStarts === 'finished' ? r?.status !== 'done' : !((qc.get(b)?.forward ?? r?.good ?? 0) > 0);
       });
-      o.state = o.run ? o.run.word : !o.released ? 'Not released' : waiting.length ? `Waiting for ${waiting.join(', ')}` : 'Ready';
+      // Its first sheet rejected: so it reads until the supervisor has acted (owner 2026-12-27)
+      o.state = rejected.has(runKey(id, o.seq)) && o.run?.status !== 'done' ? REJECTED : o.run ? o.run.word : !o.released ? 'Not released' : waiting.length ? `Waiting for ${waiting.join(', ')}` : 'Ready';
     }
     const planDoc = await this.docs.get(ctx, wo.jobPlanId);
     const sheetDoc = await this.docs.get(ctx, wo.jobSheetId);

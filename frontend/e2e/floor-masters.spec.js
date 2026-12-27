@@ -35,6 +35,7 @@ const readsOnly = async (page, row) => {
   const actions = await menu(page, row);
   await expect(actions.getByRole("button", { name: "View", exact: true })).toBeVisible();
   await expect(actions.getByRole("button", { name: "Edit", exact: true })).toHaveCount(0);
+  await expect(actions.getByRole("button", { name: "Deactivate", exact: true })).toHaveCount(0);
 };
 /** Every write the screen sends to this path */
 const writesTo = (page, path) => {
@@ -269,8 +270,8 @@ test("Employees (was Floor People): added with department, role, mobile, login a
   await centre.selectOption({ label: "All work centres" });
   await expect(ramesh).toBeVisible();
 
-  // Deactivated: gone from Active, under Inactive; activated, back under Active
-  await sita.getByRole("button", { name: "Deactivate" }).click();
+  // Deactivated (in the row's Actions menu): gone from Active, under Inactive; activated, back under Active
+  await (await menu(page, sita)).getByRole("button", { name: "Deactivate", exact: true }).click();
   // Made inactive with a reason from Master › Reasons (owner 2026-12-02): Deactivate waits for it
   const ask = page.getByRole("alertdialog").filter({ hasText: "Deactivate Sita Rao" });
   await expect(ask.getByRole("button", { name: "Deactivate" })).toBeDisabled();
@@ -283,7 +284,7 @@ test("Employees (was Floor People): added with department, role, mobile, login a
   await tab(page, "floor-people-tabs", "Inactive");
   await expect(statusOf(sita, "inactive")).toHaveText("Inactive");
   await expect(ramesh).toHaveCount(0);
-  await sita.getByRole("button", { name: "Activate" }).click();
+  await (await menu(page, sita)).getByRole("button", { name: "Activate", exact: true }).click();
   await saved(page, "Sita Rao is active");
   await expect(sita).toHaveCount(0);
   await tab(page, "floor-people-tabs", "Active");

@@ -83,11 +83,11 @@ assert.equal(text({ mrStatus: "cancelled", remarks: "Cancelled: Old reason", upd
 // 2 rejected
 assert.equal(text({ mrStatus: "rejected", rejectedBy: { name: "Ravi" }, rejectionReason: "Wrong GSM" }, null), "Rejected by Ravi: Wrong GSM. Change the items and submit again.");
 assert.equal(color({ mrStatus: "rejected" }, null), "red");
-// 3 draft Job Card MR, editable (rejected wins over it)
-assert.equal(text({ mrStatus: "draft", ...jcMr }, null, { editable: true }), "Items come from Job Card JC-0451 and can't be changed here.");
+// 3 draft Job Plan MR, editable (rejected wins over it)
+assert.equal(text({ mrStatus: "draft", ...jcMr }, null, { editable: true }), "Items come from Job Plan JC-0451 and can't be changed here.");
 assert.equal(text({ mrStatus: "draft", ...jcMr }, null, { editable: false }), null, "read-only draft: no notice");
 assert.equal(text({ mrStatus: "draft" }, plan([item()]), { editable: true }), null, "advance draft: none");
-assert.equal(text(null, null, { jobCardNo: "JC-9" }), "Items come from Job Card JC-9 and can't be changed here.");
+assert.equal(text(null, null, { jobCardNo: "JC-9" }), "Items come from Job Plan JC-9 and can't be changed here.");
 assert.equal(text(null, null), null);
 // 4-6 pending
 const pending = { mrStatus: "pending_approval", ...jcMr };
@@ -114,7 +114,7 @@ assert.equal(text(approvedAdv, advPlan([item({ need: 100, onOrder: 100, received
 // After a debit note 30 of the 100 moved to a re-order MR: 70 received is all this MR still had to receive
 assert.equal(text(approvedAdv, advPlan([item({ need: 70, onOrder: 70, receivedQty: 70, replacedQty: 30 })])), "All items have been received into stock. 30 moved to a re-order MR after a debit note.", "received after a debit note");
 assert.equal(text(approvedAdv, advPlan([item({ need: 70, onOrder: 70, receivedQty: 40, replacedQty: 30 })])), "40 of 70 received into stock; 30 still to come on order. 30 moved to a re-order MR after a debit note.", "part received after a debit note");
-// 10-12 approved Job Card MR
+// 10-12 approved Job Plan MR
 const approvedJc = { mrStatus: "approved", approvedAt: "2026-10-10", ...jcMr };
 assert.equal(text(approvedJc, plan([item({ need: 10, toRfq: 10 }), item(), item()])), "1 of 3 items is short and not in an RFQ yet.");
 assert.equal(text(approvedJc, plan([item(), item()])), "Everything is in stock and ready to issue.");

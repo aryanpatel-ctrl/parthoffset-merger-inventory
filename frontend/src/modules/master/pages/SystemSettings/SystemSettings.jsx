@@ -130,13 +130,18 @@ function SettingRow({ row, onSave, onClear }) {
 export default function SystemSettings() {
   const { showSuccess, showError } = useCustomToast();
   const [page, setPage] = useState(null);
+  // Another level on its way: the rows still shown are the old level's, so nothing is typed into them meanwhile
+  const [loading, setLoading] = useState(false);
 
   const load = useCallback(async (level) => {
+    setLoading(true);
     try {
       const res = await apiClient.get(level ? pathOf(level) : PATH);
       setPage(res.data);
     } catch (err) {
       showError("Error", err.response?.data?.message || err.message || "Could not load the settings");
+    } finally {
+      setLoading(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -192,7 +197,7 @@ export default function SystemSettings() {
                     <Table size="sm">
                       <Thead><Tr>{["Setting", "Value", "Default", "Comes from", ""].map((h) => <Th key={h}>{h}</Th>)}</Tr></Thead>
                       <Tbody>
-                        {page.settings.filter((s) => s.group === group).map((row) => <SettingRow key={`${levelId(page.level)}:${row.key}`} row={row} onSave={save} onClear={clear} />)}
+                        {page.settings.filter((s) => s.group === group).map((row) => <SettingRow key={`${levelId(page.level)}:${row.key}`} row={loading ? { ...row, canChange: false } : row} onSave={save} onClear={clear} />)}
                       </Tbody>
                     </Table>
                   </VStack>

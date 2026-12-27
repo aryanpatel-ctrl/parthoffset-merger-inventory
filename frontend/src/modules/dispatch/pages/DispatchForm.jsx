@@ -1705,7 +1705,7 @@ export default function DispatchForm() {
         });
 
         if (linesToSave.length === 0) {
-          failed.push({ challanNo: cNo || "(from the series)", reason: "it has nothing to send (its products are already dispatched and no quantity is typed)" });
+          failed.push({ challanNo: cNo || "", reason: "it has nothing to send (its products are already dispatched and no quantity is typed)" });
           continue;
         }
 
@@ -1732,7 +1732,7 @@ export default function DispatchForm() {
         try {
           res = await dispatchService.create(payload);
         } catch (err) {
-          failed.push({ challanNo: cNo || "(from the series)", reason: err?.response?.data?.message || err?.message || "it could not be saved" });
+          failed.push({ challanNo: cNo || "", reason: err?.response?.data?.message || err?.message || "it could not be saved" });
           continue;
         }
         const made = res?.data?.data || res?.data || payload;
@@ -1743,8 +1743,8 @@ export default function DispatchForm() {
 
       if (failed.length > 0) {
         toast({
-          title: failed.length === 1 ? `Challan ${failed[0].challanNo} not saved` : `${failed.length} challans not saved`,
-          description: `${failed.map((f) => `${f.challanNo}: ${f.reason}`).join(". ")}${saved.length > 0 ? `. Saved: ${saved.map((d) => d.challanNo).join(", ")}.` : ""}`,
+          title: failed.length === 1 ? ["Challan", failed[0].challanNo, "not saved"].filter(Boolean).join(" ") : `${failed.length} challans not saved`,
+          description: `${failed.map((f) => [failed.length > 1 && f.challanNo, f.reason].filter(Boolean).join(": ")).join(". ")}${saved.length > 0 ? `. Saved: ${saved.map((d) => d.challanNo).join(", ")}.` : ""}`,
           status: "error",
           duration: 10000,
           isClosable: true,

@@ -49,7 +49,7 @@ export default function WorkOrders({ initialTab = "all" }) {
         deletePermission={false}
         viewPermission
         viewurl="/work-order/view"
-        renderExtraActions={(w) => <RowOpen onOpen={() => setWhole(`/work-order/${w._id ?? w.id}`)} label="Job details" testId={`job-whole-${w.number}`} />}
+        renderExtraActions={(w) => <RowOpen onOpen={() => setWhole(`/work-order/${w._id ?? w.id}`)} label="Job details" info testId={`job-whole-${w.number}`} />}
         extraActionsInMenu
         moduleName="workOrders"
       />

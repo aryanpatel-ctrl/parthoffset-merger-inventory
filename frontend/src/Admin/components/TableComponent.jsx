@@ -1150,6 +1150,21 @@ const ActionsRow = ({
   const { showSuccess } = useCustomToast();
   const [reason, setReason] = useState("");
   const { isOpen, onClose, onToggle } = useDisclosure();
+  const menuRef = useRef(null);
+  const menuButtonRef = useRef(null);
+  // The menu closes by itself only while it has the keyboard, which it does not always get (the row drawn again as it
+  // opens): Escape and a click elsewhere close it all the same
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const onKey = (e) => { if (e.key === "Escape") onClose(); };
+    const onDown = (e) => { if (!menuRef.current?.contains(e.target) && !menuButtonRef.current?.contains(e.target)) onClose(); };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("mousedown", onDown);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("mousedown", onDown);
+    };
+  }, [isOpen, onClose]);
   const cancelTriggerRef = useRef();
   const deleteTriggerRef = useRef();
 
@@ -1401,7 +1416,7 @@ const ActionsRow = ({
           closeOnBlur={true}
         >
           <PopoverTrigger>
-            <Box display="inline-block">
+            <Box display="inline-block" ref={menuButtonRef}>
               <Tooltip label="Actions" placement="top" hasArrow>
                 <IconButton
                   icon={<BiDotsVerticalRounded fontSize="18px" color="#275B9B" />}
@@ -1418,6 +1433,7 @@ const ActionsRow = ({
           </PopoverTrigger>
           <Portal>
             <PopoverContent
+              ref={menuRef}
               width="max-content"
               minW="auto"
               maxW="none"

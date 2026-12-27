@@ -11,8 +11,8 @@ import { WorkOrderService } from '../../../modules/manufacturing/work-order.serv
 import { ScheduleService } from '../../../modules/manufacturing/schedule.service';
 import { CompanyProfileService } from '../../../integration/company-profile.service';
 import { jobPdf } from '../../../integration/pdf/job-pdf';
-import { machines, shifts } from '../../../db/schema';
-import { platformId } from '../../compat-ids';
+import { machines, shifts, suppliers } from '../../../db/schema';
+import { platformId, platformIdIn } from '../../compat-ids';
 import { CompatController, oldOk } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
 import { docOfType, oldPaging, ownedDoc, readAs, runAs, textOf } from '../orders-shared';
@@ -145,7 +145,7 @@ export class CompatWorkOrderController {
   async place(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string, @Body() body: Body) {
     const out = await runAs(this.db, who, async (ctx) => {
       const woId = await ownedDoc(this.docs, ctx, who, id, WORK_ORDER, CHANGE, NOT_FOUND);
-      const machineId = body?.machineId ?? body?.machine ? await platformId(ctx.tx, machines, String(body?.machineId ?? body?.machine), 'Machine not found') : null;
+      const machineId = body?.machineId ?? body?.machine ? await platformIdIn(ctx.tx, body?.mode === 'outside' ? [machines, suppliers] : [machines], String(body?.machineId ?? body?.machine), 'Machine not found') : null;
       const shiftId = body?.shiftId ?? body?.shift ? await platformId(ctx.tx, shifts, String(body?.shiftId ?? body?.shift), 'Shift not found') : null;
       return this.schedule.place(ctx, woId, Number(seq), { mode: body?.mode, machineId, shiftId, date: textOf(body?.date), sendDate: textOf(body?.sendDate), returnDate: textOf(body?.returnDate) });
     });

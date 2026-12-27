@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Helmet } from "react-helmet";
-import { Box, FormControl, HStack, Link, Select, SimpleGrid, Skeleton, Table, Tag, Tbody, Td, Text, Th, Thead, Tooltip, Tr } from "@chakra-ui/react";
+import { Box, Checkbox, FormControl, HStack, Link, SimpleGrid, Skeleton, Table, Tag, Tbody, Td, Text, Th, Thead, Tooltip, Tr } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import FormLayout from "../../../Admin/layouts/FormLayout";
 import SectionLayout from "../../../Admin/layouts/SectionLayout";
@@ -33,13 +33,12 @@ const n = (v) => (v === null || v === undefined || v === "" ? "-" : Number(v).to
 const btn = { height: "1.5rem", fontSize: "0.75rem" };
 const idOf = (x) => x?._id ?? x?.id;
 const when = (v) => (v ? new Date(v).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "-");
-const select = { size: "sm", fontSize: "0.8rem" };
 
 /**
  * One job work order (manufacturing step 10; the 40-page PDF page 13): the challan (job worker, quantity of the
  * operation's input, expected return, vehicle, transporter, e-way bill), what goes with it (its material, tools and other
  * things, chosen on the draft: JobWorkGoesWith), and what came back. Draft: changed and Sent (greyed with what is missing on hover) or cancelled with why.
- * At the job worker: Receive (good and the job worker's waste, waste with its reason, at most what is outside); each
+ * At the job worker: Receive (only the good is typed, the waste worked out from what is outside); each
  * receipt is checked by QC on its operation's page before it goes on. Close once nothing is outside and QC has taken
  * every receipt, its tools are back and the things that must come back are back or kept with why (its unused material
  * comes back where it went from: the store, the floor, or work in process). No rate: the bill is the accounts software's
@@ -52,7 +51,7 @@ export default function JobWorkDoc() {
   const [j, setJ] = useState(null);
   const [ask, setAsk] = useState(null);
   const [edit, setEdit] = useState(null);
-  const [rcv, setRcv] = useState({ back: "", good: "", wasteReason: "" });
+  const [rcv, setRcv] = useState({ good: "", more: false });
   const [goesDirty, setGoesDirty] = useState(false);
 
   const load = useCallback(() => apiClient.get(`/job-work/${id}`).then((res) => { setJ(res.data); setEdit(null); }).catch(() => setJ(false)), [id]);
@@ -78,9 +77,11 @@ export default function JobWorkDoc() {
   const sendWhy = noRight || (edit ? "Save the changes first" : goesDirty ? "Save what goes with it first" : j.sendWhy || "");
   const receiveWhy = noRight || j.receiveWhy || "";
   const closeWhy = noRight || j.closeWhy || "";
-  // Owner 2026-12-25: what came back and the good are typed; the waste is worked out (what came back makes, less the good)
-  const usesNow = Math.max(0, Number(rcv.back) || 0);
-  const rcvWaste = (op.outQty > 0 && op.inQty > 0 ? Math.floor(Math.round(((usesNow * op.outQty) / op.inQty) * 1000) / 1000) : Math.floor(usesNow)) - (Number(rcv.good) || 0);
+  // Owner 2026-12-27: only the good is typed; the rest of what is at the job worker is the waste, and only the good goes
+  // to QC. More still to come (ticked): no waste yet, the rest stays at the job worker
+  const outMakes = op.outQty > 0 && op.inQty > 0 ? Math.floor(Math.round(((j.outside * op.outQty) / op.inQty) * 1000) / 1000) : Math.floor(j.outside || 0);
+  const rcvGood = Number(rcv.good) || 0;
+  const rcvWaste = rcv.more ? 0 : outMakes - rcvGood;
   const cancelled = j.status === "cancelled";
 
   return (
@@ -112,7 +113,6 @@ export default function JobWorkDoc() {
             <FormControl><CustomFormLabel>{`Quantity (${op.inUnit})`}</CustomFormLabel><CustomInput type="number" value={v.quantity} onChange={set("quantity")} isReadOnly={!draft || !may} data-testid="jwo-quantity" /></FormControl>
             <FormControl><CustomFormLabel>Expected back</CustomFormLabel>
               {draft && may ? <CustomInput type="date" value={v.expectedReturn} onChange={set("expectedReturn")} /> : <CustomInput value={`${formatDate(j.expectedReturn)}${j.overdue ? " (late)" : ""}`} isReadOnly color={j.overdue ? "red.600" : undefined} />}</FormControl>
-            <FormControl><CustomFormLabel>Waste accounted by</CustomFormLabel><CustomInput value={j.wasteBy === "us" ? "Us" : "The job worker"} isReadOnly /></FormControl>
             <FormControl><CustomFormLabel>Vehicle</CustomFormLabel><CustomInput value={v.vehicle} onChange={set("vehicle")} isReadOnly={!draft || !may} /></FormControl>
             <FormControl><CustomFormLabel>Transporter</CustomFormLabel><CustomInput value={v.transporter} onChange={set("transporter")} isReadOnly={!draft || !may} /></FormControl>
             <FormControl><CustomFormLabel>E-way bill</CustomFormLabel><CustomInput value={v.ewayBill} onChange={set("ewayBill")} isReadOnly={!draft || !may} /></FormControl>
@@ -128,6 +128,7 @@ export default function JobWorkDoc() {
 
         <JobWorkGoesWith j={j} id={id} may={may} onChange={setJ} onDirty={setGoesDirty} />
 
+        {j.receipts.length > 0 && (<>
         <Text fontSize="sm" fontWeight="bold" mt={4} mb={1}>Received</Text>
         <Box overflowX="auto">
           <Table size="sm" data-testid="jwo-receipts" style={{ width: "100%", minWidth: "max-content" }}>
@@ -141,10 +142,10 @@ export default function JobWorkDoc() {
                   <Td {...td}>{r.cancelledAt ? `Cancelled: ${r.cancelReason}` : r.note || "-"}</Td>
                 </Tr>
               ))}
-              {!j.receipts.length && <Tr><Td {...td} colSpan={8} color="gray.500">Nothing back yet</Td></Tr>}
             </Tbody>
           </Table>
         </Box>
+        </>)}
       </FormLayout>
 
       <ButtonsLayout>
@@ -156,7 +157,7 @@ export default function JobWorkDoc() {
         )}
         {j.status === "sent" && (
           <Tooltip label={receiveWhy} isDisabled={!receiveWhy} shouldWrapChildren hasArrow>
-            <CustomButton onClick={() => { setRcv({ back: String(j.outside || ""), good: "", wasteReason: "" }); setAsk("receive"); }} isDisabled={!!receiveWhy} style={btn} data-testid="jwo-receive">Inward receipt</CustomButton>
+            <CustomButton onClick={() => { setRcv({ good: "", more: false }); setAsk("receive"); }} isDisabled={!!receiveWhy} style={btn} data-testid="jwo-receive">Inward receipt</CustomButton>
           </Tooltip>
         )}
         {j.status === "sent" && (
@@ -171,29 +172,24 @@ export default function JobWorkDoc() {
       <ReasonDialog
         isOpen={ask === "receive"}
         title={`Inward receipt from ${j.supplierName}`}
-        prompt={`${n(j.outside)} ${op.inUnit} are at the job worker. The good goes to QC before it goes on.`}
+        prompt={`${n(j.outside)} ${op.inUnit} are at the job worker. Only the good goes to QC, then to the next process.`}
         placeholder="Note (optional; the challan number of the job worker)"
         confirmLabel="Receive"
         colorScheme="blue"
         minLength={0}
-        validate={() => (!(usesNow > 0) ? `How many ${op.inUnit} came back?` : rcvWaste < 0 ? `More good than the ${n(usesNow)} ${op.inUnit} back make` : usesNow > j.outside ? `Only ${n(j.outside)} ${op.inUnit} are at the job worker` : "")}
+        validate={() => (rcv.good === "" || rcvGood < 0 || (rcv.more && !rcvGood) ? `How many good ${op.outUnit} came back?` : rcvGood > outMakes ? `At most ${n(outMakes)} ${op.outUnit} can come back` : "")}
         onClose={() => setAsk(null)}
         onConfirm={async (note) => {
-          const res = await apiClient.post(`/job-work/${id}/receive`, { good: Number(rcv.good) || 0, back: usesNow, wasteReason: rcv.wasteReason || null, note: note || null });
+          const res = await apiClient.post(`/job-work/${id}/receive`, { good: rcvGood, ...(rcv.more ? { waste: 0 } : { back: j.outside }), note: note || null });
           setAsk(null);
           if (res?.data) setJ(res.data);
         }}
       >
-        <SimpleGrid columns={4} spacing={2} mb={2}>
-          <FormControl><CustomFormLabel>{`Back (${op.inUnit})`}</CustomFormLabel><CustomInput type="number" value={rcv.back} onChange={(e) => setRcv((x) => ({ ...x, back: e.target.value }))} data-testid="jwo-back" /></FormControl>
+        <SimpleGrid columns={2} spacing={2} mb={2}>
           <FormControl><CustomFormLabel>{`Good (${op.outUnit})`}</CustomFormLabel><CustomInput type="number" value={rcv.good} onChange={(e) => setRcv((x) => ({ ...x, good: e.target.value }))} data-testid="jwo-good" /></FormControl>
-          <FormControl><CustomFormLabel>{`Waste (${op.outUnit})`}</CustomFormLabel><CustomInput value={rcvWaste >= 0 ? n(rcvWaste) : "-"} isReadOnly data-testid="jwo-waste" /></FormControl>
-          <FormControl><CustomFormLabel>Why waste</CustomFormLabel>
-            <Select {...select} value={rcv.wasteReason} onChange={(e) => setRcv((x) => ({ ...x, wasteReason: e.target.value }))} isDisabled={!(rcvWaste > 0)} aria-label="Why waste">
-              <option value="">Process waste</option>
-              {(j.reasons?.waste || []).filter((r) => String(r.code).toUpperCase() !== "PROCESS").map((r) => <option key={r.code} value={r.code}>{r.label}</option>)}
-            </Select></FormControl>
+          <FormControl><CustomFormLabel>{`Waste (${op.outUnit})`}</CustomFormLabel><CustomInput value={rcv.good !== "" && rcvWaste >= 0 ? n(rcvWaste) : "-"} isReadOnly data-testid="jwo-waste" /></FormControl>
         </SimpleGrid>
+        <Checkbox size="sm" isChecked={rcv.more} onChange={(e) => setRcv((x) => ({ ...x, more: e.target.checked }))} mb={2} data-testid="jwo-more">More is still to come back</Checkbox>
       </ReasonDialog>
       <ReasonDialog
         isOpen={ask === "close"}

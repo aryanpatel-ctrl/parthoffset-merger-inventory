@@ -1779,8 +1779,10 @@ describe('the Work Order made once from an approved Job Plan, with its process o
     for (const o of (await inT((ctx) => orders().get(ctx, wo.id))).operations.slice(0, release)) await inT((ctx) => board().releaseOperation(ctx, wo.id, o.seq));
     const released = await inT((ctx) => orders().get(ctx, wo.id));
     const op1 = released.operations[0];
-    const slip = (await inT((ctx) => orders().requestIssue(ctx, wo.id, op1.seq), 'maker')).operations[0].issueRequests[0];
-    await inT((ctx) => app.get(MaterialIssueService).issue(ctx, slip.id));
+    if (release) {
+      const slip = (await inT((ctx) => orders().requestIssue(ctx, wo.id, op1.seq), 'maker')).operations[0].issueRequests[0];
+      await inT((ctx) => app.get(MaterialIssueService).issue(ctx, slip.id));
+    }
     const people = app.get(FloorPeopleService);
     const kinds = released.operations.map((o) => ({ operation: o.operation }));
     const ravi = await inT((ctx) => people.create(ctx, admin, { code: `${code}-R`, name: `Ravi ${code}`, plantId: t.ahd, workCentreIds: [press.id], skills: kinds }));
@@ -1873,8 +1875,27 @@ describe('the Work Order made once from an approved Job Plan, with its process o
     expect(await press1('start')).toBe('first_sheet');
     const pts = (length: number) => ({ points: [{ parameter: 'Registration', value: 'Pass' }, { parameter: 'Carton length', value: length }] });
     expect(await press1('first-sheet', { points: pts(200).points.slice(0, 1) })).toBe('missing');
-    expect((await press1('first-sheet', pts(205))).firstSheetResult).toBe('rejected');
-    expect((await get()).jobs[0].state).toBe('ready');
+    // Not OK: its photo and why are asked (owner 2026-12-27), "Other" in words too; all of it told to the supervisor
+    const photo = `data:image/jpeg;base64,${Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0xff, 0xd9]).toString('base64')}`;
+    expect(page.reasons.sheet.map((r: { code: string }) => r.code)).toEqual(expect.arrayContaining(['COLOUR', 'REGISTER', 'SIZE', 'OTHER']));
+    expect(await press1('first-sheet', { ...pts(205), reason: 'SIZE' })).toBe('photo_needed');
+    expect(await press1('first-sheet', { ...pts(205), photo })).toBe('reason_needed');
+    expect(await press1('first-sheet', { ...pts(205), photo, reason: 'NOT_LISTED' })).toBe('reason_needed');
+    expect(await press1('first-sheet', { ...pts(205), photo, reason: 'OTHER', note: ' ' })).toBe('note_needed');
+    expect((await press1('first-sheet', { ...pts(205), photo, reason: 'OTHER', note: 'Cut mark missing' })).firstSheetResult).toBe('rejected');
+    expect((await inT((ctx) => phone().panel(ctx, wo.id, op2.seq))).reports.map((r) => [r.result, r.note])).toEqual([['rejected', 'Other: Cut mark missing']]);
+    // Held (owner 2026-12-27): the operation reads Rejected and the operator can't go on until the supervisor has acted
+    const stateNow = async () => [(await get()).jobs[0].state, (await inT((ctx) => floor().console(ctx, wo.id, op2.seq))).op.state];
+    expect(await stateNow()).toEqual(['rejected', 'Rejected']);
+    expect(await press1('first-sheet', pts(200))).toBe('rejected');
+    expect(await press1('start')).toBe('first_sheet');
+    const held = (await inT((ctx) => floor().board(ctx, wo.id))).cards.find((x) => x.seq === op2.seq);
+    expect([held?.state, held?.tab, held?.rejectedWhy]).toEqual(['Rejected', 'ready', 'Other: Cut mark missing']);
+    const [report] = (await inT((ctx) => phone().panel(ctx, wo.id, op2.seq))).reports;
+    expect(await refusal(inT((ctx) => phone().answer(ctx, wo.id, op2.seq, report.id, 'ready')))).toBe('Choose what is done with it');
+    await inT((ctx) => phone().answer(ctx, wo.id, op2.seq, report.id, 'recheck'));
+    expect(await refusal(inT((ctx) => phone().answer(ctx, wo.id, op2.seq, report.id, 'recheck')))).toBe('It is answered already');
+    expect(await stateNow()).toEqual(['ready', 'Ready']);
     page = await press1('first-sheet', pts(200));
     expect([page.firstSheetResult, page.jobs[0].state]).toEqual(['approved', 'running']);
     let c = await inT((ctx) => floor().console(ctx, wo.id, op2.seq));
@@ -1964,6 +1985,14 @@ describe('the Work Order made once from an approved Job Plan, with its process o
     const points = [{ parameter: 'Size', value: 'Pass' }];
     let page = await act(url, 'first-sheet', { points });
     expect([page.firstSheetResult, page.jobs[0].state]).toEqual(['wait_qc', 'wait_qc']);
+    // Rejected by QC: held the same way, until the supervisor lets them check again
+    await inT((ctx) => floor().inspect(ctx, wo.id, op1.seq, { kind: 'first_sheet', inspectorId: mohan.id, points: [{ parameter: 'Size', value: 'Fail' }], note: 'Colour is light' }));
+    expect((await http().get(url)).body.data.jobs[0].state).toBe('rejected');
+    const heldRow = await inT((ctx) => floor().board(ctx, wo.id)).then((b) => b.cards.find((x) => x.seq === op1.seq));
+    expect([heldRow?.state, heldRow?.tab, heldRow?.rejectedWhy]).toEqual(['Rejected', 'running', 'QC: Colour is light']);
+    expect(await act(url, 'first-sheet', { points })).toBe('rejected');
+    await inT(async (ctx) => phone().answer(ctx, wo.id, op1.seq, (await phone().panel(ctx, wo.id, op1.seq)).reports[0].id, 'recheck'));
+    expect((await act(url, 'first-sheet', { points })).jobs[0].state).toBe('wait_qc');
     await inT((ctx) => floor().inspect(ctx, wo.id, op1.seq, { kind: 'first_sheet', inspectorId: mohan.id, points }));
     page = (await http().get(url)).body.data;
     expect(page.jobs[0].state).toBe('running');
@@ -2559,6 +2588,71 @@ describe('the Work Order made once from an approved Job Plan, with its process o
     expect(await inT((ctx) => app.get(IssueCheckService).mrIssueDifferences(ctx))).toEqual([]);
   });
 
+  test('any process may go to any job worker (owner 2026-12-27): the master does not limit it; the first step (its board from the store) at a supplier no process names, the next at one named for another process', async () => {
+    const floor = () => app.get(ShopFloorService);
+    const board = () => app.get(ScheduleService);
+    const jw = () => app.get(JobWorkService);
+    const { wo, ops, mohan } = await onTheFloor(0, 'ANY');
+    const [op1, op2] = ops;
+    for (const o of [...ops].reverse()) await inT((ctx) => board().takeOff(ctx, wo.id, o.seq));
+    // A supplier with the job work role and no process in the master; another named for binding only; one not a job worker; one turned off
+    const add = async (code: string, roles: string, status = 1) => (await owner.query('insert into suppliers (tenant_id, code, name, roles, status) values ($1, $2, $3, $4, $5) returning id', [t.tenantId, code, `${code} Works`, roles, status])).rows[0].id as string;
+    const plain = await add('ANYPLAIN', '{job_work}');
+    const seller = await add('ANYSELL', '{material}');
+    const off = await add('ANYOFF', '{job_work}', 0);
+    const binder = await jobWorker('ANYB', ['binding']);
+    const namedFor = await jobWorker('ANYN', [op1.operation]);
+    // Offered for every operation: in house still first, the ones the master names for it at the top
+    const offers = (await inT((ctx) => board().plan(ctx, wo.id))).operations;
+    for (const o of offers) {
+      expect(o.modes[0]).not.toBe('outside');
+      expect(o.modes).toContain('outside');
+      expect(o.jobWorkers.map((w) => w.supplierId)).toEqual(expect.arrayContaining([plain, binder.supplierId, namedFor.supplierId]));
+      expect(o.jobWorkers.some((w) => [seller, off].includes(w.supplierId))).toBe(false);
+      const does = o.jobWorkers.map((w) => w.does);
+      expect(does).toEqual([...does].sort((x, y) => Number(y) - Number(x)));
+    }
+    expect(offers[0].jobWorkers.find((w) => w.id === namedFor.id)?.does).toBe(true);
+    const when = addDays(localToday('Asia/Kolkata'), 1);
+    const days = { sendDate: when, returnDate: addDays(when, 1) };
+    for (const id of [seller, off, null]) expect(await refusal(inT((ctx) => board().place(ctx, wo.id, op1.seq, { mode: 'outside', machineId: id, ...days })))).toMatch(/^Choose the job worker for/);
+    // Placed as the screens do, by the id the list gave (the supplier's: it has no line yet): its line is made, once
+    const place = () => http().post(`/compat/admin/work-order/${legacyId(wo.id)}/schedule/${op1.seq}`).set(as('admin')).send({ mode: 'outside', machineId: legacyId(plain), ...days });
+    const placed = await place();
+    expect([placed.status, placed.body.data?.operations?.[0]?.slot?.machineName]).toEqual([200, 'ANYPLAIN Works']);
+    await inT((ctx) => board().takeOff(ctx, wo.id, op1.seq));
+    expect((await place()).status).toBe(200);
+    const lines = (await owner.query('select id, operation_kinds, outside, status from machines where supplier_id = $1', [plain])).rows;
+    expect(lines).toEqual([{ id: lines[0].id, operation_kinds: [], outside: true, status: 1 }]);
+    expect(await refusal(inT((ctx) => board().place(ctx, wo.id, op2.seq, { mode: 'outside', machineId: binder.id, sendDate: localToday('Asia/Kolkata'), returnDate: when })))).toMatch(/before the operation it comes after is done/);
+    await inT((ctx) => board().place(ctx, wo.id, op2.seq, { mode: 'outside', machineId: binder.id, sendDate: addDays(when, 2), returnDate: addDays(when, 3) }));
+    for (const o of [op1, op2]) await inT((ctx) => app.get(QcCheckListService).create(ctx, { name: `${o.label} receipt ANY`, stage: 'in_process', operation: o.operation, parameters: [{ parameter: 'As asked', expected: 'Pass' }] })).catch(() => null);
+    // Each all the way: its draft, sent, back, through QC, closed; the first takes its board straight from the store
+    const run = async (op: typeof op1, worker: string) => {
+      await inT((ctx) => board().releaseOperation(ctx, wo.id, op.seq));
+      const page = (await inT((ctx) => floor().console(ctx, wo.id, op.seq))).jobWork;
+      expect([page.why, page.workers[0].planned, page.workers.filter((w) => w.planned).length]).toEqual([null, true, 1]);
+      const draft = await inT((ctx) => jw().create(ctx, { woId: wo.id, seq: op.seq }));
+      expect([draft.jobWorker, draft.quantity, draft.sendWhy]).toEqual([worker, op.inQty, null]);
+      const sent = await inT((ctx) => jw().send(ctx, draft.id));
+      await inT((ctx) => jw().receive(ctx, draft.id, { good: op.outQty, back: op.inQty }));
+      const marks = (await inT((ctx) => floor().console(ctx, wo.id, op.seq))).qc.template!.points.map((p) => ({ parameter: p.parameter, value: 'Pass' }));
+      await inT((ctx) => floor().inspect(ctx, wo.id, op.seq, { kind: 'lot', entryNo: 1, inspectorId: mohan.id, points: marks, accepted: op.outQty }));
+      for (const x of (sent.goesWith as { tools: { toolId: string; out: boolean }[] }).tools.filter((y) => y.out)) await inT((ctx) => jw().toolBack(ctx, draft.id, x.toolId, {}));
+      expect((await inT((ctx) => jw().close(ctx, draft.id, {}))).status).toBe('closed');
+      await inT((ctx) => floor().finish(ctx, wo.id, op.seq, {}));
+      return sent;
+    };
+    const first = await run(op1, 'ANYPLAIN Works');
+    expect(first.materials.map((m) => m.source)).toEqual(['store']);
+    expect((await inT((ctx) => floor().board(ctx, wo.id))).cards.find((o) => o.seq === op1.seq)?.jobWork.map((j) => j.worker)).toEqual(['ANYPLAIN Works']);
+    // Back before its planned day: the next goes to its job worker the same day (walk 2026-12-27)
+    await inT((ctx) => board().takeOff(ctx, wo.id, op2.seq));
+    await inT((ctx) => board().place(ctx, wo.id, op2.seq, { mode: 'outside', machineId: binder.id, sendDate: localToday('Asia/Kolkata'), returnDate: when }));
+    await run(op2, 'ANYB Job Works');
+    expect(await inT((ctx) => app.get(IssueCheckService).mrIssueDifferences(ctx))).toEqual([]);
+  });
+
   test('a machine breakdown (PDF pages 14, 35): the running step paused, the machine blocked until released; the rest sent to a job worker while it is down; in house runs only what was kept; the downtime report', async () => {
     const floor = () => app.get(ShopFloorService);
     const jw = () => app.get(JobWorkService);
@@ -2582,7 +2676,7 @@ describe('the Work Order made once from an approved Job Plan, with its process o
     expect(await refusal(inT((ctx) => dts().create(ctx, { machineId: press.id, reason: 'BREAKDOWN', fault: 'again' })))).toBe(`${press.name} is down already: ${dt.number} is open`);
     expect(await refusal(inT((ctx) => floor().resume(ctx, wo.id, op2.seq)))).toBe(`Its machine is down (${dt.number}, open): it resumes once maintenance releases it`);
     // Job work for what is still to run (PDF page 14: input − processed − sent outside), at a printer outside
-    const printer = await jobWorker('DT1', ['printing']);
+    const printer = await jobWorker('DT1', ['binding']);
     expect(await refusal(inT((ctx) => jw().create(ctx, { woId: wo.id, seq: op2.seq, downtimeId: dt.id, machineId: printer.id, quantity: 500 })))).toBe('When does it come back? Give the expected return day');
     const back = addDays(localToday('Asia/Kolkata'), 2);
     expect(await refusal(inT((ctx) => jw().create(ctx, { woId: wo.id, seq: op2.seq, downtimeId: dt.id, machineId: printer.id, quantity: input - 1199, expectedReturn: back })))).toBe(`Only ${input - 1200} ${op2.inUnit} of ${op2.label} are still to run: this sends ${input - 1199}`);
@@ -2638,6 +2732,65 @@ describe('the Work Order made once from an approved Job Plan, with its process o
     const report = await inT((ctx) => dts().list(ctx, { machineId: press.id }));
     expect([report.counts.closed, report.byMachine.map((m) => [m.machineName, m.entries])]).toEqual([1, [[press.name, 1]]]);
     expect((await http().post('/compat/admin/downtime').set(as('maker')).send({ machineId: legacyId(press.id), reason: 'NO_MATERIAL' })).status).toBe(403);
+  });
+
+  test('machine down with sheets waiting for QC (owner 2026-12-27): its job work is not even made until QC has checked them, held and rejected included; then it is made and goes', async () => {
+    const floor = () => app.get(ShopFloorService);
+    const jw = () => app.get(JobWorkService);
+    const job = await onTheFloor(2, 'DTQ');
+    const { wo, ravi, mohan, press, day } = job;
+    const [op1, op2] = job.ops;
+    await inT((ctx) => app.get(QcCheckListService).create(ctx, { name: 'Printing QC DTQ', stage: 'in_process', operation: 'printing', parameters: [{ parameter: 'Shade', expected: 'Pass' }] })).catch(() => null);
+    await inT((ctx) => floor().start(ctx, wo.id, op1.seq, { operatorId: ravi.id }));
+    await inT((ctx) => floor().record(ctx, wo.id, op1.seq, { good: op1.outQty }));
+    await inT((ctx) => floor().finish(ctx, wo.id, op1.seq, {}));
+    await inT((ctx) => floor().start(ctx, wo.id, op2.seq, { operatorId: ravi.id, machineId: press.id, shiftId: day }));
+    // Printing's lots are checked
+    await owner.query('update work_order_runs set qc_lots = true where wo_id = $1 and seq = $2', [wo.id, op2.seq]);
+    await inT((ctx) => floor().record(ctx, wo.id, op2.seq, { good: 500 }));
+    await inT((ctx) => floor().record(ctx, wo.id, op2.seq, { good: 300 }));
+    const dt = await inT((ctx) => app.get(DowntimeService).create(ctx, { machineId: press.id, reason: 'BREAKDOWN', fault: 'Gripper bar broken' }));
+    expect(dt.op?.waitingQc).toBe(800);
+    const worker = await jobWorker('DTQ', ['binding']);
+    const make = () => inT((ctx) => jw().create(ctx, { woId: wo.id, seq: op2.seq, downtimeId: dt.id, machineId: worker.id, expectedReturn: addDays(localToday('Asia/Kolkata'), 2) }));
+    const waits = (n: number) => `QC first: ${n} ${op2.outUnit} of ${op2.label} wait for QC. Its job work is made once they are checked`;
+    expect(await refusal(make())).toBe(waits(800));
+    const marks = (await inT((ctx) => floor().console(ctx, wo.id, op2.seq))).qc.template!.points.map((p) => ({ parameter: p.parameter, value: 'Pass' }));
+    const check = (entryNo: number, split: Record<string, unknown>) => inT((ctx) => floor().inspect(ctx, wo.id, op2.seq, { kind: 'lot', entryNo, inspectorId: mohan.id, points: marks, ...split }));
+    await check(1, { accepted: 500 });
+    // One lot of two checked: still QC first
+    expect(await refusal(make())).toBe(waits(300));
+    await check(2, { accepted: 280, held: 10, rejected: 10, holdReason: 'shade to check' });
+    const order = await make();
+    expect([order.status, order.quantity]).toEqual(['draft', op2.inQty - 800]);
+    expect((await inT((ctx) => jw().send(ctx, order.id))).status).toBe('sent');
+    expect((await inT((ctx) => app.get(DowntimeService).get(ctx, dt.id))).op?.waitingQc).toBe(0);
+    // All back, checked, its plate back and closed: printing finishes with the machine still down, its breakdown stays open
+    const rest = op2.inQty - 800;
+    await inT((ctx) => jw().receive(ctx, order.id, { good: rest - 50, back: rest }));
+    await check(3, { accepted: rest - 50 });
+    await inT((ctx) => floor().inspect(ctx, wo.id, op2.seq, { kind: 'recheck', entryNo: 2, from: 'held', inspectorId: mohan.id, points: marks, accepted: 10 }));
+    await inT((ctx) => floor().decide(ctx, wo.id, op2.seq, { entryNo: 2, cause: 'JOB_WORKER', scrap: 10 }));
+    await inT((ctx) => jw().toolBack(ctx, order.id, job.plateTool, {}));
+    expect((await inT((ctx) => jw().close(ctx, order.id, {}))).status).toBe('closed');
+    expect((await inT((ctx) => floor().console(ctx, wo.id, op2.seq))).finishWhy).toBeNull();
+    expect((await inT((ctx) => floor().finish(ctx, wo.id, op2.seq, {}))).run?.status).toBe('done');
+    expect((await inT((ctx) => app.get(DowntimeService).get(ctx, dt.id))).status).toBe('open');
+    expect((await inT((ctx) => floor().console(ctx, wo.id, job.ops[2].seq))).beforeForward[0].forward).toBe(op2.inQty - 60);
+    // Finished, it holds its press's time no more: the rest of that day is free for another job (owner 2026-12-27)
+    const date = (await owner.query('select slot_date::text as d from schedule_slots where wo_id = $1 and seq = $2', [wo.id, op2.seq])).rows[0].d as string;
+    const that = await inT((ctx) => app.get(ScheduleService).board(ctx, { date, plantId: t.ahd }));
+    expect(that.machines.flatMap((m) => m.slots).filter((x) => x.woId === wo.id && x.seq === op2.seq)).toEqual([]);
+    // Every step done: what it really made decides its shortage, not the sheets scrapped on the way (walk 2026-12-27)
+    const shortOf = () => inT((ctx) => orders().shortage(ctx, wo.id));
+    expect((await shortOf()).lines.map((l) => l.scrap)).toEqual([10]);
+    await owner.query('delete from schedule_slots where wo_id = $1 and seq > $2', [wo.id, op2.seq]);
+    await owner.query('delete from work_order_operations where wo_id = $1 and seq > $2', [wo.id, op2.seq]);
+    const madeOf = (more: number) => owner.query('update work_orders set target_qty = $2 where id = $1', [wo.id, op2.inQty - 60 + more]);
+    await madeOf(0);
+    expect([(await shortOf()).pieces, (await shortOf()).lines, (await shortOf()).makeUpWhy]).toEqual([0, [], 'Nothing scrapped by QC is still to settle']);
+    await madeOf(7);
+    expect([(await shortOf()).pieces, (await shortOf()).lines.map((l) => [l.scrap, l.pieces]), (await shortOf()).makeUpWhy]).toEqual([7, [[10, 7]], null]);
   });
 
   test('extra material, unused back and the shift handover (PDF pages 23, 26, 29): spoilage posted once per scan; more asked with why, approved into the MR and a draft slip; unused back by lot; a handover difference blocks the disputed quantity until resolved', async () => {

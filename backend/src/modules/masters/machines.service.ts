@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { realDate } from '../../common/versions';
 import { likeText } from '../../common/like';
-import { and, asc, eq, ilike, ne, or, sql } from 'drizzle-orm';
+import { and, asc, eq, ilike, ne, or, SQL, sql } from 'drizzle-orm';
 import { qualified } from '../../db/sql-helpers';
 import { paged, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
@@ -12,6 +12,7 @@ import { mainPlant } from '../../core/org/main-plant';
 import { OrgService } from '../../core/org/org.service';
 import { departments, machines, plants, suppliers } from '../../db/schema';
 import { handCode } from './domain/fields';
+import { JOB_WORKER_TYPE } from './domain/standard-values';
 import { assertMachineFree } from './floor-use';
 import { idOf, masterName, optionalText, statusOf, textOf } from '../../common/fields';
 import { OperationCatalogue, operationKindOf, operationKindsOf } from './domain/operations';
@@ -218,6 +219,50 @@ export class MachinesService {
     if (!supplierId) return;
     const [s] = await ctx.tx.select({ id: suppliers.id, code: suppliers.code, name: suppliers.name }).from(suppliers).where(eq(suppliers.id, supplierId));
     await this.org.vendorPlaceOf(ctx, plantId, s);
+  }
+
+  /**
+   * The job workers any process of a plant may go to (owner 2026-12-27: the master does not limit it): each active
+   * supplier with the job work role, those the Process Master names for the operation first (`does`). The id is its line on
+   * the schedule; one with no line there yet gives its supplier id, and its line is made when it is chosen (jobWorkerAt)
+   */
+  async jobWorkersOf(ctx: Ctx, plantId: string, operation: string): Promise<{ id: string; supplierId: string; name: string; does: boolean }[]> {
+    const rows = await ctx.tx.select({ supplierId: suppliers.id, supplierName: suppliers.name, supplierStatus: suppliers.status, roles: suppliers.roles, id: machines.id, name: machines.name, status: machines.status, kinds: machines.operationKinds })
+      .from(suppliers).leftJoin(machines, and(eq(machines.supplierId, suppliers.id), eq(machines.plantId, plantId), eq(machines.outside, true)))
+      .where(eq(suppliers.status, 1));
+    return rows
+      // A line turned off by hand stays off; one the Process Master let go of (no process left on it) is open again
+      .filter((r) => (r.id ? r.status === 1 || (r.roles.includes('job_work') && !r.kinds?.length) : r.roles.includes('job_work')))
+      .map((r) => ({ id: r.id ?? r.supplierId, supplierId: r.supplierId, name: r.name ?? r.supplierName, does: !!r.kinds?.includes(operation) }))
+      .sort((a, b) => Number(b.does) - Number(a.does) || a.name.localeCompare(b.name));
+  }
+
+  /** A job worker chosen for a plant's operation, by its line's id or its supplier's: its line, made or turned on if needed */
+  async jobWorkerAt(ctx: Ctx, id: string, plantId: string) {
+    const lineOf = async (where: SQL | undefined) => (await ctx.tx.select({ id: machines.id, name: machines.name, outside: machines.outside, supplierId: machines.supplierId, plantId: machines.plantId, status: machines.status, kinds: machines.operationKinds })
+      .from(machines).where(where).limit(1))[0];
+    let line = await lineOf(eq(machines.id, id));
+    if (line && (!line.outside || !line.supplierId)) throw new DomainError(`${line.name} is an in-house machine, not a job worker`, 422);
+    if (line && line.plantId !== plantId) throw new DomainError(`${line.name} works for another plant`, 422);
+    const supplierId = line?.supplierId ?? id;
+    const [supplier] = await ctx.tx.select({ id: suppliers.id, code: suppliers.code, name: suppliers.name }).from(suppliers).where(eq(suppliers.id, supplierId)).limit(1);
+    if (!supplier) throw new DomainError('Job worker not found', 404);
+    if (!line) {
+      // Chosen twice at the same moment: one line
+      await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`job-worker-line:${plantId}:${supplierId}`}))`);
+      line = await lineOf(and(eq(machines.supplierId, supplierId), eq(machines.plantId, plantId), eq(machines.outside, true)));
+    }
+    if (!line) {
+      // A vendor may carry a machine's name: its line says it is outside
+      const used = new Set((await ctx.tx.select({ name: machines.name }).from(machines)).map((m) => m.name.toLowerCase()));
+      const name = [supplier.name, `${supplier.name} (outside)`].find((n) => !used.has(n.toLowerCase())) ?? `${supplier.name} (${supplier.code})`;
+      const made = await this.create(ctx, { name, machineType: JOB_WORKER_TYPE, placeKind: 'job_worker', operationKinds: [], supplierId, plantId }, { platformType: true });
+      line = await lineOf(eq(machines.id, made.id));
+    } else if (line.status !== 1) {
+      if (line.kinds.length) throw new DomainError(`${line.name} is turned off (Master › Machines)`, 422);
+      await this.setStatus(ctx, line.id, 1, 'Chosen for job work');
+    }
+    return { machine: { id: line.id, name: line.name }, supplier };
   }
 
   /** The plant given (an active plant of the tenant), else the main plant */

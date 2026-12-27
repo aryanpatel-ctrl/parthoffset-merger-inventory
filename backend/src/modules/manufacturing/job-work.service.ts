@@ -16,6 +16,7 @@ import {
   companies, documents, items, stockMovements, jobWorkOrderChoices, jobWorkOrderItems, jobWorkOrderMaterials, jobWorkOrders, jobWorkOrderTools, machineDowntimes, machines, operationTypes, scheduleSlots, stockBalances, storageLocations, suppliers, tools, workOrderOutputMaterials,
   workOrderOutputs, workOrderRuns, workOrders,
 } from '../../db/schema';
+import { MachinesService } from '../masters/machines.service';
 import { activeReasonsOf, reasonByCode } from '../masters/reason-views';
 import { ToolsService } from '../masters/tools.service';
 import { MaterialIssueService } from '../stock/material-issue.service';
@@ -24,7 +25,7 @@ import { SOURCE_MR_LINE, StockLedgerService } from '../stock/stock-ledger.servic
 import { qcFinishWhy } from './domain/in-process-qc-rules';
 import { JobDetailsService } from './job-details.service';
 import {
-  closeWhy, JWO_WORDS, JwoStatus, materialChoiceWhy, materialSendWhy, otherLineWhy, otherStillOut, outsideOf, receiveWhy, sendWhy, toolChoiceWhy, WASTE_BY,
+  closeWhy, JWO_WORDS, JwoStatus, materialChoiceWhy, materialSendWhy, otherLineWhy, otherStillOut, outsideOf, qcFirstWhy, receiveWhy, sendWhy, toolChoiceWhy, WASTE_BY,
 } from './domain/job-work-rules';
 import { OPERATION_TOOLS } from './domain/schedule-rules';
 import { defaultUse, inputFor } from './domain/shop-floor-rules';
@@ -93,6 +94,7 @@ export class JobWorkService {
     private readonly mrs: MrService,
     private readonly issues: MaterialIssueService,
     private readonly details: JobDetailsService,
+    private readonly machineMaster: MachinesService,
   ) {}
 
   /**
@@ -119,19 +121,10 @@ export class JobWorkService {
     return localToday(c?.timeZone ?? 'Asia/Kolkata');
   }
 
-  /** An outside machine (a job worker) of the plant that does the operation, with its supplier */
-  private async jobWorkerOf(ctx: Ctx, machineId: string | null | undefined, plantId: string, operation: string, label: string) {
-    if (!machineId) throw new DomainError(`Which job worker does ${label}? Choose one (Master › Machines, outside)`, 422);
-    const [m] = await ctx.tx.select({ id: machines.id, name: machines.name, outside: machines.outside, supplierId: machines.supplierId, plantId: machines.plantId, status: machines.status, kinds: machines.operationKinds })
-      .from(machines).where(eq(machines.id, machineId)).limit(1);
-    if (!m) throw new DomainError('Job worker not found', 404);
-    if (!m.outside || !m.supplierId) throw new DomainError(`${m.name} is an in-house machine, not a job worker`, 422);
-    if (m.status !== 1) throw new DomainError(`${m.name} is turned off (Master › Machines)`, 422);
-    if (m.plantId && m.plantId !== plantId) throw new DomainError(`${m.name} works for another plant`, 422);
-    if (!m.kinds.includes(operation)) throw new DomainError(`${m.name} does not do ${label} (Master › Machines: its operations)`, 422);
-    const [sup] = await ctx.tx.select({ id: suppliers.id, code: suppliers.code, name: suppliers.name }).from(suppliers).where(eq(suppliers.id, m.supplierId)).limit(1);
-    if (!sup) throw new DomainError(`${m.name}'s supplier is not found`, 404);
-    return { machine: m, supplier: sup };
+  /** The job worker chosen, with its supplier: any of the plant's, whatever the process (owner 2026-12-27) */
+  private async jobWorkerOf(ctx: Ctx, id: string | null | undefined, plantId: string, label: string) {
+    if (!id) throw new DomainError(`Which job worker does ${label}? Choose one`, 422);
+    return this.machineMaster.jobWorkerAt(ctx, id, plantId);
   }
 
   private async slotOf(ctx: Ctx, woId: string, seq: number) {
@@ -166,6 +159,8 @@ export class JobWorkService {
       if (!d) throw new DomainError('Breakdown entry not found', 404);
       if (d.woId !== view.id || d.seq !== seq) throw new DomainError(`${d.number} is for another operation`, 422);
       if (!['open', 'under_repair'].includes(d.status)) throw new DomainError(`${d.number} is ${d.status.replace(/_/g, ' ')}: job work is made while the machine is open or under repair`, 409);
+      const qcWhy = qcFirstWhy({ label: op.label, pending: f.qc.get(seq)?.pending ?? 0, outUnit: op.outUnit });
+      if (qcWhy) throw new DomainError(qcWhy, 409);
       source = 'downtime';
       downtimeId = d.id;
     } else if (slot?.mode !== 'outside' && run?.way !== 'job_work') {
@@ -177,7 +172,7 @@ export class JobWorkService {
       if (open.length) throw new DomainError(`Waiting for ${open.map((b) => `${b} ${view.operations.find((o) => o.seq === b)?.label ?? ''}`.trim()).join(', ')}: ${op.label}'s job work is made once ${open.length === 1 ? 'it is' : 'they are'} finished`, 409);
     }
     const planned = slot?.mode === 'outside' ? slot.machineId : null;
-    const { machine, supplier } = await this.jobWorkerOf(ctx, input.machineId ?? planned, view.plantId, op.operation, op.label);
+    const { machine, supplier } = await this.jobWorkerOf(ctx, input.machineId ?? planned, view.plantId, op.label);
     const changeReason = textOf(input.changeReason, 'The reason', 500);
     if (planned && machine.id !== planned && (changeReason?.length ?? 0) < MIN_REASON) throw new DomainError(`Say why another job worker than the card's (at least ${MIN_REASON} characters)`, 422);
     // A challan not sent yet speaks for its sheets already (2026-12-26: the button pressed twice made two for all of them)
@@ -233,7 +228,7 @@ export class JobWorkService {
     const set: Partial<typeof jobWorkOrders.$inferInsert> = {};
     if (input.machineId !== undefined && input.machineId !== j.machineId) {
       const slot = await this.slotOf(ctx, j.woId, j.seq);
-      const { machine, supplier } = await this.jobWorkerOf(ctx, input.machineId, j.plantId, f.op.operation, f.op.label);
+      const { machine, supplier } = await this.jobWorkerOf(ctx, input.machineId, j.plantId, f.op.label);
       const planned = slot?.mode === 'outside' ? slot.machineId : null;
       const why = textOf(input.changeReason, 'The reason', 500);
       if (planned && machine.id !== planned && (why?.length ?? 0) < MIN_REASON) throw new DomainError(`Say why another job worker than the card's (at least ${MIN_REASON} characters)`, 422);

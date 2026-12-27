@@ -1,4 +1,4 @@
-import { dayIn } from "./companyTime";
+import { dayIn } from "./companyTime.js";
 /**
  * Date Utility Functions
  * Common date conversion helpers used across form components

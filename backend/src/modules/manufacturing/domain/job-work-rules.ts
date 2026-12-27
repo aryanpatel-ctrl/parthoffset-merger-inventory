@@ -167,6 +167,10 @@ export const otherLineWhy = (o: { description: string; quantity: number; unit: s
 export const otherStillOut = (o: { mustReturn: boolean; quantity: number; backQty: number; keptReason: string | null }): number =>
   !o.mustReturn || o.keptReason ? 0 : roundTo(Math.max(0, o.quantity - o.backQty), 3);
 
+/** Machine down: what the operation made waits for QC, so QC is done before its job work is even made (owner 2026-12-27) */
+export const qcFirstWhy = (f: { label: string; pending: number; outUnit: string }): string | null =>
+  (f.pending > 0 ? `QC first: ${f.pending} ${f.outUnit} of ${f.label} wait for QC. Its job work is made once they are checked` : null);
+
 /** A receipt from a job worker: at most what is outside on that order */
 export const receiveWhy = (f: { status: string; outside: number; inUnit: string; uses: number }): string | null => {
   if (f.status !== 'sent') return f.status === 'draft' ? 'Send it first' : `It is ${JWO_WORDS[f.status as JwoStatus]?.toLowerCase() ?? f.status}: nothing more comes back on it`;

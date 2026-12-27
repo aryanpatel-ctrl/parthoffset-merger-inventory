@@ -3,7 +3,9 @@ import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { localToday } from '../../common/local-dates';
 import { DomainError } from '../../core/domain-error';
 import type { Ctx } from '../../db/db.service';
-import { companies, documents, machines, scheduleSlots, shifts, toolReservations, workOrders } from '../../db/schema';
+import { qualified } from '../../db/sql-helpers';
+import { companies, documents, machines, scheduleSlots, shifts, toolReservations, workOrderRuns, workOrders } from '../../db/schema';
+import { MachinesService } from '../masters/machines.service';
 import { reuseBlockedWhy } from '../masters/domain/tool-cycle';
 import { firstFit, freeMinutes, machineMinutes, MODE_WORDS, modeOf, OPERATION_TOOLS, overlaps, SlotMode, waitsForWords } from './domain/schedule-rules';
 import { addDays } from './domain/work-order-rules';
@@ -16,6 +18,9 @@ const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 /** How far a refusal looks for the next free slot */
 const LOOK_AHEAD_DAYS = 14;
 
+/** A slot still taking its place: an operation finished (done here or closed short) no longer holds its machine's time */
+const STILL_ON = sql`not exists (select 1 from work_order_runs r where r.wo_id = ${qualified(scheduleSlots.woId)} and r.seq = ${qualified(scheduleSlots.seq)} and r.status = 'done')`;
+
 /**
  * The Schedule Board (manufacturing step 4; the 40-page PDF pages 6, 20, 22, 25; owner 2026-12-24: the planner picks the
  * machine and the shift, the supervisor the operator on the day). Only a work order Ready to schedule (its material all
@@ -26,7 +31,7 @@ const LOOK_AHEAD_DAYS = 14;
  */
 @Injectable()
 export class ScheduleService {
-  constructor(private readonly workOrders: WorkOrderService) {}
+  constructor(private readonly workOrders: WorkOrderService, private readonly machineMaster: MachinesService) {}
 
   private async zoneOf(ctx: Ctx, companyId: string) {
     const [c] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, companyId)).limit(1);
@@ -55,12 +60,15 @@ export class ScheduleService {
       .where(and(eq(shifts.plantId, plantId), eq(shifts.status, 1))).orderBy(asc(shifts.startsAt));
   }
 
-  /** The plant's machines that do an operation: in house (with their speed and setup) and job workers */
+  /**
+   * Where an operation may run: the plant's own machines that do it (with their speed and setup), and every job worker
+   * (owner 2026-12-27: any process may go to job work; those the master names for it come first)
+   */
   private async machinesFor(ctx: Ctx, plantId: string, operation: string) {
-    const rows = await ctx.tx.select({ id: machines.id, name: machines.name, outside: machines.outside, speedPerHour: machines.speedPerHour, makeReadyMinutes: machines.makeReadyMinutes, plantId: machines.plantId })
-      .from(machines).where(and(eq(machines.status, 1), sql`${operation} = any(${machines.operationKinds})`)).orderBy(asc(machines.name));
-    const here = rows.filter((m) => !m.plantId || m.plantId === plantId).map((m) => ({ ...m, speedPerHour: m.speedPerHour === null ? null : Number(m.speedPerHour), makeReadyMinutes: m.makeReadyMinutes === null ? null : Number(m.makeReadyMinutes) }));
-    return { inHouse: here.filter((m) => !m.outside), jobWorkers: here.filter((m) => m.outside) };
+    const rows = await ctx.tx.select({ id: machines.id, name: machines.name, speedPerHour: machines.speedPerHour, makeReadyMinutes: machines.makeReadyMinutes, plantId: machines.plantId })
+      .from(machines).where(and(eq(machines.status, 1), eq(machines.outside, false), sql`${operation} = any(${machines.operationKinds})`)).orderBy(asc(machines.name));
+    const inHouse = rows.filter((m) => !m.plantId || m.plantId === plantId).map((m) => ({ ...m, speedPerHour: m.speedPerHour === null ? null : Number(m.speedPerHour), makeReadyMinutes: m.makeReadyMinutes === null ? null : Number(m.makeReadyMinutes) }));
+    return { inHouse, jobWorkers: await this.machineMaster.jobWorkersOf(ctx, plantId, operation) };
   }
 
   private liveSlots(ctx: Ctx, woId: string) {
@@ -69,9 +77,12 @@ export class ScheduleService {
 
   /**
    * From when what comes after an operation may start: a machine run's end; the day a job worker sends it back; for work
-   * by hand (no run time known) its own start, so the next step may share its shift but never go before it
+   * by hand (no run time known) its own start, so the next step may share its shift but never go before it. Finished:
+   * when it really finished, whatever was planned (back early from the job worker, the next goes on the same day)
    */
   private async endOf(ctx: Ctx, zone: string, s: typeof scheduleSlots.$inferSelect) {
+    const [run] = await ctx.tx.select({ at: workOrderRuns.finishedAt }).from(workOrderRuns).where(and(eq(workOrderRuns.woId, s.woId), eq(workOrderRuns.seq, s.seq), eq(workOrderRuns.status, 'done'))).limit(1);
+    if (run?.at) return run.at.getTime();
     if (s.mode === 'outside') return this.dayStart(ctx, zone, s.returnDate as string);
     if (s.mode === 'manual') return (s.startsAt as Date).getTime();
     return (s.endsAt as Date).getTime();
@@ -114,7 +125,7 @@ export class ScheduleService {
           why ??= down.get(m.id) ?? null;
           return { id: m.id, name: m.name, minutes, why };
         }),
-        jobWorkers: jobWorkers.map((m) => ({ id: m.id, name: m.name })),
+        jobWorkers,
         tools: wo.tools.filter((t) => (OPERATION_TOOLS[op.operation] ?? []).includes(t.kind)).map((t) => ({ kind: t.kind, label: t.label, toolCode: t.toolCode, says: t.says, ready: t.ready })),
         slot: slot && this.slotView(slot, zone, names, shiftName),
         // Released on its card (owner 2026-12-24): its slot is kept; until then its checklist (the Release button's hover)
@@ -194,13 +205,14 @@ export class ScheduleService {
     let row: typeof scheduleSlots.$inferInsert;
     let window: Window;
     if (mode === 'outside') {
-      const worker = jobWorkers.find((m) => m.id === input.machineId);
-      if (!worker) throw new DomainError(jobWorkers.length ? `Choose the job worker for ${op.label}: ${jobWorkers.map((m) => m.name).join(', ')}` : `No job worker does ${op.label} (Master › Machines, outside)`, 422);
+      const chosen = jobWorkers.find((m) => m.id === input.machineId || m.supplierId === input.machineId);
+      if (!chosen) throw new DomainError(jobWorkers.length ? `Choose the job worker for ${op.label}: ${jobWorkers.map((m) => m.name).join(', ')}` : 'No job worker yet: give a supplier the job work role (Master › Supplier)', 422);
       const send = this.day(input.sendDate, 'the send day');
       const back = this.day(input.returnDate, 'the return day');
       if (send < today) throw new DomainError(`The send day (${send}) is past`, 422);
       if (back < send) throw new DomainError(`It comes back (${back}) before it is sent (${send})`, 422);
       if (notBefore && (await this.dayStart(ctx, zone, send)) + 86_400_000 <= notBefore) throw new DomainError(`It is sent ${send}, before the operation it comes after is done`, 409);
+      const { machine: worker } = await this.machineMaster.jobWorkerAt(ctx, chosen.id, wo.plantId);
       row = { tenantId: ctx.tenantId, woId, seq, mode, machineId: worker.id, sendDate: send, returnDate: back, createdBy: ctx.userId };
       window = { start: await this.dayStart(ctx, zone, send), end: (await this.dayStart(ctx, zone, back)) + 86_400_000 };
     } else {
@@ -327,7 +339,7 @@ export class ScheduleService {
   private async busyOn(ctx: Ctx, machineId: string, w: Window) {
     const rows = await ctx.tx.select({ startsAt: scheduleSlots.startsAt, endsAt: scheduleSlots.endsAt }).from(scheduleSlots)
       .where(and(eq(scheduleSlots.machineId, machineId), eq(scheduleSlots.status, 'assigned'), eq(scheduleSlots.mode, 'machine'),
-        sql`${scheduleSlots.startsAt} < ${new Date(w.end)} and ${scheduleSlots.endsAt} > ${new Date(w.start)}`));
+        sql`${scheduleSlots.startsAt} < ${new Date(w.end)} and ${scheduleSlots.endsAt} > ${new Date(w.start)}`, STILL_ON));
     return rows.map((r) => ({ start: (r.startsAt as Date).getTime(), end: (r.endsAt as Date).getTime() }));
   }
 
@@ -368,7 +380,7 @@ export class ScheduleService {
     const names = new Map(all.map((m) => [m.id, m.name]));
     const shiftName = new Map(plantShifts.map((s) => [s.id, s.name]));
     const daySlots = await ctx.tx.select({ slot: scheduleSlots, number: documents.number }).from(scheduleSlots).innerJoin(documents, eq(documents.id, scheduleSlots.woId))
-      .where(and(eq(scheduleSlots.status, 'assigned'), sql`(${scheduleSlots.slotDate} = ${day} or (${scheduleSlots.mode} = 'outside' and ${scheduleSlots.sendDate} <= ${day} and ${scheduleSlots.returnDate} >= ${day}))`))
+      .where(and(eq(scheduleSlots.status, 'assigned'), sql`(${scheduleSlots.slotDate} = ${day} or (${scheduleSlots.mode} = 'outside' and ${scheduleSlots.sendDate} <= ${day} and ${scheduleSlots.returnDate} >= ${day}))`, STILL_ON))
       .orderBy(asc(scheduleSlots.startsAt));
     const labels = await this.workOrders.operationLabels(ctx, [...new Set(daySlots.map((d) => d.slot.woId))]);
     const view = (d: (typeof daySlots)[number]) => ({ ...this.slotView(d.slot, zone, names, shiftName), woId: d.slot.woId, woNumber: d.number, seq: d.slot.seq, label: labels.get(`${d.slot.woId}:${d.slot.seq}`) ?? `Operation ${d.slot.seq}` });

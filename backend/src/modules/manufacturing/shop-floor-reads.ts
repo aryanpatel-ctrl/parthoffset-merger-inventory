@@ -2,7 +2,7 @@ import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { roundTo } from '../../common/numbers';
 import type { Ctx } from '../../db/db.service';
 import { qualified } from '../../db/sql-helpers';
-import { floorPeople, machines, reasons, shifts, workOrderOutputs, workOrderRunPauses, workOrderRuns } from '../../db/schema';
+import { floorPeople, machines, operatorReports, reasons, shifts, workOrderOutputs, workOrderRunPauses, workOrderRuns } from '../../db/schema';
 import { RUN_WORDS, RunStatus } from './domain/shop-floor-rules';
 
 /** One operation's run as the pages read it: who, where, its figures so far and its open pause */
@@ -24,7 +24,21 @@ export interface RunSummary {
 /** What an operation reads once its operator finished it on the phone and QC still checks its output */
 export const WITH_QC = 'With QC';
 
+/** What an operation reads while its first sheet is rejected and the supervisor has not acted (owner 2026-12-27) */
+export const REJECTED = 'Rejected';
+
 export const runKey = (woId: string, seq: number) => `${woId}|${seq}`;
+
+/**
+ * The operations held by a rejected first sheet (told from the operator's phone, or rejected by QC after it): why, by
+ * runKey. The operator can't go on until the supervisor lets them check again, or a first sheet passes in the office
+ */
+export const rejectedSheetsOf = async (ctx: Ctx, woIds: string[]): Promise<Map<string, string>> => {
+  if (!woIds.length) return new Map();
+  const rows = await ctx.tx.select({ woId: operatorReports.woId, seq: operatorReports.seq, note: operatorReports.note }).from(operatorReports)
+    .where(and(inArray(operatorReports.woId, woIds), eq(operatorReports.kind, 'first_sheet'), eq(operatorReports.result, 'rejected'), eq(operatorReports.status, 'open')));
+  return new Map(rows.map((r) => [runKey(r.woId, r.seq), r.note ?? 'First sheet not OK']));
+};
 
 /** The runs of these work orders (key: work order | operation), with their live entries added up */
 export const runsOf = async (ctx: Ctx, woIds: string[]): Promise<Map<string, RunSummary>> => {

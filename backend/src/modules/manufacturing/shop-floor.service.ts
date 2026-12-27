@@ -15,6 +15,7 @@ import {
   workOrderRunPauses, workOrderRuns, workOrders,
 } from '../../db/schema';
 import { FloorPeopleService } from '../masters/floor-people.service';
+import { MachinesService } from '../masters/machines.service';
 import { activeReasonsOf, reasonByCode } from '../masters/reason-views';
 import { ToolsService } from '../masters/tools.service';
 import { unitsOf } from '../masters/unit-views';
@@ -28,7 +29,7 @@ import { JobDetailsService } from './job-details.service';
 import { defaultUse, inputFor, inputReady, startWhy } from './domain/shop-floor-rules';
 import { DecideInput, InspectInput, InProcessQcService, OpQc, QueueRow } from './in-process-qc.service';
 import { FIRST_SHEET_AT_START, START_WAITS_FOR_FLOOR, WORK_ORDER } from './manufacturing-types';
-import { extrasOf, handoversOf, machineDownOf, openJobWorkOf, outsideOf, runKey, runsOf, RunSummary, WITH_QC } from './shop-floor-reads';
+import { extrasOf, handoversOf, machineDownOf, openJobWorkOf, outsideOf, REJECTED, rejectedSheetsOf, runKey, runsOf, RunSummary, WITH_QC } from './shop-floor-reads';
 import { stillToRun } from './domain/job-work-rules';
 import { ISSUING, WorkOrderService } from './work-order.service';
 
@@ -89,6 +90,7 @@ export class ShopFloorService {
     private readonly settings: SettingsService,
     private readonly qc: InProcessQcService,
     private readonly details: JobDetailsService,
+    private readonly machineMaster: MachinesService,
   ) {}
 
   /** Each operation's in-process QC (step 9): its gate, first sheet, lots, and what goes on to the ones after it */
@@ -134,6 +136,13 @@ export class ShopFloorService {
   private async slotOf(ctx: Ctx, woId: string, seq: number) {
     const [s] = await ctx.tx.select().from(scheduleSlots).where(and(eq(scheduleSlots.woId, woId), eq(scheduleSlots.seq, seq), eq(scheduleSlots.status, 'assigned'))).limit(1);
     return s ?? null;
+  }
+
+  /** The job workers an operation may go to, the one its card is placed at first (kept there though turned off since) */
+  private async workersFor(ctx: Ctx, plantId: string, operation: string, plannedId: string | null) {
+    const all = await this.machineMaster.jobWorkersOf(ctx, plantId, operation);
+    const [planned] = plannedId ? await ctx.tx.select({ id: machines.id, name: machines.name }).from(machines).where(eq(machines.id, plannedId)).limit(1) : [];
+    return [...(planned ? [{ ...planned, does: true, planned: true }] : []), ...all.filter((m) => m.id !== planned?.id).map((m) => ({ ...m, planned: false }))];
   }
 
   /** The in-house machines of the plant that do an operation */
@@ -461,11 +470,8 @@ export class ShopFloorService {
               : !['open', 'under_repair'].includes(down.status) ? `${down.number} is ${down.status.replace(/_/g, ' ')}: job work is made while the machine is open or under repair`
                 : left > 0 ? null : 'Nothing more is still to run',
         downtimeId: down && ['open', 'under_repair'].includes(down.status) && slot?.mode !== 'outside' ? down.id : null,
-        // The job workers that do it (Master › Machines, outside), the card's first
-        workers: (await ctx.tx.select({ id: machines.id, name: machines.name, plantId: machines.plantId }).from(machines)
-          .where(and(eq(machines.status, 1), eq(machines.outside, true), sql`${op.operation} = any(${machines.operationKinds})`)).orderBy(asc(machines.name)))
-          .filter((m) => !m.plantId || m.plantId === view.plantId).map((m) => ({ id: m.id, name: m.name, planned: slot?.mode === 'outside' && slot.machineId === m.id }))
-          .sort((a, b) => Number(b.planned) - Number(a.planned)),
+        // Every job worker (owner 2026-12-27: any process may go), the card's first, then those the master names for it
+        workers: await this.workersFor(ctx, view.plantId, op.operation, slot?.mode === 'outside' ? slot.machineId : null),
       },
       // Its machine's breakdown (step 11): open, under repair or tested blocks it; Machine down makes one
       downtime: {
@@ -601,9 +607,10 @@ export class ShopFloorService {
     const view = await this.workOrders.get(ctx, woId);
     const runs = await runsOf(ctx, [woId]);
     const qc = await this.qcOf(ctx, view, runs);
+    const rejected = await rejectedSheetsOf(ctx, [woId]);
     // Its job work orders (placed at a job worker, or sent while its machine was down): the card links them
-    const jobWork = (await ctx.tx.execute<{ id: string; number: string | null; status: string; seq: number }>(sql`select j.id, d.number, d.status, j.seq from job_work_orders j
-      join documents d on d.id = j.id where j.wo_id = ${woId} and d.status <> 'cancelled' order by d.created_at`)).rows;
+    const jobWork = (await ctx.tx.execute<{ id: string; number: string | null; status: string; seq: number; worker: string }>(sql`select j.id, d.number, d.status, j.seq, s.name as worker from job_work_orders j
+      join documents d on d.id = j.id join suppliers s on s.id = j.supplier_id where j.wo_id = ${woId} and d.status <> 'cancelled' order by d.created_at`)).rows;
     const cards = this.rowsOf([view]).map((r) => {
       const run = runs.get(runKey(woId, r.seq));
       const q = qc.get(r.seq);
@@ -611,7 +618,9 @@ export class ShopFloorService {
       return {
         ...r, after: op.after.map((b) => ({ seq: b, label: this.opOf(view, b).label })),
         plannedMachine: op.machine, way: run?.way ?? null, mode: op.mode,
-        jobWork: jobWork.filter((j) => j.seq === r.seq).map((j) => ({ id: j.id, number: j.number, status: j.status })), startedAt: run?.startedAt ?? null, finishedAt: run?.finishedAt ?? null,
+        // Why its first sheet is rejected, until the supervisor has acted
+        rejectedWhy: rejected.get(runKey(woId, r.seq)) ?? null,
+        jobWork: jobWork.filter((j) => j.seq === r.seq).map((j) => ({ id: j.id, number: j.number, status: j.status, worker: j.worker })), startedAt: run?.startedAt ?? null, finishedAt: run?.finishedAt ?? null,
         pause: run?.pause ? `${run.pause.reasonLabel}${run.pause.note ? `: ${run.pause.note}` : ''}` : null,
         qc: !q ? null : {
           firstSheet: q.gate.firstSheet ? q.firstSheet : 'not_needed', lots: q.gate.lots || q.lots.length > 0,
@@ -644,7 +653,7 @@ export class ShopFloorService {
         out.push({
           id: `${v.id}|${o.seq}`, woId: v.id, woNumber: v.number, woStatus: v.status, productName: v.productName, priority: v.priority, dueDate: v.dueDate,
           seq: o.seq, label: o.label, machine: o.run?.machineName ?? (o.run ? 'By hand' : o.machine), shift: o.run?.shiftName ?? o.shift, operatorName: o.run?.operatorName ?? null,
-          inQty: o.inQty, inUnit: o.inUnit, outQty: o.outQty, outUnit: o.outUnit, good: o.run?.good ?? 0, waste: o.run?.waste ?? 0, state, tab: tabOf(state),
+          inQty: o.inQty, inUnit: o.inUnit, outQty: o.outQty, outUnit: o.outUnit, good: o.run?.good ?? 0, waste: o.run?.waste ?? 0, state, tab: state === REJECTED && o.run ? 'running' : tabOf(state),
           placed: o.placed, ends: o.ends,
         });
       }
@@ -1068,7 +1077,9 @@ export class ShopFloorService {
     const runs = await runsOf(ctx, [woId]);
     const qc = (await this.qcOf(ctx, view, runs)).get(seq) as OpQc;
     const made = await this.qc.inspect(ctx, { id: view.id, number: view.number, plantId: view.plantId, status: view.status, operations: view.operations.map((o) => o.operation) }, op, qc, input, phone);
-    if (made.kind === 'first_sheet') await ctx.tx.update(operatorReports).set({ status: 'done', answeredBy: ctx.userId, answeredAt: new Date() }).where(and(eq(operatorReports.woId, woId), eq(operatorReports.seq, seq), eq(operatorReports.kind, 'first_sheet'), eq(operatorReports.status, 'open')));
+    // The operator's first sheet beside it: passed by QC, it is answered; rejected, the operation is held for the supervisor
+    if (made.kind === 'first_sheet') await ctx.tx.update(operatorReports).set(made.result === 'approved' ? { status: 'done', answeredBy: ctx.userId, answeredAt: new Date() }
+      : { result: 'rejected', note: `QC: ${(typeof input.note === 'string' && input.note.trim()) || 'first sheet not OK'}`.slice(0, 500) }).where(and(eq(operatorReports.woId, woId), eq(operatorReports.seq, seq), eq(operatorReports.kind, 'first_sheet'), eq(operatorReports.status, 'open')));
     await this.finishDone(ctx, woId, seq);
     return { ...(await this.console(ctx, woId, seq)), inspected: made };
   }

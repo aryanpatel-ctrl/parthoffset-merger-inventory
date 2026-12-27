@@ -99,13 +99,14 @@ export default function OperatorPhone({ woId, seq, c, may, onChange }) {
               {panel.reports.map((r) => (
                 <Tr key={idOf(r)}>
                   <Td {...td}>{when(r.at)}</Td><Td {...td}>{KINDS[r.kind]}</Td>
-                  <Td {...td}>{r.kind === "first_sheet" ? (r.points || []).map((m) => `${m.parameter}: ${m.value}${m.pass ? "" : " ✗"}`).join(", ")
+                  <Td {...td}>{r.kind === "first_sheet" ? (r.points || []).map((m) => `${m.parameter}: ${m.value}${m.pass ? "" : " ✗"}`).join(", ") + (r.note ? ` · ${r.note}` : "")
                     : r.kind === "tool" ? [r.note, r.toolCode].filter(Boolean).join(" ") : r.kind === "left_over" ? `${r.quantity} ${r.uom || ""} ${r.itemName || ""}` : c.run?.machineName || "-"}</Td>
                   <Td {...td}>{r.by}</Td>
                   <Td {...td}>{r.photo ? <Link color="blue.500" onClick={() => photo(r.photo)} data-testid="op-report-photo">Photo</Link> : "-"}</Td>
-                  <Td {...td} color={r.status === "done" ? undefined : "red.600"}>{r.kind === "first_sheet" ? (r.status === "open" ? "OK, waits for QC" : r.result === "approved" ? "OK" : "Not OK") : r.kind === "machine" ? "Breakdown entry made"
+                  <Td {...td} color={r.status === "done" ? undefined : "red.600"}>{r.kind === "first_sheet" ? (r.status === "open" ? (r.result === "rejected" ? "Rejected: waits for you" : "OK, waits for QC") : r.result === "approved" ? "OK" : "Not OK") : r.kind === "machine" ? "Breakdown entry made"
                     : r.status === "new_needed" ? "Damaged: a new one is needed" : r.status === "open" ? (r.kind === "tool" ? "To check" : "To take back") : "Answered"}</Td>
                   <Td {...td}>
+                    {may && r.status === "open" && r.kind === "first_sheet" && r.result === "rejected" && <CustomButton onClick={() => answerIt("recheck", idOf(r), "The operator may check a new first sheet")} isLoading={busy} style={btn} data-testid="op-report-recheck">Fixed, check again</CustomButton>}
                     {may && r.status !== "done" && r.kind === "tool" && (
                       <HStack spacing={1}>
                         <CustomButton onClick={() => answerIt("ready", idOf(r), "The operator may start again")} isLoading={busy} style={btn} data-testid="op-report-ready">Ready, start again</CustomButton>

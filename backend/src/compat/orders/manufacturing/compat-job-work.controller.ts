@@ -2,12 +2,12 @@ import { Body, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
 import { Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { DbService } from '../../../db/db.service';
-import { jobWorkOrderItems, machines, mrLines, tools } from '../../../db/schema';
+import { jobWorkOrderItems, machines, mrLines, suppliers, tools } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { DowntimeService } from '../../../modules/manufacturing/downtime.service';
 import { JobWorkService } from '../../../modules/manufacturing/job-work.service';
 import { DOWNTIME, DOWNTIME_RIGHT, JOB_WORK, JOB_WORK_RIGHT, WORK_ORDER } from '../../../modules/manufacturing/manufacturing-types';
-import { platformId } from '../../compat-ids';
+import { platformId, platformIdIn } from '../../compat-ids';
 import { CompatController, oldOk } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
 import { docOfType, oldPaging, ownedDoc, readAs, runAs, textOf } from '../orders-shared';
@@ -54,7 +54,7 @@ export class CompatJobWorkController {
       ...this.fields(body),
       woId: await ownedDoc(this.docs, ctx, who, body?.woId, WORK_ORDER, JOB_WORK_RIGHT, 'Work Order not found'), seq: body?.seq,
       downtimeId: body?.downtimeId ? await docOfType(ctx, body.downtimeId, DOWNTIME, DT_NOT_FOUND) : null,
-      machineId: await idOr(ctx.tx, machines, body?.machineId, 'Job worker not found'),
+      machineId: body?.machineId ? await platformIdIn(ctx.tx, [machines, suppliers], String(body.machineId), 'Job worker not found') : null,
     }));
     return oldOk(`${out.label} made: ${out.quantity} ${out.op.inUnit} to ${out.supplierName}`, mongoIds(out));
   }
@@ -69,7 +69,7 @@ export class CompatJobWorkController {
     const out = await runAs(this.db, who, async (ctx) => {
       const given = Object.fromEntries(Object.entries(this.fields(body)).filter(([k]) => body && k in body));
       return this.jobWork.update(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_WORK, JOB_WORK_RIGHT, JWO_NOT_FOUND), {
-        ...given, ...(body && 'machineId' in body ? { machineId: await idOr(ctx.tx, machines, body.machineId, 'Job worker not found') } : {}),
+        ...given, ...(body && 'machineId' in body ? { machineId: body.machineId ? await platformIdIn(ctx.tx, [machines, suppliers], String(body.machineId), 'Job worker not found') : null } : {}),
       });
     });
     return oldOk(`${out.label} saved`, mongoIds(out));

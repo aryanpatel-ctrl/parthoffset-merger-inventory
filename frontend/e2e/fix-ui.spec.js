@@ -38,7 +38,9 @@ test("PO list: Amend only on a cancelled PO that had its number", async ({ page,
   // Amend sits in the row's ⋮ menu
   await rowOf("FixUI Sent Co").getByRole("button", { name: "Actions" }).click();
   await expect(page.locator(".chakra-popover__content:visible").getByRole("button", { name: "Amend" })).toBeVisible();
+  // Escape closes it, whether or not the menu has the keyboard
   await page.keyboard.press("Escape");
+  await expect(page.locator(".chakra-popover__content:visible")).toHaveCount(0);
   await expect(rowOf("FixUI Draft Co")).toBeVisible();
   await rowOf("FixUI Draft Co").getByRole("button", { name: "Actions" }).click();
   await expect(page.locator(".chakra-popover__content:visible").getByRole("button", { name: "View" })).toBeVisible();

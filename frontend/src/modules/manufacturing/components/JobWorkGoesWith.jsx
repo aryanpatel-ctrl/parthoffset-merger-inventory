@@ -70,6 +70,8 @@ export default function JobWorkGoesWith({ j, id, may, onChange, onDirty }) {
     if (res?.data) onChange(res.data);
   };
   const ro = !draft || !may;
+  // A part with nothing in it is not shown (owner 2026-12-27); a draft keeps Add a line for the other things
+  const others = draft ? form.others : g.others;
 
   return (
     <Box data-testid="jwo-goes-with">
@@ -103,6 +105,7 @@ export default function JobWorkGoesWith({ j, id, may, onChange, onDirty }) {
         </>
       )}
 
+      {g.materials.length > 0 && (<>
       <Text fontSize="xs" fontWeight="600" mb={1}>Material</Text>
       <Box overflowX="auto">
         <Table size="sm" data-testid="jwo-materials" style={{ width: "100%", minWidth: "max-content" }}>
@@ -125,7 +128,6 @@ export default function JobWorkGoesWith({ j, id, may, onChange, onDirty }) {
                     </Tr>
                   );
                 })}
-                {!g.materials.length && <Tr><Td {...td} colSpan={8} color="gray.500">This operation has no material of its own</Td></Tr>}
               </Tbody>
             </>
           ) : (
@@ -135,13 +137,14 @@ export default function JobWorkGoesWith({ j, id, may, onChange, onDirty }) {
                 {g.materials.map((m) => (
                   <Tr key={m.mrLineId}><Td {...td}>{m.itemName}</Td><Td {...td}>{FROM[m.source]}</Td><Td {...td}>{n(m.quantity)} {m.uom}</Td><Td {...td}>{n(m.used)} {m.uom}</Td><Td {...td}>{n(m.backQty)} {m.uom}</Td><Td {...td}>{n(m.left)} {m.uom}</Td></Tr>
                 ))}
-                {!g.materials.length && <Tr><Td {...td} colSpan={6} color="gray.500">No material went with it</Td></Tr>}
               </Tbody>
             </>
           )}
         </Table>
       </Box>
+      </>)}
 
+      {g.tools.length > 0 && (<>
       <Text fontSize="xs" fontWeight="600" mt={3} mb={1}>Tools</Text>
       <Box overflowX="auto">
         <Table size="sm" data-testid="jwo-tools" style={{ width: "100%", minWidth: "max-content" }}>
@@ -162,7 +165,6 @@ export default function JobWorkGoesWith({ j, id, may, onChange, onDirty }) {
                     </Tr>
                   );
                 })}
-                {!g.tools.length && <Tr><Td {...td} colSpan={5} color="gray.500">This operation uses no tool</Td></Tr>}
               </Tbody>
             </>
           ) : (
@@ -177,17 +179,20 @@ export default function JobWorkGoesWith({ j, id, may, onChange, onDirty }) {
                     <Td {...td}>{t.out && j.status === "sent" && may && <CustomButton onClick={() => { setDamaged("ok"); setAsk({ kind: "tool", t }); }} style={btn} data-testid="jwo-tool-back">Tool back</CustomButton>}</Td>
                   </Tr>
                 ))}
-                {!g.tools.length && <Tr><Td {...td} colSpan={4} color="gray.500">No tool went with it</Td></Tr>}
               </Tbody>
             </>
           )}
         </Table>
       </Box>
+      </>)}
 
+      {(others.length > 0 || (draft && may)) && (
       <HStack mt={3} mb={1} justify="space-between">
         <Text fontSize="xs" fontWeight="600">Other things</Text>
         {draft && may && <CustomButton designType={3} onClick={addOther} style={btn} data-testid="jwo-other-add">Add a line</CustomButton>}
       </HStack>
+      )}
+      {others.length > 0 && (<>
       <Box overflowX="auto">
         <Table size="sm" data-testid="jwo-others" style={{ width: "100%", minWidth: "max-content" }}>
           {draft ? (
@@ -204,7 +209,6 @@ export default function JobWorkGoesWith({ j, id, may, onChange, onDirty }) {
                     <Td {...td}>{!ro && <CustomButton designType={3} onClick={() => dropOther(i)} style={btn} aria-label="Remove the line">Remove</CustomButton>}</Td>
                   </Tr>
                 ))}
-                {!form.others.length && <Tr><Td {...td} colSpan={6} color="gray.500">Nothing else goes</Td></Tr>}
               </Tbody>
             </>
           ) : (
@@ -228,12 +232,12 @@ export default function JobWorkGoesWith({ j, id, may, onChange, onDirty }) {
                     </Td>
                   </Tr>
                 ))}
-                {!g.others.length && <Tr><Td {...td} colSpan={6} color="gray.500">Nothing else went with it</Td></Tr>}
               </Tbody>
             </>
           )}
         </Table>
       </Box>
+      </>)}
 
       <ReasonDialog
         isOpen={ask?.kind === "tool"}
@@ -256,7 +260,7 @@ export default function JobWorkGoesWith({ j, id, may, onChange, onDirty }) {
         isOpen={ask?.kind === "back"}
         title={ask?.o ? `"${ask.o.description}" back` : ""}
         placeholder="Note (optional; kept in its history)"
-        confirmLabel="Back"
+        confirmLabel="It is back"
         colorScheme="blue"
         minLength={0}
         validate={() => (!(Number(backQty) > 0) ? "How many came back? More than 0" : "")}

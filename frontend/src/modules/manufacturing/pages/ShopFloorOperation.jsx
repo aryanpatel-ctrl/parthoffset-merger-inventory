@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { Helmet } from "react-helmet";
 import { Box, Button, FormControl, HStack, Link, Menu, MenuButton, MenuItem, MenuList, Select, SimpleGrid, Skeleton, Table, Tag, Tbody, Td, Text, Th, Thead, Tooltip, Tr } from "@chakra-ui/react";
 import { ChevronDownIcon } from "@chakra-ui/icons";
@@ -71,8 +71,19 @@ export default function ShopFloorOperation() {
   const [rej, setRej] = useState(null);
   const [undoDec, setUndoDec] = useState(null);
 
+  // Sent here by the breakdown's Job work: opened once the operation is read
+  const location = useLocation();
+  const askedJobWork = useRef(!!location.state?.jobWork);
+  const openJobWork = useRef(null);
+
   const load = useCallback(() => apiClient.get(`/shop-floor/${woId}/${seq}`).then((res) => setC(res.data)).catch(() => setC(false)), [woId, seq]);
   useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    if (!c || !askedJobWork.current) return;
+    askedJobWork.current = false;
+    navigate(location.pathname, { replace: true, state: null });
+    openJobWork.current?.();
+  }, [c, navigate, location.pathname]);
 
   const may = hasPermission("workOrder_floor");
   const noRight = may ? "" : "You do not have the right to run the shop floor (workOrder_floor)";
@@ -121,10 +132,10 @@ export default function ShopFloorOperation() {
   // A scan ID for each entry dialog: the same entry posted twice (a double click) is posted once
   const openEntry = () => { setEntry({ run: String(c.inputLeft || ""), good: "", wasteReason: "", uses: {}, scanId: `UI-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}` }); setAsk("entry"); };
   const done = (res) => { setAsk(null); if (res?.data) setC(res.data); };
-  const post = async (path, body, ok) => {
+  const post = async (path, body) => {
     const res = await apiClient.post(`/shop-floor/${woId}/${seq}/${path}`, body);
     done(res);
-    return ok;
+    return res?.data;
   };
 
   const q = c.qc || {};
@@ -135,21 +146,30 @@ export default function ShopFloorOperation() {
   const atJobWorker = run?.way === "job_work";
   const mayJw = hasPermission("workOrder_jobwork");
   const jwWhy = (mayJw ? "" : "You do not have the right to make job work orders (workOrder_jobwork)") || jw.why
-    || (!atJobWorker && !jw.planned && !(jw.workers || []).length ? `No job worker does ${c.op?.label || "this operation"}: add one in Master › Machines (an outside machine)` : "") || "";
+    || (!atJobWorker && !jw.planned && !(jw.workers || []).length ? "No job worker yet: give a supplier the job work role in Master › Supplier" : "") || "";
   const showJw = !!(jw.planned || jw.downtimeId || atJobWorker) && run?.status !== "done";
   const mayDown = hasPermission("workOrder_downtime");
   const downWhy = (mayDown ? "" : "You do not have the right to record machine breakdowns (workOrder_downtime)") || c.downtime?.why || "";
   const lotOf = (no) => (q.lots || []).find((l) => l.entryNo === no);
   const qcWhy = noQcRight || q.why || "";
-  const openQc = (kind, entryNo = null, from = null) => {
-    const lot = entryNo ? lotOf(entryNo) : null;
+  const openQc = (kind, entryNo = null, from = null, more = {}) => {
+    const lot = entryNo ? (more.lots || q.lots || []).find((l) => l.entryNo === entryNo) : null;
     const left = !lot ? 0 : kind === "lot" ? lot.pending : (from || (lot.held > 0 ? "held" : "rework")) === "held" ? lot.held : lot.rework;
     setQc({
       kind, entryNo, from: kind === "recheck" ? from || (lot.held > 0 ? "held" : "rework") : null, inspectorId: idOf((q.inspectors || []).find((p) => !p.why)) || "",
       points: Object.fromEntries((q.template?.points || []).map((p) => [p.parameter, p.numeric ? "" : "Pass"])),
-      quantity: left, accepted: String(left), held: "0", rework: "0", rejected: "0", holdReason: "",
+      quantity: left, accepted: String(left), held: "0", rework: "0", rejected: "0", holdReason: "", thenJobWork: !!more.thenJobWork,
     });
   };
+  // Machine down: job work asks QC of what was made first, each lot, then opens (owner 2026-12-27)
+  const lotToCheck = (from) => (jw.downtimeId && !atJobWorker ? (from?.lots || []).find((l) => l.pending > 0) : null);
+  const goJobWork = (from = q) => {
+    const lot = lotToCheck(from);
+    if (lot) openQc("lot", lot.entryNo, null, { lots: from.lots, thenJobWork: true });
+    else setAsk("jobwork");
+  };
+  const goJwWhy = jwWhy || (lotToCheck(q) && qcWhy ? `QC first: ${n(lotToCheck(q).pending)} wait for QC. ${qcWhy}` : "");
+  openJobWork.current = () => { if (!goJwWhy) goJobWork(); };
   // QC decides each time (no settings): by default all the rejected scrapped, changed by QC
   const decWhy = noQcRight || q.decideWhy || "";
   const openRej = (entryNo) => {
@@ -207,17 +227,33 @@ export default function ShopFloorOperation() {
   // Rejected sheets wait for QC's decision: the next step once nothing more is to record (owner 2026-12-26)
   const rejLot = lotsQc && !qcLot ? (q.lots || []).find((l) => l.rejected > 0 && !(l.held > 0) && !(l.rework > 0)) : null;
   const rejNext = !!rejLot && open && (atJobWorker || withQc || !(Number(c.inputLeft) > 0));
-  const primary = plannedOut ? { label: "Make job work draft", why: jwWhy, go: () => setAsk("jobwork"), testId: "op-job-work-make" }
+  // Held or in rework, and nothing more to record: they are checked again next
+  const againLot = lotsQc && !qcLot ? (q.lots || []).find((l) => l.held > 0 || l.rework > 0) : null;
+  const againNext = !!againLot && open && (atJobWorker || withQc || !(Number(c.inputLeft) > 0));
+  const again = againNext ? { label: `Check again (entry ${againLot.entryNo})`, why: qcWhy, go: () => openQc("recheck", againLot.entryNo), testId: "op-qc-again-next" } : null;
+  // Paused (its machine down) with nothing left to run here: it need not wait for the repair (owner's WO-2026-0060). What
+  // is next is QC, then its job work order closed, then Finish
+  const allRun = run?.status === "paused" && !run.countDue && !(Number(c.inputLeft) > 0);
+  const openJwo = (jw.orders || [])[0];
+  const primary = plannedOut ? { label: "Make job work draft", why: goJwWhy, go: () => goJobWork(), testId: "op-job-work-make" }
     : !run ? { label: "Start", why: startWhy, go: openStart, testId: "op-start" }
-    : open && q.firstSheetNeeded && q.firstSheet !== "approved" ? { label: "First sheet QC", why: qcWhy, go: () => openQc("first_sheet"), testId: "op-qc-first-sheet" }
+    : open && !allRun && q.firstSheetNeeded && q.firstSheet !== "approved" ? { label: "First sheet QC", why: qcWhy, go: () => openQc("first_sheet"), testId: "op-qc-first-sheet" }
+      : allRun ? (qcNext ? { label: `QC entry ${qcLot.entryNo}`, why: qcWhy, go: () => openQc("lot", qcLot.entryNo), testId: "op-qc-next" }
+        : again ? again
+        : rejNext ? { label: `Decide rejected (entry ${rejLot.entryNo})`, why: decWhy, go: () => openRej(rejLot.entryNo), testId: "op-qc-decide-next" }
+          : openJwo ? { label: `Open ${openJwo.number || "the job work draft"}`, why: "", go: () => navigate(`/admin/manufacturing/job-work/view/${idOf(openJwo)}`), testId: "op-job-work-open" }
+            : { label: "Finish", why: finishWhy, go: () => { setShortReason(""); setAsk("finish"); }, testId: "op-finish" })
       // Its machine down: the work goes on at a job worker (path 2), or it resumes once maintenance releases the machine
-      : run.status === "paused" && downOpen ? (jw.downtimeId ? { label: "Job work (machine down)", why: jwWhy, go: () => setAsk("jobwork"), testId: "op-job-work-make" }
+      : run.status === "paused" && downOpen ? (jw.downtimeId ? { label: "Job work (machine down)", why: goJwWhy, go: () => goJobWork(), testId: "op-job-work-make" }
         : { label: "Resume", why: `Its machine is down (${downOpen.number}): it resumes once maintenance releases it`, go: resume, testId: "op-resume" })
       : run.status === "paused" && run.countDue ? { label: "Record output", why: recordWhy, go: openEntry, testId: "op-record" }
       : run.status === "paused" ? { label: "Resume", why: noRight, go: resume, testId: "op-resume", busy: true }
         : qcNext ? { label: `QC entry ${qcLot.entryNo}`, why: qcWhy, go: () => openQc("lot", qcLot.entryNo), testId: "op-qc-next" }
+        : again ? again
         : rejNext ? { label: `Decide rejected (entry ${rejLot.entryNo})`, why: decWhy, go: () => openRej(rejLot.entryNo), testId: "op-qc-decide-next" }
         : canFinish ? { label: "Finish", why: "", go: () => { setShortReason(""); setAsk("finish"); }, testId: "op-finish" }
+        // At the job worker: what comes back, its tools and the close are all on its job work order
+        : atJobWorker && open && openJwo ? { label: `Open ${openJwo.number || "the job work draft"}`, why: "", go: () => navigate(`/admin/manufacturing/job-work/view/${idOf(openJwo)}`), testId: "op-job-work-open" }
           : run.status === "running" ? { label: "Record output", why: recordWhy, go: openEntry, testId: "op-record" }
             : returnable ? { label: "Return unused", why: returnWhy, go: openBack, testId: "op-return" }
               : null;
@@ -229,7 +265,7 @@ export default function ShopFloorOperation() {
     (!run || run.status !== "done") && c.materials.some((m) => m.source === "floor") && { label: "Floor supply", why: supplyWhy, go: floorSupply, testId: "op-floor-supply" },
     open && !atJobWorker && { label: "Handover", why: handWhy, go: openHand, testId: "op-handover" },
     // In house: job work only from its machine's open breakdown entry; at the job worker: send more of what is left
-    showJw && !plannedOut && primary?.testId !== "op-job-work-make" && { label: atJobWorker ? "Send more to the job worker" : "Job work (machine down)", why: jwWhy, go: () => setAsk("jobwork"), testId: "op-job-work-make" },
+    showJw && !plannedOut && !allRun && primary?.testId !== "op-job-work-make" && { label: atJobWorker ? "Send more to the job worker" : "Job work (machine down)", why: goJwWhy, go: () => goJobWork(), testId: "op-job-work-make" },
     returnable && primary?.testId !== "op-return" && { label: "Return unused", why: returnWhy, go: openBack, testId: "op-return" },
   ].filter(Boolean);
 
@@ -450,7 +486,7 @@ export default function ShopFloorOperation() {
                       <Td {...td}>{x.reason}</Td><Td {...td}>{x.entryNo || "-"}</Td><Td {...td}>{x.askedBy || "-"}</Td>
                       <Td {...td} color={x.status === "approved" ? "green.600" : x.status === "rejected" ? "red.600" : undefined}>{{ asked: "Waits for approval", approved: "Approved", rejected: "Rejected" }[x.status]}</Td>
                       <Td {...td}>{x.decidedBy || "-"}</Td><Td {...td}>{x.decisionNote || "-"}</Td>
-                      <Td {...td}>{x.issue ? <Link color="blue.500" onClick={() => navigate(`/admin/manufacturing/material-issue/view/${idOf(x.issue)}`)}>{`${x.issue.number || "Draft"} (${x.issue.status.replace(/_/g, " ")})`}</Link> : "-"}</Td>
+                      <Td {...td}>{x.issue ? <Link color="blue.500" onClick={() => navigate(`/admin/manufacturing/material-issue/${idOf(x.issue)}`)}>{`${x.issue.number || "Draft"} (${x.issue.status.replace(/_/g, " ")})`}</Link> : "-"}</Td>
                       <Td {...td}>
                         {x.status === "asked" && (
                           <HStack spacing={1}>
@@ -613,7 +649,7 @@ export default function ShopFloorOperation() {
         confirmLabel="Record"
         colorScheme="blue"
         minLength={0}
-        validate={() => (!(used > 0) ? `How many ${op.inUnit} were run?` : entryWaste < 0 ? `More good than the ${n(used)} ${op.inUnit} run make` : used > c.inputLeft ? `Only ${n(c.inputLeft)} ${op.inUnit} are ready for it` : "")}
+        validate={() => (!(used > 0) ? `How many ${op.inUnit} were run?` : entry.good === "" ? `How many good ${op.outUnit} came out? 0 when none` : entryWaste < 0 ? `More good than the ${n(used)} ${op.inUnit} run make` : used > c.inputLeft ? `Only ${n(c.inputLeft)} ${op.inUnit} are ready for it` : "")}
         onClose={() => setAsk(null)}
         onConfirm={(note) => post("entries", {
           scanId: entry.scanId, good: Number(entry.good) || 0, run: used, wasteReason: entry.wasteReason || null, note: note || null,
@@ -855,9 +891,9 @@ export default function ShopFloorOperation() {
       <ReasonDialog
         isOpen={!!qc}
         title={!qc ? "" : qc.kind === "first_sheet" ? `First sheet QC: ${op.seq} ${op.label}` : qc.kind === "lot" ? `QC of entry ${qc.entryNo}: ${op.seq} ${op.label}` : `Check again: entry ${qc.entryNo} ${qc.from}`}
-        prompt={!qc ? "" : qc.kind === "first_sheet" ? "Every point passed: output may be recorded. Any Fail: adjust the setup and send a new sheet." : `${n(qcLeft)} ${op.outUnit} to check. Only accepted goes on to the next operation.`}
+        prompt={!qc ? "" : qc.kind === "first_sheet" ? "Every point passed: output may be recorded. Any Fail: adjust the setup and send a new sheet." : `${n(qcLeft)} ${op.outUnit} to check${qc.thenJobWork ? " first, then the job work opens" : ""}. Only accepted goes on to the next operation.`}
         placeholder="Note (optional)"
-        confirmLabel="Save QC"
+        confirmLabel={qc?.thenJobWork ? "Save QC and go on" : "Save QC"}
         colorScheme="blue"
         minLength={0}
         validate={() => {
@@ -874,12 +910,13 @@ export default function ShopFloorOperation() {
         }}
         onClose={() => setQc(null)}
         onConfirm={async (note) => {
-          await post("qc", {
+          const saved = await post("qc", {
             kind: qc.kind, entryNo: qc.entryNo, from: qc.from, quantity: qcLeft || undefined, inspectorId: qc.inspectorId, note: note || null,
             points: Object.entries(qc.points).map(([parameter, value]) => ({ parameter, value })),
             accepted: Number(qc.accepted) || 0, held: Number(qc.held) || 0, rework: Number(qc.rework) || 0, rejected: Number(qc.rejected) || 0, holdReason: qc.holdReason || null,
           });
           setQc(null);
+          if (qc.thenJobWork) goJobWork(saved?.qc);
         }}
       >
         {qc && (

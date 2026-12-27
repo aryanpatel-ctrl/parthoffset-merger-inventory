@@ -3,11 +3,12 @@ export const WORDS = {
   hello: "Hello", noWork: "No work now", noWorkSub: "New work will show here", choose: "Which job?",
   make: "To make", soFar: "Done", of: "of", wasted: "Waste", start: "Start", again: "Start again", pause: "Pause", finish: "Finish", help: "Help",
   running: "Running", paused: "Paused", firstTitle: "Check first sheet", ok: "OK", notOk: "Not OK", check: "Check", checkAgain: "Check again",
+  whatWrong: "What is wrong?", chooseWhy: "Choose reason", writeWhy: "Write what is wrong",
   photo: "Take photo", photoAgain: "Take photo again", send: "Send", next: "Next", back: "Back", yes: "Yes", no: "No",
   waitQc: "QC is checking the first sheet. Please wait", whyStop: "Why stop?", countNow: "Write how many you made", howGood: "How many good?", howWaste: "How many waste?", howUsed: "How much used?",
   sinceLast: "Since last start", finishAsk: "Is all work finished?", whyLess: "Why less?", leftAsk: "Any material left?", howLeft: "How much left?",
   helpTitle: "What happened?", machine: "Machine problem", needMaterial: "Need material", toolBad: "Plate / die problem", whichMaterial: "Which material?", howMuch: "How much?", whyMore: "Why?", whichTool: "Which one is bad?",
-  machineSure: "Has the machine stopped?", told: "Supervisor has been told", sentQc: "Work finished. Sent to QC", saved: "Saved", started: "Work started", firstBad: "Fix it, then check again. Supervisor has been told",
+  machineSure: "Has the machine stopped?", told: "Supervisor has been told", sentQc: "Work finished. Sent to QC", saved: "Saved", started: "Work started", firstBad: "Sent to the supervisor", rejectedWait: "First sheet rejected. The supervisor is checking it. Please wait",
   machineDown: "Machine is being repaired. Please wait", toolWait: "Wait for the plate / die", ready: "Ready. Press Start again", countLater: "You will need to write the count again. Supervisor has been told",
   asked: "Material asked. Please wait", approved: "Material approved. Take it from the store", rejected: "Material not approved", given: "Material has come",
   badLink: "This link is closed. Ask the supervisor for a new one", noNet: "No internet. Press again", planned: "Given", onlyLeft: "Only this many left", total: "Total",
@@ -52,5 +53,5 @@ export const unitWord = (u) => UNITS.find(([re]) => re.test(u || ""))?.[1] || u 
 export const REFUSALS = {
   too_many: "More than the sheets given. Count again", number: "Number is not right", wait: "Not ready yet", not_yours: "This job is not yours now", count: "Write the count first", machine_down: "Machine is being repaired. Please wait",
   tool: "Plate / die is not ready yet", before_open: "The work before this is not finished", asked_already: "You have already asked for this", ask_too_much: "Too much. Write less", left_too_many: "This much cannot be left. Count again",
-  nothing_made: "Nothing made yet", material_short: "Material count does not match. Call the supervisor", why_less: "Why less?", photo: "Take the photo again", other: "Not done. Call the supervisor",
+  nothing_made: "Nothing made yet", material_short: "Material count does not match. Call the supervisor", why_less: "Why less?", photo: "Take the photo again", photo_needed: "Take a photo of the sheet", reason_needed: "Choose the reason", note_needed: "Write what is wrong", rejected: "First sheet rejected. Wait for the supervisor", other: "Not done. Call the supervisor",
 };

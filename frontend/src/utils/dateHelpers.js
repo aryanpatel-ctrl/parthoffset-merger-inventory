@@ -2,7 +2,7 @@
  * Date Helper Utilities
  * Centralized functions for date formatting and manipulation
  */
-import { companyTimeZone } from "./companyTime";
+import { companyTimeZone } from "./companyTime.js";
 
 /**
  * A moment's day and time in the company's time zone (not the browser's), as two-digit parts; a plain YYYY-MM-DD is

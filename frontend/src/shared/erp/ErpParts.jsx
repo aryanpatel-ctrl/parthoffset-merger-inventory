@@ -239,8 +239,8 @@ export function ErpFields({ columns }) {
   for (let r = 0; r < longest; r += 1) cols.forEach((c) => { if (c[r]) flat.push(c[r]); });
   return (
     <Grid templateColumns={{ base: "1fr", md: "repeat(2, 1fr)", lg: "repeat(3, 1fr)", xl: "repeat(4, 1fr)" }} columnGap={4} rowGap={3}>
-      {flat.map((f) => (
-        <Box key={f.label} data-testid={f.testId} minW={0}>
+      {flat.map((f, i) => (
+        <Box key={f.testId ?? `${i} ${f.label}`} data-testid={f.testId} minW={0}>
           <Text fontSize="11px" color={LABEL} mb="2px" noOfLines={1}>{f.label}</Text>
           <Box bg="bg.muted" borderRadius="md" px={2} py={1} minH="28px" fontSize="13px" color={HEAD} display="flex" alignItems="center">{f.value}</Box>
         </Box>

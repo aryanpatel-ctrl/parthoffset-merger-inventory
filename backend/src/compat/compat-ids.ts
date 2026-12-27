@@ -52,6 +52,18 @@ export const platformId = async (tx: Tx, table: WithId, value: unknown, notFound
   return rows[0].id as string;
 };
 
+/** An id of the first of these tables that has it (a job worker: its line on the schedule, else its supplier) */
+export const platformIdIn = async (tx: Tx, tables: WithId[], value: unknown, notFound = 'Not found'): Promise<string> => {
+  for (const [i, table] of tables.entries()) {
+    try {
+      return await platformId(tx, table, value, notFound);
+    } catch (e) {
+      if (!(e instanceof CompatError) || e.httpStatus !== 404 || i === tables.length - 1) throw e;
+    }
+  }
+  throw new CompatError(404, notFound);
+};
+
 /** Several ids of one table (a body's list): each as platformId, in order */
 export const platformIds = async (tx: Tx, table: WithId, values: unknown, notFound = 'Not found'): Promise<string[]> => {
   const list = Array.isArray(values) ? values : values === undefined || values === null ? [] : [values];

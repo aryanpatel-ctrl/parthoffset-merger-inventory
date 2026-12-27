@@ -1,4 +1,4 @@
-import { companyTimeZone } from "../../utils/companyTime";
+import { companyTimeZone } from "../../utils/companyTime.js";
 /**
  * Display formatting for document pages (UI standard §3.12). Pure functions (no React), so node smoke
  * tests can import them. Imports elsewhere use explicit ".js" paths for the same reason.

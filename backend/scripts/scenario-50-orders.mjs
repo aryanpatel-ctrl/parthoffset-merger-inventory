@@ -715,7 +715,7 @@ const OUT_ONLY = ['die_cut', 'die_cut_emboss', 'lamination', 'foil', 'binding'];
 const placeOne = async (key, s, op, from, shiftId) => {
   const n = Object.keys(state.orders).indexOf(key);
   const m = op.machines.find((x) => !x.why);
-  const jwk = !m && op.jobWorkers.length && (OUT_ONLY.includes(op.operation) || !op.modes.includes('manual')) ? op.jobWorkers[n % op.jobWorkers.length] : null;
+  const named = op.jobWorkers.filter((w) => w.does); const jwk = !m && named.length && (OUT_ONLY.includes(op.operation) || !op.modes.includes('manual')) ? named[n % named.length] : null;
   for (let d = from; d < from + 20; d += 1) {
     const input = m ? { mode: 'machine', machineId: m.id, date: day(d), shiftId } : jwk ? { mode: 'outside', machineId: jwk.id, sendDate: day(d), returnDate: day(d + 1) } : { mode: 'manual', date: day(d), shiftId };
     try {
@@ -994,8 +994,10 @@ const phoneRun = async (key, s, op, ops, label) => {
   });
   if (job && ['ready', 'first_sheet'].includes(job.state)) {
     if (key === 'R03' && firstOp && job.firstSheet) {
-      if (!(await once('first sheet NOT OK', async () => { const r = await ph.press('first-sheet', { points: points(true) }); if (r.firstSheetResult !== 'rejected') throw new Error(r.firstSheetResult); return { summary: 'corrected and checked again' }; }))) return false;
+      if (!(await once('first sheet NOT OK', async () => { const r = await ph.press('first-sheet', { points: points(true), photo: `data:image/jpeg;base64,${Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64')}`, reason: 'COLOUR' }); if (r.firstSheetResult !== 'rejected') throw new Error(r.firstSheetResult); return { summary: 'corrected and checked again' }; }))) return false;
       must(`${label}: nothing runs on a bad first sheet`, !(await con()).run || (await con()).qc.firstSheet !== 'approved', 'not running');
+      must(`${label}: the operation is held as Rejected`, (await ph.job()).state === 'rejected', (await con()).op.state);
+      await once('the supervisor lets them check again', async () => { const { reports } = await boss('GET', `/shop-floor/${legacyId(s.woId)}/${seq}/operator`); await boss('POST', `/shop-floor/${legacyId(s.woId)}/${seq}/operator/reports/${(reports[0].id ?? reports[0]._id)}`, { answer: 'recheck' }); return { summary: 'answered' }; });
       job = await ph.job();
     }
     if (!(await step(`${label}: START on the phone${job.firstSheet ? ', first sheet OK' : ''}`, async () => {
@@ -1148,7 +1150,7 @@ const replanPhase = async () => {
   await each((s) => s.released && !s.replanned && !s.ran, async (key, s) => {
     const p = await asMe((ctx) => svc.board.plan(ctx, s.woId));
     const n = Object.keys(state.orders).indexOf(key);
-    const first = p.operations.findIndex((op) => op.slot?.mode === 'manual' && op.jobWorkers.length && OUT_ONLY.includes(op.operation));
+    const first = p.operations.findIndex((op) => op.slot?.mode === 'manual' && op.jobWorkers.some((w) => w.does) && OUT_ONLY.includes(op.operation));
     if (first < 0) { s.replanned = true; return; }
     const tail = p.operations.slice(first).filter((o) => o.slot);
     const ok = await step(`${key}: ${tail.map((o) => o.label).join(', ')} taken off (a job worker does ${p.operations[first].label}), placed again, released`, () => asMe(async (ctx) => {
@@ -1161,7 +1163,7 @@ const replanPhase = async () => {
       for (const op of tail) {
         const m = op.machines.find((x) => !x.why);
         let input;
-        if (op.jobWorkers.length && OUT_ONLY.includes(op.operation)) { const jwk = op.jobWorkers[n % op.jobWorkers.length]; input = { mode: 'outside', machineId: jwk.id, sendDate: day(d), returnDate: day(d + 1) }; said.push(`${op.label} at ${jwk.name}`); d += 1; }
+        if (op.jobWorkers.some((w) => w.does) && OUT_ONLY.includes(op.operation)) { const named = op.jobWorkers.filter((w) => w.does); const jwk = named[n % named.length]; input = { mode: 'outside', machineId: jwk.id, sendDate: day(d), returnDate: day(d + 1) }; said.push(`${op.label} at ${jwk.name}`); d += 1; }
         else if (m) { input = { mode: 'machine', machineId: m.id, date: day(d), shiftId: day1.id }; said.push(`${op.label} on ${m.name}`); }
         else { input = { mode: 'manual', date: day(d), shiftId: day1.id }; said.push(`${op.label} by hand`); }
         let placed = false;

@@ -157,7 +157,6 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
   const {
     id,
     navigate,
-    searchParams,
     isViewMode: isViewRoute,
     isEditMode: isEditRoute,
     loading,
@@ -173,7 +172,6 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
   const { permission: _permission } = useUser(); // eslint-disable-line
   const { hasPermission } = usePermission();
 
-  const poIdFromUrl = searchParams.get("poId");
 
   const { data: dropdowns, loading: dropdownsLoading } = useMultipleDropdowns({
     purchaseOrders: {
@@ -372,11 +370,6 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
     return 1;
   }, [id, isViewMode, viewStep, isQCMode, isQCComplete, isPosted]);
 
-  useEffect(() => {
-    if (!id && poIdFromUrl) loadPODetails(poIdFromUrl);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, poIdFromUrl]);
-
   // One PO line as a receipt line (its PO's number kept: one GRN may take several POs of the supplier)
   const lineOfPo = (po, item, index) => {
     const orderedQty = item.quantity || 0;
@@ -433,15 +426,11 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
       if (response?.status && response.data) {
         const po = response.data?.data || response.data;
         setSelectedPO(po);
-        setFormData((prev) => ({
+        // The same PO loaded again (the opening effect run twice) changes nothing: what was already typed on its lines stays
+        setFormData((prev) => (prev.purchaseOrder === po._id && prev.items?.length ? prev : {
           ...prev,
           purchaseOrder: po._id,
-          // The same PO loaded again (a second request, e.g. the opening effect run twice) keeps what was already
-          // put on its lines: the challan quantity a gate entry filled in stays
-          items: po.items?.map((item, index) => lineOfPo(po, item, index)).map((line) => {
-            const before = prev.purchaseOrder === po._id ? (prev.items || []).find((it) => String(it.poItemId) === String(line.poItemId)) : null;
-            return before && before.challanQuantity !== undefined && before.challanQuantity !== "" ? { ...line, challanQuantity: before.challanQuantity } : line;
-          }) || [],
+          items: po.items?.map((item, index) => lineOfPo(po, item, index)) || [],
         }));
       }
     } catch {

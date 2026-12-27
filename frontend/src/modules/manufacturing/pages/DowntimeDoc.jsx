@@ -41,7 +41,10 @@ export default function DowntimeDoc() {
   const may = hasPermission("workOrder_downtime");
   const noRight = may ? "" : "You do not have the right to move breakdowns (workOrder_downtime)";
   const mayJw = hasPermission("workOrder_jobwork");
-  const jwWhy = (mayJw ? "" : "You do not have the right to make job work orders (workOrder_jobwork)") || d.jobWorkWhy || "";
+  const jwWhy = (mayJw ? "" : "You do not have the right to make job work orders (workOrder_jobwork)") || d.jobWorkWhy
+    || (d.op?.waitingQc > 0 && !hasPermission("workOrder_qc") ? `QC first: ${n(d.op.waitingQc)} wait for QC` : "");
+  // What it made waits for QC: its operation's page asks QC first, then opens the job work (owner 2026-12-27)
+  const goJobWork = () => (d.op?.waitingQc > 0 ? navigate(`/admin/manufacturing/shop-floor/${d.op.woId}/${d.op.seq}`, { state: { jobWork: true } }) : setAsk("jobwork"));
   const steps = [
     ["Machine down", d.startedAt, d.fault],
     ["Repair started", d.repairAt, d.repairNote],
@@ -107,7 +110,7 @@ export default function DowntimeDoc() {
         )}
         {d.op && ["open", "under_repair"].includes(d.status) && (
           <Tooltip label={jwWhy} isDisabled={!jwWhy} shouldWrapChildren hasArrow>
-            <CustomButton designType={3} onClick={() => setAsk("jobwork")} isDisabled={!!jwWhy} style={btn} data-testid="downtime-jobwork">Job work</CustomButton>
+            <CustomButton designType={3} onClick={goJobWork} isDisabled={!!jwWhy} style={btn} data-testid="downtime-jobwork">Job work</CustomButton>
           </Tooltip>
         )}
         {d.status === "open" && may && <CustomButton designType={3} onClick={() => setAsk("cancel")} style={btn} data-testid="downtime-cancel">Cancel</CustomButton>}

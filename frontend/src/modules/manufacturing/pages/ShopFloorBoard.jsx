@@ -16,6 +16,7 @@ import { usePermission } from "../../../hooks/usePermission";
 import { StatusBadge } from "../../../shared/list/StatusParts";
 import { floorStateColour, PRIORITY_WORDS, WO_TABS } from "../woWords";
 import JobWorkDialog from "../components/JobWorkDialog";
+import JobWorkerOptions from "../components/JobWorkerOptions";
 
 const btn = { height: "1.5rem", fontSize: "0.75rem" };
 const idOf = (x) => x?._id ?? x?.id;
@@ -76,7 +77,7 @@ export default function ShopFloorBoard() {
     return {
       mode: f.mode || op.modes[0],
       machineId: f.machineId ?? (idOf(op.machines.find((m) => m.minutes && !m.why) ?? op.machines.find((m) => m.minutes)) || ""),
-      jobWorkerId: f.jobWorkerId ?? (idOf(op.jobWorkers[0]) || ""),
+      jobWorkerId: f.jobWorkerId ?? (idOf(op.jobWorkers.find((m) => m.does)) || ""),
       date: f.date || today(),
       shiftId: f.shiftId ?? (idOf(plan?.shifts?.[0]) || ""),
       sendDate: f.sendDate || today(),
@@ -85,7 +86,7 @@ export default function ShopFloorBoard() {
   };
 
   // The board of each day a card is being placed on: what else runs on its machine (or by hand) that day
-  const wanted = plan && plan.canPlace ? [...new Set(plan.operations.filter((o) => !o.slot).map((o) => formOf(o)).filter((f) => f.mode !== "outside").map((f) => f.date))] : [];
+  const wanted = plan && plan.canPlace ? [...new Set(plan.operations.filter((o) => !o.slot).map((o) => formOf(o)).filter((f) => f.mode === "machine").map((f) => f.date))] : [];
   const wantedKey = wanted.join(",");
   useEffect(() => {
     wantedKey.split(",").filter((d) => d && !days[d]).forEach((d) => {
@@ -127,13 +128,12 @@ export default function ShopFloorBoard() {
     if (f.mode === "outside" && !f.jobWorkerId) return "Choose the job worker";
     return "";
   };
-  // What else is on the chosen machine (or by hand) the chosen day
+  // What else is on the chosen machine the chosen day; by hand nothing is shared, so nothing is listed (owner 2026-12-27)
   const thatDay = (op) => {
     const f = formOf(op);
     const board = days[f.date];
-    if (f.mode === "outside" || !board) return null;
-    const slots = f.mode === "machine" ? board.machines.find((m) => idOf(m) === f.machineId)?.slots || [] : board.byHand || [];
-    return slots.length ? slots.map((s) => `${s.time ? `${s.time} ` : ""}${s.woNumber} · ${s.seq} ${s.label}`).join("; ") : "free";
+    if (f.mode !== "machine" || !board) return [];
+    return board.machines.find((m) => idOf(m) === f.machineId)?.slots || [];
   };
 
   const ops = plan.operations;
@@ -201,11 +201,12 @@ export default function ShopFloorBoard() {
                       {op.tools.length > 0 && !c.startedAt && <Text color={op.tools.every((t) => t.ready) ? "green.700" : "orange.600"}>{op.tools.map((t) => `${t.label}: ${t.says}`).join(", ")}</Text>}
                       {op.slot ? (
                         <Box mt={1} data-testid={`sb-slot-${op.seq}`}>
-                          <Text fontWeight="semibold" data-testid={`sb-way-${op.seq}`}>{op.slot.mode === "outside" ? "Job work" : "In house"}: {op.slot.mode === "manual" ? op.slot.modeWord : op.slot.machineName}</Text>
+                          <Text fontWeight="semibold" data-testid={`sb-way-${op.seq}`}>{op.slot.mode === "outside" ? "Job work" : "In house"}: {op.slot.mode === "manual" ? op.slot.modeWord : (op.slot.mode === "outside" && (c.jobWork || []).at(-1)?.worker) || op.slot.machineName}</Text>
                           <Text>{whenOf(op.slot)}</Text>
                           {who && <Text>{who}</Text>}
                           {(c.good > 0 || c.waste > 0) && <Text data-testid={`sf-figures-${op.seq}`}>{n(c.good)} good, {n(c.waste)} waste {c.outUnit}</Text>}
                           {c.pause && <Text color="orange.600">{c.pause}</Text>}
+                          {c.rejectedWhy && <Text color="red.600" data-testid={`sf-rejected-${op.seq}`}>First sheet: {c.rejectedWhy}</Text>}
                           {qc.map((q) => <Text key={q.text} color={q.colour} data-testid={`sf-qc-${op.seq}`}>{q.text}</Text>)}
                           {(c.jobWork || []).length > 0 && (
                             <HStack spacing={2} flexWrap="wrap">
@@ -286,7 +287,7 @@ export default function ShopFloorBoard() {
         f={placing ? formOf(ops.find((o) => o.seq === placing)) : null}
         shifts={plan.shifts || []}
         setF={(patch) => setF(placing, patch)}
-        thatDay={placing ? thatDay(ops.find((o) => o.seq === placing)) : null}
+        thatDay={placing ? thatDay(ops.find((o) => o.seq === placing)) : []}
         why={placing ? placeWhy(ops.find((o) => o.seq === placing)) : ""}
         busy={busy}
         onPlace={() => place(ops.find((o) => o.seq === placing))}
@@ -322,14 +323,15 @@ function whenOf(slot) {
 /**
  * Placing one card (owner 2026-12-25): first In house or Job work, then for in house its machine (or by hand when no
  * machine does it), day and shift with that day's other work on it; for job work its job worker and the days it is sent
- * and back. Job work is greyed when no job worker does it. Placed in house it runs on the Shop Floor; at a job worker it
+ * and back. Any process may go to any job worker (owner 2026-12-27): those the master names for it are first in the list,
+ * the first of them chosen; none named, it is chosen here. Placed in house it runs on the Shop Floor; at a job worker it
  * goes by Job Work (its draft made from the operation once the one before is finished)
  */
 function PlaceDialog({ op, f, shifts, setF, thatDay, why, busy, onPlace, onClose }) {
   if (!op || !f) return null;
   const houseMode = op.modes.includes("machine") ? "machine" : "manual";
   const outside = f.mode === "outside";
-  const noWorker = !op.jobWorkers.length ? `No job worker does ${op.label}: add one in Master › Machines (an outside machine that does it)` : "";
+  const noWorker = !op.jobWorkers.length ? "No job worker yet: give a supplier the job work role in Master › Supplier" : "";
   return (
     <Modal isOpen onClose={onClose} size="md" isCentered>
       <ModalOverlay />
@@ -349,7 +351,8 @@ function PlaceDialog({ op, f, shifts, setF, thatDay, why, busy, onPlace, onClose
             <SimpleGrid columns={1} spacing={2}>
               <FormControl><CustomFormLabel>Job worker</CustomFormLabel>
                 <Select size="sm" value={f.jobWorkerId} onChange={(e) => setF({ jobWorkerId: e.target.value })} aria-label="Job worker">
-                  {op.jobWorkers.map((m) => <option key={idOf(m)} value={idOf(m)}>{m.name}</option>)}
+                  {!f.jobWorkerId && <option value="">Choose</option>}
+                  <JobWorkerOptions workers={op.jobWorkers} label={op.label} />
                 </Select></FormControl>
               <SimpleGrid columns={2} spacing={2}>
                 <FormControl><CustomFormLabel>Sent</CustomFormLabel><CustomInput type="date" value={f.sendDate} min={today()} onChange={(e) => setF({ sendDate: e.target.value })} aria-label="Send day" /></FormControl>
@@ -371,7 +374,20 @@ function PlaceDialog({ op, f, shifts, setF, thatDay, why, busy, onPlace, onClose
                     {shifts.map((s) => <option key={idOf(s)} value={idOf(s)}>{s.name} {String(s.startsAt).slice(0, 5)}–{String(s.endsAt).slice(0, 5)}</option>)}
                   </Select></FormControl>
               </SimpleGrid>
-              {thatDay && <Text color="gray.600" data-testid="place-that-day">That day: {thatDay}</Text>}
+              {thatDay.length > 0 && (
+                <Box data-testid="place-that-day">
+                  <CustomFormLabel>Already on this machine that day</CustomFormLabel>
+                  <Box maxH="150px" overflowY="auto" border="1px solid" borderColor="gray.200" borderRadius="md">
+                    {thatDay.map((s) => (
+                      <HStack key={`${s.woNumber}-${s.seq}`} px={2} py={1} spacing={3} fontSize="0.75rem" borderBottom="1px solid" borderColor="gray.100" _last={{ borderBottom: 0 }}>
+                        <Text w="85px" flexShrink={0} color="gray.600">{s.time || "-"}</Text>
+                        <Text w="105px" flexShrink={0}>{s.woNumber}</Text>
+                        <Text>{s.label}</Text>
+                      </HStack>
+                    ))}
+                  </Box>
+                </Box>
+              )}
             </SimpleGrid>
           )}
         </ModalBody>
