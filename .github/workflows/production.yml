@@ -1,20 +1,21 @@
-# The ParthOffset platform (NestJS + Postgres) on the live server 147.79.66.182, /root/new_parth_offset only
-# (owner 2026-11-20). Nothing else on that server is touched. See deploy/README.md.
+# The ParthOffset platform (NestJS + Postgres): newerp-uat on 187.53.132.194, /srv/newerp-uat only (owner 2026-12-28).
+# Nothing else on that server is touched. Where and how: deploy/target.sh and deploy/README.md.
 #
-#   push a tag deploy-<anything>     build + put live (the tag is the approval)
+#   merge into main                  test + build + put live (owner 2026-12-28: the merge is the approval)
+#   push a tag deploy-<anything>     the same, from any commit
 #   push a tag restart-<anything>    start the live release again
 #   push a tag verify-<anything>     is the live code exactly what was built? (also daily, 08:00 IST)
-#   Actions → Production → Run workflow (deploy / restart / verify) once this file is on the default branch
-#   Pushing a branch does nothing here. A deploy runs every test first (tests.yml): a red test stops it (owner 2026-12-22)
+#   Pushing any other branch does nothing here. A deploy runs every test first (tests.yml): a red test stops it (owner 2026-12-22)
 #
-# Secrets (Settings → Secrets and variables → Actions):
-#   PLATFORM_SSH_KEY       private key of the deploy key (its public line is in the server's /root/.ssh/authorized_keys)
-#   PLATFORM_KNOWN_HOSTS   the server's host key line (ssh-keyscan -t ed25519 147.79.66.182)
-# The app's settings live on the server only (/root/new_parth_offset/shared/.env), never here
+# Secrets (Settings -> Secrets and variables -> Actions):
+#   NEWERP_UAT_SSH_KEY       private deploy key (signs in as the app's own user, never root)
+#   NEWERP_UAT_KNOWN_HOSTS   the server's host key line
+# The app's settings live on the server only (/srv/newerp-uat/shared/.env), never here
 name: Production (platform)
 
 on:
   push:
+    branches: [main]
     tags: ["deploy-*", "restart-*", "verify-*"]
   workflow_dispatch:
     inputs:
@@ -26,27 +27,22 @@ on:
   schedule:
     - cron: "30 2 * * *"
 
-concurrency:
-  group: production-platform
-  cancel-in-progress: false
+permissions:
+  contents: read
 
-env:
-  SERVER: root@147.79.66.182
-  APP: /root/new_parth_offset
-  API_URL: https://newerpapi.parthoffset.shridaay.com
+concurrency:
+  group: newerp-uat
+  cancel-in-progress: false
 
 jobs:
   tests:
     if: >-
-      (github.event_name == 'push' && startsWith(github.ref_name, 'deploy-'))
+      (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/deploy-')))
       || (github.event_name == 'workflow_dispatch' && inputs.action == 'deploy')
     uses: ./.github/workflows/tests.yml
 
   build:
     needs: tests
-    if: >-
-      (github.event_name == 'push' && startsWith(github.ref_name, 'deploy-'))
-      || (github.event_name == 'workflow_dispatch' && inputs.action == 'deploy')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -62,19 +58,8 @@ jobs:
         run: |
           (cd backend && npm ci --no-audit --no-fund)
           (cd frontend && npm ci --no-audit --no-fund)
-      - name: Build the release (compiled backend + migrations, built screens, server scripts, fingerprint)
-        run: |
-          set -euo pipefail
-          V="${GITHUB_SHA::8}"
-          (cd backend && npx tsc -p tsconfig.build.json)
-          mkdir -p release/backend
-          cp -R backend/dist backend/drizzle backend/package.json backend/package-lock.json release/backend/
-          (cd frontend && VITE_SERVER_URL="$API_URL/compat/admin" VITE_PHOTO_URL="$API_URL/uploads" npx vite build --outDir ../release/web --emptyOutDir)
-          find release/web -name '*.map' -delete
-          cp -R deploy release/deploy
-          echo "$V" > release/VERSION
-          (cd release && find backend web deploy VERSION -type f -print0 | sort -z | xargs -0 sha256sum > MANIFEST.sha256)
-          tar -czf "release-$V.tgz" -C release .
+      - name: Build the release
+        run: deploy/build-release.sh "${GITHUB_SHA::8}"
       - uses: actions/upload-artifact@v4
         with:
           name: release
@@ -85,58 +70,58 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      SSH_KEY: ${{ secrets.PLATFORM_SSH_KEY }}
-      KNOWN_HOSTS: ${{ secrets.PLATFORM_KNOWN_HOSTS }}
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: release
       - name: SSH
+        env:
+          SSH_KEY: ${{ secrets.NEWERP_UAT_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.NEWERP_UAT_KNOWN_HOSTS }}
         run: |
           install -m 700 -d ~/.ssh
-          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
-          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
-      - name: Upload into new_parth_offset/releases
-        run: |
-          set -euo pipefail
-          FILE="$(ls release-*.tgz)"; V="${FILE#release-}"; V="${V%.tgz}"
-          echo "V=$V" >> "$GITHUB_ENV"
-          ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes "$SERVER" "set -e; D=$APP/releases/$V; rm -rf \"\$D\"; mkdir -p \"\$D\"; tar -xzf - -C \"\$D\"" < "$FILE"
-      - name: Put it live (health check, back to the release before on failure)
-        run: ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes "$SERVER" "bash $APP/releases/$V/deploy/activate.sh $V"
+          (umask 077; printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy; printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts)
+      - name: Put it live (backup, migrations, health check; back to the release before on failure)
+        run: SSH_KEY_FILE=~/.ssh/deploy deploy/send-release.sh "${GITHUB_SHA::8}"
 
   restart:
     if: >-
-      (github.event_name == 'push' && startsWith(github.ref_name, 'restart-'))
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/restart-'))
       || (github.event_name == 'workflow_dispatch' && inputs.action == 'restart')
     runs-on: ubuntu-latest
-    env:
-      SSH_KEY: ${{ secrets.PLATFORM_SSH_KEY }}
-      KNOWN_HOSTS: ${{ secrets.PLATFORM_KNOWN_HOSTS }}
+    timeout-minutes: 10
     steps:
+      - uses: actions/checkout@v4
       - name: SSH
+        env:
+          SSH_KEY: ${{ secrets.NEWERP_UAT_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.NEWERP_UAT_KNOWN_HOSTS }}
         run: |
           install -m 700 -d ~/.ssh
-          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
-          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          (umask 077; printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy; printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts)
       - name: Start again
-        run: ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes "$SERVER" "bash $APP/current/deploy/restart.sh"
+        run: |
+          . deploy/target.sh
+          ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes "$RUN_USER@$SERVER_IP" "bash $APP/current/deploy/restart.sh"
 
   verify:
     if: >-
       github.event_name == 'schedule'
-      || (github.event_name == 'push' && startsWith(github.ref_name, 'verify-'))
+      || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/verify-'))
       || (github.event_name == 'workflow_dispatch' && inputs.action == 'verify')
     runs-on: ubuntu-latest
-    env:
-      SSH_KEY: ${{ secrets.PLATFORM_SSH_KEY }}
-      KNOWN_HOSTS: ${{ secrets.PLATFORM_KNOWN_HOSTS }}
+    timeout-minutes: 10
     steps:
+      - uses: actions/checkout@v4
       - name: SSH
+        env:
+          SSH_KEY: ${{ secrets.NEWERP_UAT_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.NEWERP_UAT_KNOWN_HOSTS }}
         run: |
           install -m 700 -d ~/.ssh
-          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
-          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          (umask 077; printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy; printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts)
       - name: Live code unchanged?
-        run: ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes "$SERVER" "bash $APP/current/deploy/verify.sh"
+        run: |
+          . deploy/target.sh
+          ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes "$RUN_USER@$SERVER_IP" "bash $APP/current/deploy/verify.sh"

@@ -64,6 +64,16 @@ export const batchOfLine = (m: Move, order: Doc, batchNo: string): { id: string;
   return { id: m.id('orderreceiveds.batches', b._id ?? `${order._id}:${i}`), name: text(b.batchName) ?? batchNo };
 };
 
+/**
+ * The client a challan is for (rule dispatch.client): its orders' one client; when they are of several, the one whose
+ * name the challan itself carries (live data 2026-12-28: an order entered under the customer's other name)
+ */
+export const clientOfDispatch = (m: Move, d: Doc, clients: string[]): string | null => {
+  if (clients.length <= 1) return clients[0] ?? null;
+  const named = clients.filter((c) => key(m.src.byId('clients', c)?.clientName) === key(d.client));
+  return named.length === 1 ? named[0] : null;
+};
+
 /** A dispatch's status (rule dispatch.status): deleted is cancelled; saved is dispatched (the current app saves no drafts) */
 export const dispatchStatusOf = (m: Move, d: Doc, what: string): 'dispatched' | 'cancelled' | null => {
   if (d.status === 2 || d.status === '2' || d.isDeleted === true) return 'cancelled';
@@ -104,7 +114,7 @@ export const dispatchStep: Step = {
       // Lines: the order through the SOB number, its batch by name, the figures as saved
       const clients = new Set<string>();
       const orders: string[] = [];
-      const seen = new Set<string>();
+      const seen = new Map<string, Record<string, unknown>>();
       let lineNo = 0;
       (d.lines ?? []).forEach((l: Doc, i: number) => {
         const at = `${what} line ${i + 1} (SOB ${l.sobNo ?? ''}${text(l.batchNo) ? `, batch ${text(l.batchNo)}` : ''})`;
@@ -117,7 +127,8 @@ export const dispatchStep: Step = {
         let batch: { id: string; name: string } | null = null;
         if (batchNo && !NO_BATCH.test(batchNo)) {
           batch = batchOfLine(m, order, batchNo);
-          if (!batch) { m.problems.stop('dispatch.batches', `${at}: order ${order.orderNo ?? order._id} has no batch "${batchNo}"`); return; }
+          // Live data 2026-12-28: a batch typed on the challan only. Its name stays on the line, linked to none
+          if (!batch) notes.push(`${at}: order ${order.orderNo ?? order._id} has no batch "${batchNo}": moved with the name as typed`);
         }
         const uom = unitName(l.uom || 'pcs');
         if (uom !== 'Pcs' && uom !== 'Nos') { m.problems.stop('dispatch.lines', `${at}: counted in "${l.uom}": the platform's lines are pieces`); return; }
@@ -135,21 +146,30 @@ export const dispatchStep: Step = {
         if (!orders.includes(orderId)) orders.push(orderId);
         if (quantity === 0) { notes.push(`${at}: 0 pieces went: the line is not moved (nothing was dispatched on it)`); return; }
         const pos = `${orderId}|${batch?.id ?? ''}`;
-        if (seen.has(pos)) { m.problems.stop('dispatch.lines', `${at}: the same order${batch ? ' and batch' : ''} is on another line of the challan`); return; }
-        seen.add(pos);
+        // The same order (and batch) again on the challan: one line, its pieces added (live data 2026-12-28)
+        const first = seen.get(pos);
+        if (first) {
+          notes.push(`${at}: the same order${batch ? ' and batch' : ''} is on another line of the challan: one line, ${first.quantity} + ${quantity} pieces`);
+          Object.assign(first, { quantity: Number(first.quantity) + quantity, balance, lineStatus });
+          if (l._id) b.map('dispatches.lines', l._id, 'dispatch_lines', String(first.id));
+          return;
+        }
         if (l.produced === null || l.produced === undefined || l.produced === '') notes.push(`${at}: saved without a produced figure: kept as 0`);
         if (!batch && (order.batches ?? []).length) notes.push(`${at}: its order is in batches and the line names none: moved without a batch`);
         lineNo += 1;
-        lines.push({
+        const row = {
           id: m.id('dispatches.lines', l._id ?? `${d._id}:${i}`), tenantId: m.tenantId, dispatchId: id, lineNo, orderId, sobId: m.id('salesorderbookings', sob._id),
           batchId: batch?.id ?? null, batchName: batch ? batch.name : batchNo && !NO_BATCH.test(batchNo) ? batchNo : null, productName, quantity, ordered, produced,
           alreadyDispatched: already, balance, lineStatus,
-        });
+        };
+        lines.push(row);
+        seen.set(pos, row);
         if (l._id) b.map('dispatches.lines', l._id, 'dispatch_lines', m.id('dispatches.lines', l._id));
       });
       if (!(d.lines ?? []).length) m.problems.stop('dispatch.lines', `${what} has no lines: its client and orders can't be found`);
-      if (clients.size > 1) m.problems.stop('dispatch.client', `${what}: its lines' orders are of ${clients.size} clients (a dispatch is for one)`);
-      const clientOld = [...clients][0];
+      const clientOld = clientOfDispatch(m, d, [...clients]);
+      if (clients.size > 1 && !clientOld) m.problems.stop('dispatch.client', `${what}: its lines' orders are of ${clients.size} clients (a dispatch is for one), and it names none of them`);
+      else if (clients.size > 1) notes.push(`${what}: its lines' orders are of ${clients.size} clients: moved for ${d.client}, as the challan says`);
       const client = clientOld ? m.src.byId('clients', clientOld) : undefined;
       if (clientOld && !client) m.problems.stop('reference.dangling', `${what}: its orders name client ${clientOld}, which the current app does not have`);
       if (client && key(client.clientName) !== key(d.client)) notes.push(`${what}: typed client "${d.client}" is the orders' client ${client.clientName}: moved for ${client.clientName}`);

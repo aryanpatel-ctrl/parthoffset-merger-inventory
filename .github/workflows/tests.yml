@@ -9,8 +9,8 @@ name: Tests
 
 on:
   push:
-    # The old app's deploy branches (deploy.yml) are not this platform
-    branches-ignore: [development, production]
+    # The old app's deploy branches (deploy.yml) are not this platform; main is tested by its deploy (production.yml)
+    branches-ignore: [development, production, main]
   pull_request:
   workflow_call:
   workflow_dispatch:

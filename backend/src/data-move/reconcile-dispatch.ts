@@ -1,7 +1,7 @@
 import { Doc, num, refId, text } from './core';
 import type { Check, CheckCtx } from './reconcile';
 import { presence } from './reconcile-checks';
-import { batchOfLine, DISPATCHED_AS, dispatchStatusOf, DSP, NO_BATCH, sobOfLine } from './steps/dispatch';
+import { batchOfLine, clientOfDispatch, DISPATCHED_AS, dispatchStatusOf, DSP, NO_BATCH, sobOfLine } from './steps/dispatch';
 
 const same = (c: CheckCtx, what: string, a: unknown, b: unknown) => {
   const norm = (v: unknown) => (v === undefined ? null : v instanceof Date ? v.toISOString() : v);
@@ -45,21 +45,26 @@ export const dispatchChecks: Check[] = [
         const noProduced = withPieces.filter((l: Doc) => l.produced === null || l.produced === undefined || l.produced === '').length;
         if (noProduced) c.note?.(`${doc.number} (challan ${d.challanNo}): ${noProduced} line${noProduced === 1 ? '' : 's'} saved without a produced figure, kept as 0`);
         const mine = lineRows.filter((l) => l.dispatch_id === id);
-        same(c, `${at}: lines with pieces`, withPieces.length, mine.length);
         const orderIds = new Set<string>();
-        let client: string | null = null;
-        for (const [i, l] of (d.lines ?? []).entries()) {
+        const clients = new Set<string>();
+        // The lines the platform should have: an order (and batch) once, however often the challan names it
+        const positions = new Set<string>();
+        for (const [i, l] of ((d.lines ?? []) as Doc[]).entries()) {
           const sob = sobOfLine(c.move, l.sobNo, `${at} line ${i + 1}`);
           const order = sob ? c.src.byId('orderreceiveds', sob.orderReceivedId) : undefined;
-          if (!order) continue;
+          if (!order) { if (num(l.dispatchQty) > 0) positions.add(`line ${i}`); continue; }
           orderIds.add(c.id('orderreceiveds', order._id));
-          client = refId(order.client);
-          if (status !== 'dispatched' || !(num(l.dispatchQty) > 0)) continue;
+          if (refId(order.client)) clients.add(String(refId(order.client)));
+          if (!(num(l.dispatchQty) > 0)) continue;
           const batchNo = text(l.batchNo);
           const batch = batchNo && !NO_BATCH.test(batchNo) ? batchOfLine(c.move, order, batchNo) : null;
           const k = `${c.id('orderreceiveds', order._id)}|${batch?.id ?? ''}`;
+          positions.add(k);
+          if (status !== 'dispatched') continue;
           went.set(k, (went.get(k) ?? 0) + num(l.dispatchQty));
         }
+        same(c, `${at}: lines with pieces`, positions.size, mine.length);
+        const client = clientOfDispatch(c.move, d, [...clients]);
         if (client) same(c, `${at}: client`, c.id('clients', client), r.client_id);
         for (const o of orderIds) if (!links.has(`${o}|${id}`)) c.diff(`${at}: flow order → dispatch`, DISPATCHED_AS, 'missing');
       }

@@ -64,3 +64,6 @@ frontend/e2e-results/
 
 # Local database dumps and saved work (never commit)
 deploy/backups/
+
+# A built release
+release-*.tgz
