@@ -50,6 +50,22 @@ test("a type's default is added, changed, refused where it breaks a rule, found 
   await dialog(page).getByRole("button", { name: "Save" }).click();
   await expect(row).toContainText("Spare store");
 
+  // The search's answer held back until the cleared box's list is here: an earlier answer never replaces a later one
+  let letGo;
+  const held = new Promise((done) => { letGo = done; });
+  await page.route(/storage-policies\?search=late/, async (route) => { await held; await route.continue(); });
+  const lateAsked = page.waitForRequest(/storage-policies\?search=late/);
+  const lateAnswer = page.waitForResponse(/storage-policies\?search=late/);
+  await page.getByLabel("Search storage policies").fill("late");
+  await lateAsked;
+  const wholeList = page.waitForResponse(/\/storage-policies$/);
+  await page.getByLabel("Search storage policies").fill("");
+  await wholeList;
+  letGo();
+  await (await lateAnswer).finished();
+  await page.waitForTimeout(300);
+  await expect(row).toHaveCount(1);
+
   await page.getByLabel("Search storage policies").fill("no such item");
   await expect(page.getByText("No storage policies here.")).toBeVisible();
   const box = page.getByLabel("Search storage policies");

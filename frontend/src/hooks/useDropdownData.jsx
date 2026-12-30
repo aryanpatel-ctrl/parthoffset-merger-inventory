@@ -585,6 +585,22 @@ export const fetchCachedDropdown = async (endpoint, params = { status: 1, limit:
 };
 
 /**
+ * A list endpoint's own answer (not its dropdown's), kept like the dropdowns: fresh for 5 minutes, dropped when a master
+ * is saved. For a form that opens often and reads the same short lists each time. Throws as apiClient.get does
+ * @returns {Promise<Object>} raw API response
+ */
+export const fetchCachedList = (endpoint, params = {}) => {
+  const query = sortedQueryString(cleanParams(params));
+  return queryClient.fetchQuery({
+    queryKey: qk.dropdown.request(endpoint, query),
+    queryFn: () => apiClient.get(query ? `${endpoint}?${query}` : endpoint),
+    staleTime: CACHE_TTL,
+    meta: { silent: true },
+    retry: false,
+  });
+};
+
+/**
  * Convenience hook for common dropdowns
  * @param {Array} keys - Array of dropdown keys from DROPDOWN_CONFIGS
  * @param {Object} overrides - Override specific configs

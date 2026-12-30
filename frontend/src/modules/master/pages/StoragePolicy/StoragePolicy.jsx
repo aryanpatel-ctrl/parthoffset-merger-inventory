@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Helmet } from "react-helmet";
 import {
   Box, Checkbox, FormControl, HStack, Input, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay,
@@ -9,6 +9,7 @@ import SectionLayout from "../../../../Admin/layouts/SectionLayout";
 import { CustomButton, CustomFormLabel, CustomSelect } from "../../../../shared/components/forms";
 import apiClient from "../../../../api/client";
 import { useCustomToast } from "../../../../hooks/useCustomToast";
+import { useDebounce } from "../../../../hooks/useDebounce";
 import { usePermission } from "../../../../hooks/usePermission";
 import { useRemoteSearch, mergeById } from "../../../../hooks/useRemoteSearch";
 import useInventoryEnums from "../../../inventory/hooks/useInventoryEnums";
@@ -48,21 +49,26 @@ export default function StoragePolicy() {
   const { found: foundItems, search: searchItems } = useRemoteSearch("/inventory/planning-policies/items", useMemo(() => ({ itemType: form?.itemType }), [form?.itemType]));
   const fixed = !!form?.id;
 
+  // Asked once the typing stops, and only the last question's answer is shown: an earlier one may come back after it
+  const asked = useDebounce(search.trim(), 300);
+  const lastLoad = useRef(0);
   const load = useCallback(async () => {
+    const mine = ++lastLoad.current;
     try {
-      const query = search.trim() ? `?${new URLSearchParams({ search: search.trim() }).toString()}` : "";
+      const query = asked ? `?${new URLSearchParams({ search: asked }).toString()}` : "";
       const res = await apiClient.get(`${PATH}${query}`);
+      if (mine !== lastLoad.current) return;
       setRows(res.data.data);
       setPlants(res.data.plants);
       setLocations(res.data.locations);
       // The floor items below their floor Min (and what a top-up would move): shown above the policies
       const short = await apiClient.get(`${PATH}/floor-top-up`).catch(() => null);
-      setFloorShort(short?.data?.data || []);
+      if (mine === lastLoad.current) setFloorShort(short?.data?.data || []);
     } catch (err) {
-      showError("Error", err.response?.data?.message || err.message || "Could not load the storage policies");
+      if (mine === lastLoad.current) showError("Error", err.response?.data?.message || err.message || "Could not load the storage policies");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [search]);
+  }, [asked]);
 
   useEffect(() => { load(); }, [load]);
 

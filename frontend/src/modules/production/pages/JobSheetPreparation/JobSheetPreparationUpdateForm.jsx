@@ -1,7 +1,7 @@
 import _ from "../../../../utils/lodashLite";
 import { coatingNeedsPlate } from "../../../../shared/processOptionRules";
 import { processFormOf } from "../../../../shared/categoryRules";
-import { fetchCachedDropdown } from "../../../../hooks/useDropdownData";
+import { fetchCachedDropdown, fetchCachedList } from "../../../../hooks/useDropdownData";
 import { jobSheetService } from "../../../../api/services";
 import apiClient from "../../../../api/client";
 import { useFormState } from "../../../../hooks/useFormState.jsx";
@@ -45,6 +45,7 @@ import {
   VStack,
   Tooltip,
   Badge,
+  Skeleton,
 } from "@chakra-ui/react";
 import { DeleteIcon } from "@chakra-ui/icons";
 import CustomFormLabel from "../../../../shared/components/forms/CustomFormLabel";
@@ -130,6 +131,53 @@ const pendingTextOf = (item, parentDetail = null) => {
   const pQty = Number(item?.pendingQty ?? item?.remainingPendingQty ?? 0);
   return { oQty, text: pQty > 0 && pQty < oQty ? `(${pQty.toLocaleString()} Pending)` : null };
 };
+
+/** A saved sheet with its ArtWorks, bookings, inks and coatings */
+const sheetUrl = (docId) => {
+  const fullPopulate = encodeURIComponent(JSON.stringify([
+    {
+      path: 'artWork',
+      status: 'all',
+      populate: [
+        {
+          path: 'salesOrderBookingId',
+          status: 'all',
+          populate: [
+            { path: 'client', status: 'all' },
+            { path: 'product', status: 'all' },
+            { path: 'paperType', status: 'all' },
+            { path: 'frontCoating', status: 'all' },
+            { path: 'backCoating', status: 'all' },
+            { path: 'printingFrontSide.pantoneInkCodes', status: 'all' },
+            { path: 'printingBackSide.pantoneInkCodes', status: 'all' },
+            { path: 'orderReceivedId', status: 'all' }
+          ]
+        },
+        { path: 'product', status: 'all' },
+        { path: 'client', status: 'all' },
+        { path: 'paperType', status: 'all' },
+        { path: 'category', status: 'all' }
+      ]
+    },
+    { path: 'artWorkDetails.frontPantoneInkCode', status: 'all' },
+    { path: 'artWorkDetails.backPantoneInkCode', status: 'all' },
+    { path: 'artWorkDetails.frontCoating', status: 'all' },
+    { path: 'artWorkDetails.backCoating', status: 'all' }
+  ]));
+  return `/job-sheet-preparation/${docId}?join=category,paperType,paperTypes,artWork,createdBy&populate=${fullPopulate}&status=all`;
+};
+
+/** The form while its saved sheet is read: its fields and its table, where they will be */
+const SheetLoading = () => (
+  <Box pt={2} aria-busy="true" aria-label="Reading the Job Sheet" data-testid="job-sheet-loading">
+    <SimpleGrid columns={{ base: 1, sm: 2, md: 3, lg: 5 }} spacing={5}>
+      {Array.from({ length: 10 }, (_v, i) => <Box key={i}><Skeleton h="12px" w="90px" mb={2} /><Skeleton h="24px" borderRadius="md" /></Box>)}
+    </SimpleGrid>
+    <Skeleton h="60px" w="80px" mt={8} borderRadius="md" />
+    <Skeleton h="38px" mt={8} />
+    {[0, 1, 2].map((i) => <Skeleton key={i} h="28px" mt={2} />)}
+  </Box>
+);
 
 export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly = false, onClose }) {
   const { permission } = useUser();
@@ -602,9 +650,23 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
     return false;
   }, [jobSheetPreparation, artWorkDetails]);
 
+  // The sheet itself is asked first, before the lists below: live answers six requests at a time, so asked last it waited
+  // behind them. The form is shown once it is here
+  const sheetAskedRef = useRef(null);
+  const [sheetShown, setSheetShown] = useState(!id);
+  const [sheetError, setSheetError] = useState("");
+  useEffect(() => {
+    setSheetShown(!id);
+    setSheetError("");
+    if (!id) return;
+    const answer = apiClient.get(sheetUrl(id));
+    answer.catch(() => {}); // said where it is awaited (useFormData below)
+    sheetAskedRef.current = { id, answer };
+  }, [id]);
+
   // The machines that print: the job's press is chosen here
   useEffect(() => {
-    apiClient.get("/machine?status=1&limit=200&withOutside=1").then((res) => {
+    fetchCachedList("/machine", { status: 1, limit: 200, withOutside: 1 }).then((res) => {
       const rows = res?.data?.data ?? res?.data ?? [];
       setPresses(rows.filter((m) => (m.operationKinds || []).includes("printing")).map((m) => m.machineName).filter(Boolean));
     }).catch(() => setPresses([]));
@@ -614,7 +676,7 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
     const getAllCategory = async () => {
 
       try {
-        const response = await apiClient.get("/category?limit=500");
+        const response = await fetchCachedList("/category", { limit: 500 });
         if (response.status) {
           const respData = response?.data?.data?.data || response?.data?.data || response?.data || [];
           const uniqueCategories = [];
@@ -661,7 +723,7 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
 
     const getAllPaperType = async () => {
       try {
-        const response = await apiClient.get("/paper-type?limit=1000");
+        const response = await fetchCachedList("/paper-type", { limit: 1000 });
         if (response.status) {
           const respData = response?.data?.data?.data || response?.data?.data || response?.data || [];
           // The Paper Type master's rows as they are, one option each (a misspelt or doubled row is fixed in the master)
@@ -688,9 +750,9 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
         const [inkResponse, laminationResponse, pestingResponse, coatingResponse] = await Promise.all([
           // Every ink (over 3,000) from the dropdown list cached for every form, not downloaded again on each open (C2)
           fetchCachedDropdown("/ink-and-chemical", { status: "all" }).then((rows) => ({ status: true, data: rows })),
-          apiClient.get("/lamination?status=all&limit=1000"),
-          apiClient.get("/pesting?status=all&limit=1000"),
-          apiClient.get("/coating?status=all&limit=1000"),
+          fetchCachedList("/lamination", { status: "all", limit: 1000 }),
+          fetchCachedList("/pesting", { status: "all", limit: 1000 }),
+          fetchCachedList("/coating", { status: "all", limit: 1000 }),
         ]);
         if (inkResponse.status) {
           const allInksData = inkResponse?.data?.data?.data || inkResponse?.data?.data || inkResponse?.data || [];
@@ -888,42 +950,15 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
 
 
   // Centralized data fetching using useFormData hook
-  useFormData({
+  const { refetch: readSheetAgain } = useFormData({
     id,
     fetchFn: (docId) => {
-      const fullPopulate = encodeURIComponent(JSON.stringify([
-        {
-          path: 'artWork',
-          status: 'all',
-          populate: [
-            {
-              path: 'salesOrderBookingId',
-              status: 'all',
-              populate: [
-                { path: 'client', status: 'all' },
-                { path: 'product', status: 'all' },
-                { path: 'paperType', status: 'all' },
-                { path: 'frontCoating', status: 'all' },
-                { path: 'backCoating', status: 'all' },
-                { path: 'printingFrontSide.pantoneInkCodes', status: 'all' },
-                { path: 'printingBackSide.pantoneInkCodes', status: 'all' },
-                { path: 'orderReceivedId', status: 'all' }
-              ]
-            },
-            { path: 'product', status: 'all' },
-            { path: 'client', status: 'all' },
-            { path: 'paperType', status: 'all' },
-            { path: 'category', status: 'all' }
-          ]
-        },
-        { path: 'artWorkDetails.frontPantoneInkCode', status: 'all' },
-        { path: 'artWorkDetails.backPantoneInkCode', status: 'all' },
-        { path: 'artWorkDetails.frontCoating', status: 'all' },
-        { path: 'artWorkDetails.backCoating', status: 'all' }
-      ]));
-
-      return apiClient.get(`/job-sheet-preparation/${docId}?join=category,paperType,paperTypes,artWork,createdBy&populate=${fullPopulate}&status=all`);
+      const asked = sheetAskedRef.current;
+      sheetAskedRef.current = null; // used once: read again, it is asked again
+      return asked?.id === docId ? asked.answer : apiClient.get(sheetUrl(docId));
     },
+    onSuccess: () => setSheetShown(true),
+    onError: (message) => setSheetError(message),
     setFormData: (data) => {
       // Pre-calculate jobSheetQuantity to avoid triggering isDirty on load
       const calculatedQty = printingSheetsOf(data.artWorkDetails);
@@ -2633,6 +2668,20 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
     if (status !== "complete") return false;
     return !isAllArtworkReady || isApprovalPending;
   }, [isReadOnly, jobSheetPreparation?.jobSheetStatus, isAllArtworkReady, isApprovalPending]);
+
+  // Never an empty form that looks ready while the saved sheet is on its way, or when it could not be read
+  if (id && !sheetShown) {
+    return (
+      <FormLayout>
+        {sheetError ? (
+          <Flex align="center" gap={3} py={6} data-testid="job-sheet-not-read">
+            <Text fontSize="sm" color="red.600">{sheetError}</Text>
+            <CustomButton onClick={() => { setSheetError(""); readSheetAgain(); }} style={{ height: "1.5rem", fontSize: "0.75rem" }}>Try again</CustomButton>
+          </Flex>
+        ) : <SheetLoading />}
+      </FormLayout>
+    );
+  }
 
   return (
     <>

@@ -69,3 +69,29 @@ test("Job Sheet Quantity: the sheets its row needs, worked out on the page, neve
   await ups.fill("5");
   await expect(qty).toHaveValue("2000");
 });
+
+test("a saved Job Sheet: never an empty form while it is read; not read, it says so and Try again reads it", async ({ page, api, seed }) => {
+  const m = await seed.seedOrderMasters();
+  const t = `JL${Date.now() % 100000}`;
+  const sheet = await sheetOf(api, m, [{ ...(await orderToArtWork(api, m, `${t}A`, 10000)), ups: 4 }], "");
+  const saved = page.getByRole("button", { name: "Update Job Sheet Preparation" });
+  let answer = "wait";
+  let letGo;
+  const held = new Promise((r) => { letGo = r; });
+  await page.route(new RegExp(`/job-sheet-preparation/${idOf(sheet)}\\?`), async (route) => {
+    if (answer === "wait") await held;
+    if (answer === "fail") return route.fulfill({ status: 422, contentType: "application/json", body: JSON.stringify({ status: false, message: "The Job Sheet could not be read" }) });
+    return route.continue();
+  });
+  await page.goto(`/admin/job-sheet-preparation/update/${idOf(sheet)}`);
+  await expect(page.getByTestId("job-sheet-loading")).toBeVisible({ timeout: 30_000 });
+  await expect(saved).toHaveCount(0);
+  answer = "fail";
+  letGo();
+  await expect(page.getByTestId("job-sheet-not-read")).toContainText("The Job Sheet could not be read");
+  await expect(saved).toHaveCount(0);
+  answer = "send";
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByPlaceholder("From UPS and production")).toHaveValue("2500");
+  await expect(saved).toBeVisible();
+});

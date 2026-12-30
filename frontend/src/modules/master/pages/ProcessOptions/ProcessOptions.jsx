@@ -6,6 +6,7 @@ import {
 } from "@chakra-ui/react";
 import apiClient from "../../../../api/client";
 import { useCustomToast } from "../../../../hooks/useCustomToast";
+import { invalidateDropdown } from "../../../../hooks/useDropdownData";
 import { usePermission } from "../../../../hooks/usePermission";
 import { CustomButton, CustomFormLabel, CustomMultiSelect } from "../../../../shared/components/forms";
 import { StatusBadge, StatusTabs } from "../../../../shared/list/StatusParts";
@@ -93,6 +94,7 @@ export default function ProcessOptions() {
       };
       if (form.id) await apiClient.put(`${k.path}/${form.id}`, body);
       else await apiClient.post(k.path, body);
+      invalidateDropdown(k.path); // the forms keep these lists for 5 minutes: the next one opened shows the change
       showSuccess("Saved", `${k.label} ${form.name.trim()} is saved.`);
       setForm(null);
       load();
@@ -106,6 +108,7 @@ export default function ProcessOptions() {
   const setStatus = async (row, status, reason) => {
     try {
       await apiClient.put(`${k.path}/${idOf(row)}`, { status, ...(reason ? { reason } : {}) });
+      invalidateDropdown(k.path);
       showSuccess(status === 1 ? "Made active" : "Made inactive", status === 1 ? `${row.name} is offered on orders again.` : `${row.name} is no longer offered on new orders.`);
       load();
     } catch (err) {
