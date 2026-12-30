@@ -581,6 +581,15 @@ export class ItemsService {
     return paged(rows, total, paging);
   }
 
+  /** The ids a picker offers: the same rows in the same order as the list above (no templates), read at once and not page by page */
+  async pickerIds(ctx: Ctx, query: { type: string; status?: string; limit: number }): Promise<string[]> {
+    const rows = await ctx.tx.select({ id: items.id }).from(items).where(and(
+      eq(items.itemType, itemTypeOf(query.type)), eq(items.hasVariants, false),
+      query.status === 'all' ? undefined : eq(items.status, query.status === '0' ? 0 : 1),
+    )).orderBy(asc(items.name), asc(items.code)).limit(query.limit);
+    return rows.map((r) => r.id);
+  }
+
   /**
    * A quantity in one of the item's units, in its stock unit (5 Ream → 2500 Sheets): by the item's own conversion, else
    * by the company's (Master › Unit Conversions: 500 g of an ink kept in Kg → 0.5 Kg; ERPNext: UOM Conversion Factor)

@@ -122,9 +122,5 @@ export const itemDropdown = async (ctx: Ctx, svc: ItemsService, query: Row, type
   }
   const words = searchWords(query.search, type === 'paper' ? ['gsm'] : []);
   if (words.length) return itemsOut(ctx, await searchItemIds(ctx, type, words, { status, limit }), map);
-  const page = await collectPages({ page: 1, limit }, async (p, l) => {
-    const got = await svc.list(ctx, { type, status, page: String(p), limit: String(l) });
-    return { data: got.data.map((r) => r.id), pagination: got.pagination };
-  });
-  return itemsOut(ctx, page.data, map);
+  return itemsOut(ctx, await svc.pickerIds(ctx, { type, status, limit }), map);
 };

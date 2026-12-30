@@ -178,8 +178,8 @@ export class CompatMrController {
     return oldRfqPlan(mr, { packs: await this.packsOf(ctx, mr), buyUnits: await this.buyUnitsOf(ctx, mr), purchaseUoms: await this.purchaseUomsOf(ctx, mr), itemTypes: await this.itemTypesOf(ctx, mr), figures, projected, personOf: await this.personsOf(ctx, mr, []), rfqs });
   }
 
-  /** A list page of MRs (the platform's list, each row read in full as the current app's list rows are) */
-  private async page(ctx: Ctx, who: Principal, query: Record<string, unknown>, platformQuery: Record<string, string | undefined>) {
+  /** A list page of MRs (the platform's list, each row read in full as the current app's list rows are); buying: with its RFQs and what is left to buy */
+  private async page(ctx: Ctx, who: Principal, query: Record<string, unknown>, platformQuery: Record<string, string | undefined>, { buying = true } = {}) {
     const q = oldListQuery(query);
     // Drafts deleted (their deletion flag) are not in the current app's lists
     const listQuery = { ...mrListQuery(q, platformQuery), deleted: 'exclude', allKinds: platformQuery.allKinds, kinds: platformQuery.kinds };
@@ -188,8 +188,8 @@ export class CompatMrController {
     const rows = [];
     for (const row of got.data) {
       const mr = await this.mrs.get(ctx, row.id);
-      const old = await this.old(ctx, mr, { figures: mr.status === 'approved' });
-      if (old.approvedAt) {
+      const old = await this.old(ctx, mr, { figures: buying && mr.status === 'approved' });
+      if (buying && old.approvedAt) {
         const plan = mr.status === 'approved' ? await this.planOf(ctx, mr) : null;
         const all = await this.buyingDocsOf(ctx, mr.id, 'rfq');
         const open = all.filter((r) => r.status !== 'cancelled').reverse();
@@ -296,11 +296,11 @@ export class CompatMrController {
     return oldOk('Review queue retrieved successfully', await read(this.db, who, (ctx) => this.page(ctx, who, query, { reviewStatus: tab, kinds: 'review' })));
   }
 
-  /** Approved MRs (the Material Issue form's dropdown) */
+  /** Approved MRs (the Material Issue form's dropdown: the numbers and quantities; the chosen one is read in full, with its live stock) */
   @Get('approved')
   @RequirePermission(MR_READERS)
   async approved(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
-    return oldOk('Approved MRs retrieved successfully', await read(this.db, who, (ctx) => this.page(ctx, who, { ...query, filter: undefined }, { status: 'approved', allKinds: 'yes' })));
+    return oldOk('Approved MRs retrieved successfully', await read(this.db, who, (ctx) => this.page(ctx, who, { ...query, filter: undefined }, { status: 'approved', allKinds: 'yes' }, { buying: false })));
   }
 
   /** Approved MRs with something still to buy (the plan's "To RFQ"), most urgent first, then the earliest Required by */

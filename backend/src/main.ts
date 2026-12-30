@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
+import compression from 'compression';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { NextFunction, Request, Response } from 'express';
 import { AppModule } from './app.module';
@@ -41,6 +42,9 @@ export const createApp = async (env = loadEnv()) => {
   app.useBodyParser('json', { limit: env.BODY_LIMIT });
   app.useBodyParser('urlencoded', { limit: env.BODY_LIMIT, extended: true });
   app.use(securityHeaders);
+  // Long answers go out compressed (a list of 3,200 inks: 2.6 MB → 0.07 MB), so a slow line shows them quickly; files
+  // that are compressed already (PDF, Excel, pictures) and short answers go as they are
+  app.use(compression({ threshold: 2048 }));
   app.use(apiVersion);
   // Each request's own store (the impersonating administrator, for the change log), before any route
   app.use(requestScope);

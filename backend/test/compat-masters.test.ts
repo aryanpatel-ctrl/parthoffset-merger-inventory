@@ -247,6 +247,11 @@ describe('paper and ink & chemical (the item master)', () => {
     expect((await as(admin).put(`/ink-and-chemical/${ink}`, { stockSection: 'floor' })).body.data.stockSection).toBe('floor');
     const list = (await as(admin).get('/ink-and-chemical?status=1&limit=20000')).body.data;
     expect(list.pagination).toMatchObject({ total: 1, limit: 20000 });
+    // The whole picker list, read at once: the list's rows in the list's order (by name)
+    const picker = (await as(admin).get('/ink-and-chemical/dropdown')).body.data.map((i: { _id: string }) => i._id);
+    expect(picker).toContain(ink);
+    expect(picker).toEqual((list.data ?? list).map((i: { _id: string }) => i._id));
+    expect((await as(admin).get('/ink-and-chemical/dropdown?limit=1')).body.data.map((i: { _id: string }) => i._id)).toEqual(picker.slice(0, 1));
     expect((await as(admin).get('/ink-and-chemical/dropdown?search=cyan%20premium&limit=20')).body.data.map((i: { _id: string }) => i._id)).toEqual([ink]);
     expect((await as(admin).get('/ink-and-chemical/?filter=' + encodeURIComponent(JSON.stringify({ _id: { $in: [ink] } })) + '&status=all')).body.data.data.map((i: { _id: string }) => i._id)).toEqual([ink]);
     const edit = await as(admin).put(`/ink-and-chemical/${ink}`, { density: '1.2', itemCode: 'INK001' });

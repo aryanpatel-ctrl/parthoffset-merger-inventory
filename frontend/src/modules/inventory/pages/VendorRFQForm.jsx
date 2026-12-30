@@ -162,23 +162,11 @@ export default function VendorRFQForm() {
 
   // Fetch dropdowns using centralized hook with caching
   // Note: Suppliers are NOT fetched here - they are fetched separately based on item types
-  const { data: dropdowns, loading: dropdownsLoading } = useMultipleDropdowns({
-    materialRequisitions: {
-      endpoint: "/inventory/material-requisition",
-      params: {
-        status: "all",
-        limit: 500,
-        // Purchasing starts after the review decision: approved MRs that are not fully issued
-        filter: JSON.stringify({ mrStatus: { $in: ["approved", "partially_fulfilled"] }, approvedAt: { $ne: null } }),
-      },
-    },
-  });
   const { data: freshDropdowns, loading: readyMRsLoading } = useMultipleDropdowns(
     { readyMRs: { endpoint: "/inventory/rfq/ready-for-rfq", params: { limit: 200 } } },
-    { useCache: false }
+    { useCache: false, enabled: isCreateMode }
   );
 
-  const { materialRequisitions = [] } = dropdowns;
   const { readyMRs = [] } = freshDropdowns;
   // Suppliers state - fetched separately based on item types
   const [suppliers, setSuppliers] = useState([]);
@@ -252,13 +240,13 @@ export default function VendorRFQForm() {
       || "MR";
   };
 
-  // MR picker: MRs that still need an RFQ (create) or approved MRs (edit/view), plus the selected MR
+  // MR picker: a new RFQ offers the MRs that still need one; a draft's own MR is fixed (its number comes with the RFQ)
   const mrPickerOptions = useMemo(() => {
-    const list = isCreateMode ? readyMRs : materialRequisitions;
+    const list = readyMRs;
     const selectedId = formData?.materialRequisition;
     if (!selectedId || list.some((mr) => mr._id === selectedId)) return list;
     return [...list, { _id: selectedId, requisitionNo: formData.materialRequisitionNo || "Selected MR" }];
-  }, [isCreateMode, readyMRs, materialRequisitions, formData?.materialRequisition, formData?.materialRequisitionNo]);
+  }, [readyMRs, formData?.materialRequisition, formData?.materialRequisitionNo]);
 
 
   // The item types on the RFQ as one stable string ("ink,paper"): editing a quantity changes
@@ -418,7 +406,7 @@ export default function VendorRFQForm() {
     const params = new URLSearchParams(location.search);
     const ids = [params.get("mrId"), ...(params.get("mrIds") || "").split(",")].map((v) => (v || "").trim()).filter(Boolean);
     const [first, ...rest] = [...new Set(ids)];
-    if (first && !id && formData.materialRequisition !== first && !dropdownsLoading) {
+    if (first && !id && formData.materialRequisition !== first) {
       (async () => {
         // ?itemType= (Vendor RFQ list, "Create RFQ ▸ Paper"): only that type's lines
         const loaded = await handleMRChange(first, params.get("itemType") || "");
@@ -428,7 +416,7 @@ export default function VendorRFQForm() {
         }
       })();
     }
-  }, [location.search, id, dropdownsLoading]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [location.search, id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Load the MR's RFQ plan: only quantities that still need an RFQ (stock, earlier RFQs and POs excluded), and only
   // of one item type (one RFQ per type: preferredType, else the MR's first type still to request)
@@ -721,7 +709,7 @@ export default function VendorRFQForm() {
                   }
                 }}
                 isReadOnly={isEditMode}
-                isLoading={isCreateMode ? readyMRsLoading : dropdownsLoading}
+                isLoading={isCreateMode && readyMRsLoading}
               >
                 {mrPickerOptions.map((mr) => (
                   <option key={mr._id} value={mr._id}>

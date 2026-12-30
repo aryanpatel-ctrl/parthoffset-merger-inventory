@@ -125,3 +125,13 @@ test('a document id that is not a uuid, or not found: clear refusals', async () 
   const missing = await http().get('/admin/documents/00000000-0000-4000-8000-000000000000/flow').set('Authorization', `Bearer ${admin}`);
   expect([missing.status, missing.body]).toEqual([404, { status: false, message: 'Document not found' }]);
 });
+
+test('long answers go out compressed when the browser takes it, the same content as without; a short one goes as it is', async () => {
+  const ask = (path: string, encoding: string) => http().get(path).set('Authorization', `Bearer ${admin}`).set('Accept-Encoding', encoding);
+  const plain = await ask('/compat/admin/permission/all', 'identity');
+  const zipped = await ask('/compat/admin/permission/all', 'gzip');
+  expect(plain.headers['content-encoding']).toBeUndefined();
+  expect(zipped.headers['content-encoding']).toBe('gzip');
+  expect(zipped.body).toEqual(plain.body);
+  expect((await ask('/admin/org/structure', 'gzip')).headers['content-encoding']).toBeUndefined();
+});
