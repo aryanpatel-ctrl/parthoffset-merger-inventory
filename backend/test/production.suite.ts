@@ -1021,6 +1021,19 @@ describe('coating and lamination worked out like the ink, from the PDF\'s master
     expect(panel.rows.find((r: { what: string }) => r.what === 'glue').how).toContain('× 13.5 g/m² wet glue ÷ 1000');
     expect(panel.notes).toContain('Golden calc (back): no row of Master › Coating & Lamination is for it, so nothing is worked out for it');
   });
+
+  test('a coating the factory calls "No" (93 real bookings) asks no coating step and no material; the booking keeps it', async () => {
+    const no = await inT(async (ctx) => (await app.get(ProcessOptionsService).create(ctx, { kind: 'coating', name: 'No' })).id);
+    const o = await order({}, { processSide: 'front', front: { colors: { c: true, k: true }, coatingIds: [no] } });
+    const panel = (await http().post('/compat/admin/job-sheet-preparation/finish-calculate').set(as('planner'))
+      .send({ sobNos: [o.sob.number], sheets: 1000, wastage: 100, paperItemId: legacyId(t.paper), paperCut: 1 }).expect(200)).body.data;
+    expect([panel.lines, panel.notes]).toEqual([[], []]);
+    const sheet = await plan([{ artworkId: o.aw, ups: 4, productionQty: o.order.quantity }]);
+    const asked = (await inT((ctx) => app.get(JobSheetService).askedOperations(ctx, sheet.id))).map((x) => x.operation);
+    expect(asked).toContain('printing');
+    expect(asked).not.toContain('coating');
+    expect((await inT((ctx) => app.get(SobService).get(ctx, o.sob.id))).front?.coatingIds).toEqual([no]);
+  });
 });
 
 // Step 1 of the manufacturing rebuild (owner 2026-12-24, backend/docs/manufacturing-plan-2026-12-24.md): the Job Plan

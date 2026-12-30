@@ -4,6 +4,7 @@ import type { Ctx } from '../../db/db.service';
 import { items } from '../../db/schema';
 import { ItemsService } from '../masters/items.service';
 import { sidesOf } from '../masters/domain/operations';
+import { withoutNoFinish } from '../masters/process-option-views';
 import { FinishStandardsService } from '../masters/finish-standards.service';
 import { ProcessOptionsService } from '../masters/process-options.service';
 import { SettingsService } from '../../core/settings/settings.service';
@@ -48,7 +49,8 @@ export class FinishCalculatorService {
     private readonly settings: SettingsService,
   ) {}
 
-  async plan(ctx: Ctx, input: FinishInput) {
+  async plan(ctx: Ctx, given: FinishInput) {
+    const input = { ...given, sobs: await withoutNoFinish(ctx, given.sobs) };
     const empty = { rows: [], lines: [], notes: [] as string[], uncoated: null as boolean | null, sheetSqm: null as number | null };
     const asked = new Set(input.sobs.flatMap((s) => sidesOf(s.processSide).flatMap((side) => [...(s[side]?.coatingIds ?? []), ...(s[side]?.laminationIds ?? [])])));
     if (!asked.size || input.sheets <= 0) return empty;

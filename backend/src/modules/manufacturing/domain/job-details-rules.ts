@@ -1,4 +1,5 @@
 import type { PrintSide } from '../../../db/schema';
+import { saysNone } from '../../masters/domain/process-option-rules';
 
 /**
  * What a job is made of, as the old Job Card showed it (owner 2026-12-26: its good parts come into the Job Plan and go
@@ -35,14 +36,14 @@ export const sideDetails = (side: Partial<PrintSide> | null | undefined, options
   const named = namesOf(side?.pantoneInkIds, inks);
   const pantones = named.length ? named : side?.colors?.pantone ? ['Pantone (ink not named)'] : [];
   const optionNames = new Map([...options].map(([id, o]) => [id, o.name]));
-  const coatings = namesOf(side?.coatingIds, optionNames);
-  const laminations = namesOf(side?.laminationIds, optionNames);
+  const coatings = namesOf(side?.coatingIds, optionNames).filter((n) => !saysNone(n));
+  const laminations = namesOf(side?.laminationIds, optionNames).filter((n) => !saysNone(n));
   const foils = side?.foils ? (side.foilsDetails?.length ? side.foilsDetails : ['Yes']) : [];
   const colourCount = colours.length + pantones.length;
   return {
     used: colourCount > 0 || coatings.length > 0 || laminations.length > 0 || foils.length > 0 || !!side?.spotUv,
     colours, pantones, colourCount, printingPlates: colourCount, coatings,
-    coatingPlates: (side?.coatingIds ?? []).filter((id) => options.get(id)?.needsPlate).length,
+    coatingPlates: (side?.coatingIds ?? []).filter((id) => options.get(id)?.needsPlate && !saysNone(options.get(id)?.name ?? '')).length,
     laminations, foils, spotUv: !!side?.spotUv, pages: side?.pages ?? null,
   };
 };

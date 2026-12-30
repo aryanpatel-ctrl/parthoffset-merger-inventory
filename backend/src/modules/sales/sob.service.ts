@@ -21,7 +21,7 @@ import { categories, changeLog, clients, documents, items, ordersReceived, paper
 import type { PrintSide } from '../../db/schema/sales';
 import { optionalText } from '../../common/fields';
 import { ProcessOptionsService } from '../masters/process-options.service';
-import { optionNamesById } from '../masters/process-option-views';
+import { optionNamesById, withoutNoFinish } from '../masters/process-option-views';
 import { inScope, DataScope } from '../../core/authz/data-scope';
 import { BOARD_DIRECTIONS, emptySide, PROCESS_SIDES, PrintSideInput, printSideOf, prints, revisionLabel } from './domain/order-rules';
 import { OrderFlowHooks, SOB } from './order-flow-hooks';
@@ -349,7 +349,7 @@ export class SobService {
   private async offAsked(ctx: Ctx, sob: { id: string; number: unknown; processSide: string | null; front: unknown; back: unknown }) {
     const kinds = await this.opTypes.catalogue(ctx);
     const process = { sobId: sob.id, sobNumber: String(sob.number ?? ''), processSide: sob.processSide, front: sob.front as never, back: sob.back as never, finishing: sob as unknown as Record<string, unknown> };
-    return operationsAsked({ paperCut: 1, sobs: [process] }, kinds).off;
+    return operationsAsked({ paperCut: 1, sobs: await withoutNoFinish(ctx, [process]) }, kinds).off;
   }
 
   async submit(ctx: Ctx, id: string) {

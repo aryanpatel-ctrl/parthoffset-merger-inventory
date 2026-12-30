@@ -22,6 +22,7 @@ import { dateOf, idOf, optionalText } from '../../common/fields';
 import { DEFAULT_TIME_ZONE, localToday } from '../../common/local-dates';
 import { ItemsService } from '../masters/items.service';
 import { operationsAsked } from '../masters/domain/operations';
+import { withoutNoFinish } from '../masters/process-option-views';
 import { MachinesService } from '../masters/machines.service';
 import { inScope, DataScope } from '../../core/authz/data-scope';
 import { QuantityChange } from '../sales/order-flow-hooks';
@@ -670,14 +671,14 @@ export class JobSheetService {
       const sob = await this.sobs.get(ctx, sobId);
       sobs.push({ sobId, sobNumber: sob.number as string, processSide: sob.processSide, front: sob.front, back: sob.back, finishing: sob as unknown as Record<string, unknown> });
     }
-    return operationsAsked({ paperCut: h.paperCut, sobs }, kinds).operations;
+    return operationsAsked({ paperCut: h.paperCut, sobs: await withoutNoFinish(ctx, sobs) }, kinds).operations;
   }
 
   /** The operations a row's SOB asks, from its process */
   private async askedBy(ctx: Ctx, sobId: string) {
     const kinds = await this.opTypes.catalogue(ctx);
     const sob = await this.sobs.get(ctx, sobId);
-    const process = { paperCut: 1, sobs: [{ sobId, sobNumber: sob.number as string, processSide: sob.processSide, front: sob.front, back: sob.back, finishing: sob as unknown as Record<string, unknown> }] };
+    const process = { paperCut: 1, sobs: await withoutNoFinish(ctx, [{ sobId, sobNumber: sob.number as string, processSide: sob.processSide, front: sob.front, back: sob.back, finishing: sob as unknown as Record<string, unknown> }]) };
     return operationsAsked(process, kinds).operations.map((o) => o.operation);
   }
 

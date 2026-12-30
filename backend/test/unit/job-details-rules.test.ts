@@ -1,6 +1,7 @@
 /** The job's details on the Job Plan and the steps after it (owner 2026-12-26: the good parts of the old Job Card) */
 import { describe, expect, test } from 'vitest';
 import { cmOf, colourWords, operationFacts, OperationSource, overallOf, percentOf, sideDetails } from '../../src/modules/manufacturing/domain/job-details-rules';
+import { saysNone } from '../../src/modules/masters/domain/process-option-rules';
 
 const options = new Map([['drip', { name: 'Drip Off', needsPlate: true }], ['gloss', { name: 'Gloss Varnish', needsPlate: false }], ['matt', { name: 'Matt', needsPlate: false }]]);
 const inks = new Map([['p485', 'Pantone 485 C']]);
@@ -11,6 +12,12 @@ describe('one side of the job', () => {
     const s = sideDetails({ colors, pantoneInkIds: ['p485'], coatingIds: ['drip', 'gloss'], laminationIds: ['matt'], foils: true, foilsDetails: [] }, options, inks);
     expect(s).toMatchObject({ used: true, colourCount: 5, printingPlates: 5, coatings: ['Drip Off', 'Gloss Varnish'], coatingPlates: 1, laminations: ['Matt'], foils: ['Yes'], spotUv: false });
     expect(colourWords(s)).toBe('5 (C M Y K + Pantone 485 C)');
+  });
+  test('a coating the master calls "No" is no coating: not shown, no plate, the side not used for it', () => {
+    const none = new Map([['no', { name: 'No', needsPlate: true }]]);
+    expect(sideDetails({ coatingIds: ['no'] }, none, inks)).toMatchObject({ used: false, coatings: [], coatingPlates: 0 });
+    expect(['No', ' none ', 'NA', 'n/a', 'Nil', '-'].every(saysNone)).toBe(true);
+    expect(['Gloss', 'Nova Matt', 'No. 5 Varnish'].some(saysNone)).toBe(false);
   });
   test('a Pantone not named still prints; an option gone from the master says so; nothing asked is not used', () => {
     expect(sideDetails({ colors }, options, inks).pantones).toEqual(['Pantone (ink not named)']);

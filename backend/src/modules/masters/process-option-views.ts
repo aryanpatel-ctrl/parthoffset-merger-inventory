@@ -5,6 +5,7 @@ import { processOptions } from '../../db/schema';
 import { NVZ_AREAS, PREPRESS_CHECKS } from '../artwork/domain/artwork-rules';
 import { BOX_STYLES, LABEL_TYPES } from '../sales/domain/order-rules';
 import { PROCESS_OPTION_KINDS, ProcessOptionKind } from './process-options.service';
+import { saysNone } from './domain/process-option-rules';
 
 /** The kinds that were lists in the code: the list a company starts with (as the Reasons master's listed kinds) */
 export const STARTING_OPTIONS: Partial<Record<ProcessOptionKind, readonly string[]>> = { box_style: BOX_STYLES, nvz: NVZ_AREAS, label_type: LABEL_TYPES };
@@ -76,4 +77,23 @@ export const optionNamesById = async (ctx: Ctx, ids: readonly (string | null | u
   if (!wanted.length) return new Map();
   const rows = await ctx.tx.select({ id: processOptions.id, name: processOptions.name }).from(processOptions).where(inArray(processOptions.id, wanted));
   return new Map(rows.map((r) => [r.id, r.name]));
+};
+
+interface Finishes { coatingIds?: string[] | null; laminationIds?: string[] | null }
+
+/**
+ * The same SOBs without the coatings and laminations that say there is none (the factory's list has a coating named
+ * "No"): such a choice asks no process, no material and no plate. The SOB itself keeps and shows what was chosen
+ */
+export const withoutNoFinish = async <T extends { front?: unknown; back?: unknown }>(ctx: Ctx, sobs: T[]): Promise<T[]> => {
+  const sideIds = (v: unknown) => { const s = (v ?? {}) as Finishes; return [...(s.coatingIds ?? []), ...(s.laminationIds ?? [])]; };
+  const names = await optionNamesById(ctx, sobs.flatMap((s) => [...sideIds(s.front), ...sideIds(s.back)]));
+  const none = new Set([...names].filter(([, name]) => saysNone(name)).map(([id]) => id));
+  if (!none.size) return sobs;
+  const clean = (v: unknown) => {
+    if (!v) return v;
+    const s = v as Finishes;
+    return { ...s, coatingIds: (s.coatingIds ?? []).filter((id) => !none.has(id)), laminationIds: (s.laminationIds ?? []).filter((id) => !none.has(id)) };
+  };
+  return sobs.map((s) => ({ ...s, front: clean(s.front), back: clean(s.back) }));
 };
