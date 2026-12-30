@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useRef } from "react";
 import { useLocation } from "react-router-dom";
 import { Helmet } from "react-helmet";
 import {
@@ -117,16 +117,28 @@ export default function Tools() {
   useEffect(() => {
     (async () => {
       try {
-        const [options, products, clients, vendors] = await Promise.all([
-          apiClient.get(`${PATH}/options`), apiClient.get("/product/dropdown"), apiClient.get("/client/dropdown"), apiClient.get("/vendor/dropdown"),
-        ]);
-        setChoices({ kinds: options.data.kinds, products: products.data || [], clients: clients.data || [], vendors: vendors.data || [] });
+        const [options, vendors] = await Promise.all([apiClient.get(`${PATH}/options`), apiClient.get("/vendor/dropdown")]);
+        setChoices((c) => ({ ...c, kinds: options.data.kinds, vendors: vendors.data || [] }));
       } catch (err) {
         showError("Error", err.message || "Could not load the lists to choose from");
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Every product and client only for the form (long lists), once, when it is first opened
+  const formLists = useRef(null);
+  const loadFormLists = () => {
+    formLists.current ??= Promise.all([apiClient.get("/product/dropdown"), apiClient.get("/client/dropdown")])
+      .then(([products, clients]) => setChoices((c) => ({ ...c, products: products.data || [], clients: clients.data || [] })))
+      .catch((err) => { formLists.current = null; showError("Error", err.message || "Could not load the lists to choose from"); });
+    return formLists.current;
+  };
+  const formOpen = !!form;
+  useEffect(() => {
+    if (formOpen) loadFormLists();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [formOpen]);
 
   const set = (key, value) => setForm((f) => {
     setErrors((e) => (e[key] || (key === "artworkNumber" && e.productId) || (key === "productId" && e.productId) ? { ...e, [key]: "", ...(key === "artworkNumber" || key === "productId" ? { productId: "" } : {}) } : e));
@@ -164,7 +176,7 @@ export default function Tools() {
   const openChange = async (r) => {
     setErrors({});
     try {
-      const { data: t } = await apiClient.get(`${PATH}/${r._id}`);
+      const [{ data: t }] = await Promise.all([apiClient.get(`${PATH}/${r._id}`), loadFormLists()]);
       const values = Object.fromEntries(FIELDS.map((k) => [k, t[k] === null || t[k] === undefined ? "" : String(t[k])]));
       setForm({ id: t._id, kind: t.kind, kindLabel: t.kindLabel, code: t.code, madeBy: t.madeBy, condition: t.condition, usageCount: t.usageCount, issuedTo: t.issuedTo, ...values, was: values });
       setHistory([]);

@@ -128,6 +128,8 @@ server {
     root $APP/current/web;
     index index.html;
     client_max_body_size 100M;
+    gzip on; gzip_vary on; gzip_proxied any; gzip_comp_level 5; gzip_min_length 1024;
+    gzip_types application/json application/javascript text/javascript text/css image/svg+xml application/manifest+json;
     add_header X-Robots-Tag "noindex, nofollow" always;
     location ~ ^/(compat|api|uploads|webhooks|health)(/|\$) {
         proxy_pass http://127.0.0.1:$API_PORT;

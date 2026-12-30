@@ -422,6 +422,9 @@ describe('locations, settings, reports, the documents not on the platform, right
     const list = (await admin().get(P).query({ search: 'Policy Cyan' })).body.data;
     expect(list.plants).toEqual([expect.objectContaining({ _id: L(s.org.plantId) })]);
     expect(list.data.map((r: { reorderPoint: number; state: string }) => [r.reorderPoint, r.state])).toEqual([[8, 'waiting'], [5, 'in_force']]);
+    // Page by page (the screen: 3,229 rows drawn at once were slow), with how many there are
+    const second = (await admin().get(P).query({ search: 'Policy Cyan', page: 2, limit: 1 })).body.data;
+    expect([second.total, second.data.map((r: { reorderPoint: number }) => r.reorderPoint), second.plants.length]).toEqual([2, [5], 1]);
     const past = await admin().post(P).send({ itemId: L(ink.id), moq: 1, effectiveFrom: day(-1) });
     expect([past.status, past.body.message]).toEqual([400, expect.stringContaining('past')]);
     const waiting = list.data[0]._id;

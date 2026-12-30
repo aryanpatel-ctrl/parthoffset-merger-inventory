@@ -35,8 +35,7 @@ import FieldsDialog from "../../../shared/erp/FieldsDialog";
 import ErpDialog from "../../../shared/erp/ErpDialog";
 import DeliveryDialog from "../components/DeliveryDialog";
 import Pagination from "../../../Admin/components/Pagination";
-import { dispatchService, clientService, salesOrderBookingService } from "../../../api/services";
-import { computeClientSimilarity } from "../utils/pdfChallanParser";
+import { dispatchService } from "../../../api/services";
 
 export const isFromSept1OrLater = () => true;
 
@@ -251,103 +250,6 @@ export default function DispatchListing() {
   const [dispatches, setDispatches] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
 
-  // Registered ERP Clients for full name resolution
-  const [erpClients, setErpClients] = useState([]);
-
-  useEffect(() => {
-    let isMounted = true;
-    clientService
-      .getAll({ limit: 1000 })
-      .then((res) => {
-        const docs =
-          res?.data?.data?.docs ||
-          res?.data?.docs ||
-          res?.data?.data ||
-          (Array.isArray(res?.data) ? res.data : []);
-        if (isMounted && Array.isArray(docs)) {
-          const names = docs
-            .map((c) => (c.clientName || c.name || "").trim())
-            .filter(Boolean);
-          setErpClients(names);
-        }
-      })
-      .catch(() => {});
-
-    salesOrderBookingService
-      .getAll({ limit: 5000 })
-      .then((res) => {
-        const rawDocs =
-          res?.data?.data?.data ||
-          res?.data?.data?.docs ||
-          res?.data?.data ||
-          (Array.isArray(res?.data) ? res.data : []);
-        const docs = Array.isArray(rawDocs) ? rawDocs : [];
-        if (isMounted && docs.length > 0) {
-          const map = new Map();
-          const dMap = new Map();
-          docs.forEach((sob) => {
-            const sNo = (sob.sobNo || "").trim().toLowerCase();
-            const prodName =
-              sob.product?.productName ||
-              sob.productName ||
-              (Array.isArray(sob.products) && sob.products[0]?.productName) ||
-              "";
-            if (sNo && prodName) {
-              map.set(sNo, prodName.trim());
-            }
-            if (sNo) {
-              const rawDate = sob.date || sob.createdAt || sob.bookingDate || sob.orderDate;
-              dMap.set(sNo, rawDate);
-            }
-          });
-          setSobProductMap(map);
-          setSobDateMap(dMap);
-        }
-      })
-      .catch(() => {});
-
-    return () => {
-      isMounted = false;
-    };
-  }, []);
-
-  const [sobProductMap, setSobProductMap] = useState(new Map());
-  const [sobDateMap, setSobDateMap] = useState(new Map());
-
-  const resolveOfficialProductName = (sobNo, rawProductName) => {
-    if (sobNo && sobNo !== "-") {
-      const sKey = sobNo.trim().toLowerCase();
-      if (sobProductMap.has(sKey)) {
-        return sobProductMap.get(sKey);
-      }
-    }
-    return (rawProductName || "-").trim();
-  };
-
-  const resolveFullClientName = (rawClient) => {
-    if (!rawClient || rawClient === "-") return "-";
-    const cleanRaw = String(rawClient).trim();
-    if (erpClients.length === 0) return cleanRaw;
-
-    // 1. Exact match (case-insensitive)
-    const exact = erpClients.find((c) => c.toLowerCase() === cleanRaw.toLowerCase());
-    if (exact) return exact;
-
-    // 2. Contains match: if registered name contains the raw name or vice versa
-    const lowerRaw = cleanRaw.toLowerCase();
-    const contains = erpClients.find((c) => {
-      const lowerC = c.toLowerCase();
-      return (lowerC.includes(lowerRaw) && lowerRaw.length >= 3) || (lowerRaw.includes(lowerC) && lowerC.length >= 3);
-    });
-    if (contains) return contains;
-
-    // 3. Similarity match using computeClientSimilarity
-    const matched = erpClients.find((c) => computeClientSimilarity(cleanRaw, c));
-    if (matched) return matched;
-
-    return cleanRaw;
-  };
-
   // Column definitions matching the ERP standard format and requested fields
   const columns = [
     {
@@ -374,10 +276,9 @@ export default function DispatchListing() {
       value: "client",
       minW: "150px",
       render: (row) => {
-        const fullClient = resolveFullClientName(row.client);
         return (
           <Text fontSize="11px" whiteSpace="normal" wordBreak="break-word" lineHeight="1.3">
-            {fullClient || row.client || "-"}
+            {row.client || "-"}
           </Text>
         );
       },
@@ -571,7 +472,8 @@ export default function DispatchListing() {
         lines.forEach((line, idx) => {
           const sNo = (line.sobNo || item.sobNo || "-").trim();
                     const rawPName = (line.productName || item.product || "-").trim();
-          const pName = resolveOfficialProductName(sNo, rawPName);
+          // The SOB's product as the master names it, sent with the line
+          const pName = (line.sobProductName || rawPName).trim();
           const hasSob = sNo && sNo !== "-";
 
           // Group by SOB No + Product Name globally across all challans
@@ -829,30 +731,23 @@ export default function DispatchListing() {
     });
 
     return rows;
-  }, [dispatches, sobProductMap, sobDateMap]);
+  }, [dispatches]);
 
   // Extract unique clients for the dropdown
   const clientOptions = useMemo(() => {
     const set = new Set();
     allRows.forEach((r) => {
-      const full = resolveFullClientName(r.client);
-      if (full && full !== "-") set.add(full);
-      else if (r.client && r.client !== "-") set.add(r.client);
+      if (r.client && r.client !== "-") set.add(r.client);
     });
     return Array.from(set).sort();
-  }, [allRows, erpClients]);
+  }, [allRows]);
 
   // Filter rows
   const filteredRows = useMemo(() => {
     return allRows.filter((row) => {
       // Client filter
       if (selectedClient !== "all") {
-        const full = resolveFullClientName(row.client);
-        const matchesRaw = row.client?.toLowerCase() === selectedClient?.toLowerCase();
-        const matchesFull = full?.toLowerCase() === selectedClient?.toLowerCase();
-        if (!matchesRaw && !matchesFull) {
-          return false;
-        }
+        if (row.client?.toLowerCase() !== selectedClient?.toLowerCase()) return false;
       }
 
       // Status filter
@@ -868,12 +763,10 @@ export default function DispatchListing() {
       // Search query filter
       if (searchQuery?.trim()) {
         const q = searchQuery.trim().toLowerCase();
-        const full = resolveFullClientName(row.client);
         const match =
           (row.sobNo && row.sobNo.toLowerCase().includes(q)) ||
           (row.poNo && row.poNo.toLowerCase().includes(q)) ||
           (row.client && row.client.toLowerCase().includes(q)) ||
-          (full && full.toLowerCase().includes(q)) ||
           (row.product && row.product.toLowerCase().includes(q)) ||
           (row.batchNo && row.batchNo.toLowerCase().includes(q)) ||
           (row.challanNo && row.challanNo.toLowerCase().includes(q)) ||
@@ -887,7 +780,7 @@ export default function DispatchListing() {
       }
       return true;
     });
-  }, [allRows, selectedClient, selectedStatus, searchQuery, erpClients, sobDateMap]);
+  }, [allRows, selectedClient, selectedStatus, searchQuery]);
 
   // Pagination
   const totalDocs = filteredRows.length;

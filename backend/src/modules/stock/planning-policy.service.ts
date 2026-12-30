@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { and, desc, eq, ilike, inArray, isNotNull, isNull, or, sql, SQL } from 'drizzle-orm';
 import { qualified } from '../../db/sql-helpers';
+import { groupBy } from '../../common/group-by';
 import { likeText } from '../../common/like';
 import { localToday } from '../../common/local-dates';
 import { AuditService } from '../../core/audit/audit.service';
@@ -52,7 +53,10 @@ export class PlanningPolicyService {
     if (!list.length) return out;
     const rows = (await ctx.tx.select().from(p).where(and(eq(p.companyId, companyId), eq(p.status, 'active')))).map(policyRowOf);
     const on = await this.today(ctx, companyId);
-    for (const item of list) out.set(item.id, policyFor(rows.filter((r) => r.itemId === item.id || r.itemType === item.itemType), { plantId: null, itemId: item.id, itemType: item.itemType, on }));
+    // Each item's rows found by its id and its type: the whole list is not read again for every item
+    const byItem = groupBy(rows.filter((r) => r.itemId), (r) => r.itemId as string);
+    const byType = groupBy(rows.filter((r) => !r.itemId), (r) => r.itemType as string);
+    for (const item of list) out.set(item.id, policyFor([...byItem.get(item.id) ?? [], ...byType.get(item.itemType) ?? []], { plantId: null, itemId: item.id, itemType: item.itemType, on }));
     return out;
   }
 

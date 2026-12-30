@@ -38,14 +38,17 @@ const figure = (v: unknown) => (v === undefined || v === null || v === '' ? null
 export class CompatPlanningPoliciesController {
   constructor(private readonly db: DbService, private readonly policies: PlanningPolicyService) {}
 
-  /** ?search, history=1: closed and removed rows too; with the plants to choose from */
+  /** ?search, history=1: closed and removed rows too; ?page, limit: a page of them (total: all); with the plants to choose from */
   @Get()
   @RequirePermission(STOCK_READ)
-  async list(@Auth() who: Principal, @Query('search') search?: string, @Query('history') history?: string) {
+  async list(@Auth() who: Principal, @Query('search') search?: string, @Query('history') history?: string, @Query('page') page?: string, @Query('limit') limit?: string) {
     return oldOk('Planning policies', await read(this.db, who, async (ctx) => {
       const rows = await this.policies.list(ctx, companiesWith(who, [STOCK_READ]), { search: text(search), history: history === '1' });
       const list = await ctx.tx.select({ id: plants.id, name: plants.name }).from(plants).where(eq(plants.status, 1)).orderBy(asc(plants.name));
-      return mongoIds({ data: rows, plants: list });
+      const size = Math.trunc(Number(limit)) || 0;
+      if (size < 1) return mongoIds({ data: rows, plants: list });
+      const from = (Math.max(1, Math.trunc(Number(page)) || 1) - 1) * size;
+      return mongoIds({ data: rows.slice(from, from + size), total: rows.length, plants: list });
     }));
   }
 

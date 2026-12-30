@@ -1024,6 +1024,12 @@ describe('Process Approval made to work as the old team\'s (owner 2026-12-24: "m
       .toEqual([4, '2', ['Pantone 186 C']]);
     const listed = await inT((ctx) => steps().list(ctx, { kinds: ['printing_plate'] }));
     expect([(listed.data[0] as { extraPlates: number }).extraPlates, (listed.data[0] as { totalPlates: number }).totalPlates]).toEqual([4, 5 + 1 + 4]);
+    // A list page's steps read together are as each read alone; the search finds one by its design's Art Work number
+    const ids = listed.data.map((r) => r.id);
+    expect(await inT((ctx) => steps().getMany(ctx, ids))).toEqual(await inT(async (ctx) => { const each = []; for (const id of ids) each.push(await steps().get(ctx, id)); return each; }));
+    const design = (await get(plate.id)).rows[0].designNumber as string;
+    expect((await inT((ctx) => steps().list(ctx, { kinds: ['printing_plate'], q: design }))).data.map((r) => r.id)).toContain(plate.id);
+    expect((await inT((ctx) => steps().list(ctx, { kinds: ['printing_plate'], q: 'no such design' }))).data).toEqual([]);
     // The Deleted tab (record status 2) shows the cancelled ones
     await cancel(plate.id, 'job put off');
     const deleted = await form.list({ $and: [{ status: 2 }] }, 'all');

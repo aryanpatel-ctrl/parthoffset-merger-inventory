@@ -76,20 +76,9 @@ export class CompatDispatchController {
 
   /** Dispatches with their lines, in the current shape; each line's order quantity (the list's orderTotalQty) */
   private async oldDispatches(ctx: Ctx, ids: string[]) {
-    const order = orderCache(this.orders, ctx);
-    const out = [];
-    for (const id of ids) {
-      const d = await this.dispatches.get(ctx, id);
-      const quantities = new Map<string, number>();
-      const pos = new Map<string, string | null>();
-      for (const l of d.lines) {
-        const o = await order(l.orderId);
-        quantities.set(l.orderId, o.quantity);
-        pos.set(l.orderId, o.poNo ?? null);
-      }
-      out.push(oldDispatch(d, (orderId) => quantities.get(orderId) ?? null, (orderId) => pos.get(orderId) ?? null));
-    }
-    return out;
+    const found = await this.dispatches.getMany(ctx, ids);
+    const orders = new Map((await this.orders.getMany(ctx, [...new Set(found.flatMap((d) => d.lines.map((l) => l.orderId)))])).map((o) => [o.id, o]));
+    return found.map((d) => oldDispatch(d, (id) => orders.get(id)?.quantity ?? null, (id) => orders.get(id)?.poNo ?? null, (id) => orders.get(id)?.productName ?? null));
   }
 
   @Get()

@@ -86,6 +86,10 @@ const toDisplayDate = (dateStr) => {
   return `${day}/${month}/${year}`;
 };
 
+// An ink kept only by its id (an older record)
+const hasUnnamedInk = (row) => [row, ...(Array.isArray(row?.extraPlateEntries) ? row.extraPlateEntries : [])]
+  .some((e) => [e?.extraFrontSide, e?.extraBackSide].some((side) => (Array.isArray(side?.pantoneInkCodes) ? side.pantoneInkCodes : []).some((ink) => typeof ink !== "object")));
+
 // ---- Component ----
 export default function ExtraPlateQtyCell({ row }) {
   const { isOpen, onOpen, onClose } = useDisclosure();
@@ -93,7 +97,8 @@ export default function ExtraPlateQtyCell({ row }) {
 
   const { data: dropdowns } = useMultipleDropdowns({
     inkAndChemicals: { endpoint: "/ink-and-chemical", params: { status: "all", limit: 50000 } },
-  });
+    // The whole ink list only when the breakdown is open on an ink it has no name for
+  }, { enabled: isOpen && hasUnnamedInk(extraQtyRow) });
   const { inkAndChemicals = [] } = dropdowns;
 
   const qty = Number(row.noOfExtraPlates || 0);

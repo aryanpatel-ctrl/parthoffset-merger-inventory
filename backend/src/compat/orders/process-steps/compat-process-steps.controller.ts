@@ -281,7 +281,7 @@ const stepController = (kind: StepKind): Type => {
         }
         const got = await this.steps.list(ctx, ask as never, paging);
         const data = got.data.length <= DETAILED
-          ? await Promise.all(got.data.map((r) => this.doc(ctx, (r as Doc).id as string)))
+          ? await Promise.all((await this.steps.getMany(ctx, got.data.map((r) => (r as Doc).id as string))).map(async (x) => oldStep(await viewOf(ctx, x))))
           : got.data.map((r) => oldStep(rowView(r as Doc)));
         return { data, pagination: got.pagination };
       });

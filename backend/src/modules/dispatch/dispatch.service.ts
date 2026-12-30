@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { SettingsService } from '../../core/settings/settings.service';
+import { groupBy } from '../../common/group-by';
 import { likeText } from '../../common/like';
 import { Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, ilike, inArray, isNull, ne, or, sql } from 'drizzle-orm';
@@ -362,11 +363,11 @@ export class DispatchService {
     }
   }
 
-  /** What submitted Packing Slips packed of each line of a dispatch (ERPNext: Delivery Note Item › Packed Qty) */
-  async packedQty(ctx: Ctx, dispatchId: string) {
+  /** What submitted Packing Slips packed of each line of these dispatches (ERPNext: Delivery Note Item › Packed Qty) */
+  async packedQty(ctx: Ctx, dispatchIds: string[]) {
     const rows = (await ctx.tx.execute<{ line_id: string; q: number }>(sql`
       select i.dispatch_line_id as line_id, sum(i.qty)::int as q from packing_slip_items i join packing_slips p on p.id = i.slip_id join documents d on d.id = p.id
-      where p.dispatch_id = ${dispatchId} and d.status = 'submitted' group by i.dispatch_line_id`)).rows;
+      where p.dispatch_id in ${dispatchIds} and d.status = 'submitted' group by i.dispatch_line_id`)).rows;
     return new Map(rows.map((r) => [r.line_id, Number(r.q)]));
   }
 
@@ -488,7 +489,7 @@ export class DispatchService {
     let d = await this.locked(ctx, id);
     if (d.status !== 'draft') throw new DomainError(`Can't dispatch ${d.number}: it is ${d.status}`, 409);
     // ERPNext (Delivery Note validate_packed_qty): once a Packing Slip is submitted, a line packed is packed in full
-    const packed = await this.packedQty(ctx, id);
+    const packed = await this.packedQty(ctx, [id]);
     for (const l of d.lines) {
       const p = packed.get(l.id) ?? 0;
       if (p && p !== l.dispatchQty) throw new DomainError(`Row ${l.lineNo}: Packed Qty must be equal to Dispatch Qty (${l.productName}: ${p} packed of ${l.dispatchQty})`, 409);
@@ -716,28 +717,40 @@ export class DispatchService {
   }
 
   async get(ctx: Ctx, id: string) {
-    const doc = await this.docs.get(ctx, id);
-    const [h] = await ctx.tx.select().from(dispatches).where(eq(dispatches.id, id)).limit(1);
-    if (!h) throw new DomainError('Dispatch not found', 404);
-    const [names] = await ctx.tx.select({ client: clients.name, plant: plants.name }).from(dispatches).innerJoin(clients, eq(clients.id, dispatches.clientId))
-      .innerJoin(plants, eq(plants.id, dispatches.plantId)).where(eq(dispatches.id, id));
-    const lines = await ctx.tx.select({
+    const [d] = await this.getMany(ctx, [id]);
+    if (!d) throw new DomainError('Dispatch not found', 404);
+    return d;
+  }
+
+  /** Several dispatches as get() gives each, in the order of `ids`, in a few queries for a whole list */
+  async getMany(ctx: Ctx, ids: string[]) {
+    if (!ids.length) return [];
+    const heads = await ctx.tx.select({ h: dispatches, docType: documents.docType, number: documents.number, status: documents.status, client: clients.name, plant: plants.name }).from(dispatches)
+      .innerJoin(documents, eq(documents.id, dispatches.id)).innerJoin(clients, eq(clients.id, dispatches.clientId)).innerJoin(plants, eq(plants.id, dispatches.plantId)).where(inArray(dispatches.id, ids));
+    const headOf = new Map(heads.map((x) => [x.h.id, x]));
+    const all = await ctx.tx.select({
       line: dispatchLines, orderNo: sql<string>`(select number from documents od where od.id = ${qualified(dispatchLines.orderId)})`,
       sobNo: sql<string | null>`(select number from documents sd where sd.id = ${qualified(dispatchLines.sobId)})`,
-    }).from(dispatchLines).where(eq(dispatchLines.dispatchId, id)).orderBy(asc(dispatchLines.lineNo));
-    const { tenantId: _t, grossWeight, ...rest } = h;
-    const packed = await this.packedQty(ctx, id);
-    return {
-      ...rest, number: doc.label, status: doc.status, grossWeight: Number(grossWeight), client: names.client, clientName: names.client, plantName: names.plant,
-      totalQty: lines.reduce((t, l) => t + l.line.quantity, 0),
-      lines: lines.map(({ line: l, orderNo, sobNo }) => ({
-        id: l.id, lineNo: l.lineNo, orderId: l.orderId, orderNo, sobId: l.sobId, sobNo, batchId: l.batchId, batchNo: l.batchName, productName: l.productName,
-        ordered: l.ordered, produced: l.produced, alreadyDisp: l.alreadyDispatched, balance: l.balance, dispatchQty: l.quantity, uom: 'PCS', status: l.lineStatus, fgBatch: l.fgBatch,
-        packedQty: packed.get(l.id) ?? 0,
-        // Its delivery (0306): damaged and short on arrival
-        damagedQty: l.damagedQty, shortQty: l.shortQty, shortOwed: l.shortOwed,
-      })),
-    };
+    }).from(dispatchLines).where(inArray(dispatchLines.dispatchId, ids)).orderBy(asc(dispatchLines.lineNo));
+    const linesOf = groupBy(all, (l) => l.line.dispatchId);
+    const packed = await this.packedQty(ctx, ids);
+    return ids.flatMap((id) => {
+      const head = headOf.get(id);
+      if (!head) return [];
+      const lines = linesOf.get(id) ?? [];
+      const { tenantId: _t, grossWeight, ...rest } = head.h;
+      return [{
+        ...rest, number: this.docs.labelOf(head.docType, head.number), status: head.status, grossWeight: Number(grossWeight), client: head.client, clientName: head.client, plantName: head.plant,
+        totalQty: lines.reduce((t, l) => t + l.line.quantity, 0),
+        lines: lines.map(({ line: l, orderNo, sobNo }) => ({
+          id: l.id, lineNo: l.lineNo, orderId: l.orderId, orderNo, sobId: l.sobId, sobNo, batchId: l.batchId, batchNo: l.batchName, productName: l.productName,
+          ordered: l.ordered, produced: l.produced, alreadyDisp: l.alreadyDispatched, balance: l.balance, dispatchQty: l.quantity, uom: 'PCS', status: l.lineStatus, fgBatch: l.fgBatch,
+          packedQty: packed.get(l.id) ?? 0,
+          // Its delivery (0306): damaged and short on arrival
+          damagedQty: l.damagedQty, shortQty: l.shortQty, shortOwed: l.shortOwed,
+        })),
+      }];
+    });
   }
 
   /**

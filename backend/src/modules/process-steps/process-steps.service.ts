@@ -78,6 +78,7 @@ const NOT_SENT_YET: string[] = [...NOT_SENT];
 const label = (s: string) => s.replace(/_/g, ' ');
 
 type Sheet = Awaited<ReturnType<JobSheetService['get']>>;
+type SheetsRead = ReturnType<ProcessStepsService['sheetsRead']>;
 /** An artwork on the sheet, with what its SOB and order say for the steps */
 export type SheetRow = RowProcess & {
   artworkId: string; artworkNumber: string; sobId: string; sobNumber: string; orderId: string; orderNumber: string; productId: string; productName: string;
@@ -207,23 +208,25 @@ export class ProcessStepsService {
     private readonly stock: VendorStockService,
   ) {}
 
-  /** The sheet's artworks with their SOBs' process and orders' figures (now) */
-  private async rowsOf(ctx: Ctx, sheet: Sheet): Promise<SheetRow[]> {
-    const out: SheetRow[] = [];
-    for (const r of sheet.rows) {
-      const sob = await this.sobs.get(ctx, r.sobId);
-      const plate = await this.options.needingPlate(ctx, [...sob.front.coatingIds, ...sob.back.coatingIds]);
+  /** The sheet's artworks (or only the one asked) with their SOBs' process and orders' figures (now), read together */
+  private async rowsOf(ctx: Ctx, sheet: Sheet, artworkId?: string | null): Promise<SheetRow[]> {
+    const lines = artworkId ? sheet.rows.filter((r) => r.artworkId === artworkId) : sheet.rows;
+    const sobs = new Map((await this.sobs.getMany(ctx, lines.map((r) => r.sobId))).map((x) => [x.id, x]));
+    const coatings = [...new Set([...sobs.values()].flatMap((x) => [...x.front.coatingIds, ...x.back.coatingIds]))];
+    const plate = await this.options.needingPlate(ctx, coatings);
+    const plateNames = plate.size ? new Map((await this.options.getMany(ctx, [...plate])).map((o) => [o.id, o.name])) : new Map<string, string>();
+    return lines.map((r) => {
+      const sob = sobs.get(r.sobId);
+      if (!sob) throw new DomainError('SOB not found', 404);
       const plateIds = [...new Set([...sob.front.coatingIds, ...sob.back.coatingIds].filter((c) => plate.has(c)))];
-      const plateNames = plateIds.length ? new Map((await this.options.getMany(ctx, plateIds)).map((o) => [o.id, o.name])) : new Map<string, string>();
-      out.push({
+      return {
         artworkId: r.artworkId, artworkNumber: r.artworkNumber, sobId: r.sobId, sobNumber: r.sobNumber, orderId: r.orderId, orderNumber: r.orderNumber,
         productId: sob.order.productId, productName: r.productName, clientName: r.clientName, designNumber: sob.order.artworkNumber, repeat: sob.order.artworkKind === 'repeat',
         ups: r.ups, front: sob.front, back: sob.back, dieCut: sob.dieCut, emboss: sob.emboss, dieCutEmboss: sob.dieCutEmboss,
         plateCoating: { front: sob.front.coatingIds.some((c) => plate.has(c)), back: sob.back.coatingIds.some((c) => plate.has(c)) },
         plateCoatings: plateIds.map((id) => ({ id, name: plateNames.get(id) ?? id })),
-      });
-    }
-    return out;
+      };
+    });
   }
 
   /** The rows a step is for: its ArtWork's (foils, emboss), else every artwork on the sheet that needs its kind */
@@ -1124,11 +1127,28 @@ export class ProcessStepsService {
     return { tool: tool ? { id: tool.id, code: tool.code, ups: tool.ups } : null, why };
   }
 
+  /** Several steps as get() gives each, for a list page: a Job Sheet that many of them share is read once */
+  async getMany(ctx: Ctx, ids: string[]) {
+    const read = this.sheetsRead(ctx);
+    return Promise.all(ids.map((id) => this.get(ctx, id, read)));
+  }
+
+  /** Job Sheets and their rows, each read once for one answer (only for reading: nothing is written between) */
+  private sheetsRead(ctx: Ctx) {
+    const once = <T>() => { const seen = new Map<string, Promise<T>>(); return (key: string, make: () => Promise<T>) => { if (!seen.has(key)) seen.set(key, make()); return seen.get(key) as Promise<T>; }; };
+    const sheets = once<Sheet>();
+    const rows = once<SheetRow[]>();
+    return {
+      sheet: (id: string) => sheets(id, () => this.sheets.get(ctx, id)),
+      rows: (sheet: Sheet, artworkId: string | null) => rows(`${sheet.id}|${artworkId ?? ''}`, () => this.rowsOf(ctx, sheet, artworkId)),
+    };
+  }
+
   /** The step with its sheet and rows now, its vendor, machine, tool, every round with its links, responses and the designer's decision, and its flow. Reads only */
-  async get(ctx: Ctx, id: string) {
+  async get(ctx: Ctx, id: string, read: SheetsRead = this.sheetsRead(ctx)) {
     const { row, doc, rounds } = await this.state(ctx, id);
-    const sheet = await this.sheets.get(ctx, row.sheetId);
-    const rows = this.forStep(row.kind, row.artworkId, await this.rowsOf(ctx, sheet));
+    const sheet = await read.sheet(row.sheetId);
+    const rows = this.forStep(row.kind, row.artworkId, await read.rows(sheet, row.artworkId));
     const tokens = await ctx.tx.select().from(processStepTokens).where(eq(processStepTokens.stepId, id)).orderBy(asc(processStepTokens.createdAt));
     const responses = await ctx.tx.select().from(processStepResponses).where(eq(processStepResponses.stepId, id)).orderBy(asc(processStepResponses.receivedAt));
     // A round's decision is its latest (a decision changed later is a new one)
@@ -1140,7 +1160,7 @@ export class ProcessStepsService {
     const { tenantId: _t, ...rest } = row;
     const coatingName = row.coatingId ? (await this.options.getMany(ctx, [row.coatingId]))[0]?.name ?? null : null;
     return {
-      coatingName, entry: await this.entryOf(ctx, row), history: await this.movedHistory(ctx, id),
+      coatingName, entry: await this.entryOf(ctx, row, read), history: await this.movedHistory(ctx, id),
       ...rest, number: doc.label, status: doc.status, plateStatus: plateStatusOf(doc.status), kindLabel: STEP_KINDS[row.kind].label,
       sheet: { id: sheet.id, number: sheet.number, status: sheet.status, machineName: sheet.machineName, jobSize: sheet.jobSize, paperName: sheet.paperName, sheetQuantity: sheet.sheetQuantity },
       artwork: row.artworkId ? { id: row.artworkId, number: artwork?.artworkNumber ?? (await this.docs.get(ctx, row.artworkId)).label, onSheet: !!artwork } : null,
@@ -1183,15 +1203,15 @@ export class ProcessStepsService {
    * The foils / emboss entry a step is in: its first step, and every step of it (the first first) with its sheet, ArtWork,
    * SOB, product, UPS, reference and kinds (the old team's selectedEmbossIds / selectedFoilIds). Null: on its own
    */
-  private async entryOf(ctx: Ctx, row: { id: string; groupId: string | null }) {
+  private async entryOf(ctx: Ctx, row: { id: string; groupId: string | null }, read: SheetsRead) {
     if (!row.groupId) return null;
     const ids = (await ctx.tx.select({ id: processSteps.id }).from(processSteps).innerJoin(documents, eq(documents.id, processSteps.id))
       .where(eq(processSteps.groupId, row.groupId)).orderBy(sql`${processSteps.id} <> ${row.groupId}`, asc(documents.number))).map((r) => r.id);
     const steps = [];
     for (const sid of ids) {
       const st = await this.state(ctx, sid);
-      const sheet = await this.sheets.get(ctx, st.row.sheetId);
-      const r = this.forStep(st.row.kind, st.row.artworkId, await this.rowsOf(ctx, sheet))[0] ?? null;
+      const sheet = await read.sheet(st.row.sheetId);
+      const r = this.forStep(st.row.kind, st.row.artworkId, await read.rows(sheet, st.row.artworkId))[0] ?? null;
       const d = st.row.details;
       steps.push({
         id: sid, number: st.doc.label, status: st.doc.status, sheetId: sheet.id, sheetNumber: sheet.number, artworkId: st.row.artworkId, artworkNumber: r?.artworkNumber ?? null,
@@ -1314,7 +1334,9 @@ export class ProcessStepsService {
         ilike(documents.status, likeText(q)),
         sql`exists (select 1 from documents xd where xd.id in (${qualified(processSteps.artworkId)}, ${qualified(processSteps.sobId)}, ${qualified(processSteps.orderId)}) and xd.number ilike ${likeText(q)})`,
         sql`exists (select 1 from job_sheet_rows r join documents ad on ad.id in (r.artwork_id, r.sob_id) where r.sheet_id = ${qualified(processSteps.sheetId)} and ad.number ilike ${likeText(q)})`,
-        sql`exists (select 1 from job_sheet_rows r join orders_received o on o.id = r.order_id where (r.sheet_id = ${qualified(processSteps.sheetId)} or o.id = ${qualified(processSteps.orderId)}) and o.artwork_number ilike ${likeText(q)})`,
+        // Two conditions, not one with an "or": each then uses its index (one read every sheet's rows again for each step)
+        sql`exists (select 1 from job_sheet_rows r join orders_received o on o.id = r.order_id where r.sheet_id = ${qualified(processSteps.sheetId)} and o.artwork_number ilike ${likeText(q)})`,
+        sql`exists (select 1 from orders_received o where o.id = ${qualified(processSteps.orderId)} and o.artwork_number ilike ${likeText(q)} and exists (select 1 from job_sheet_rows r where r.order_id = o.id))`,
         sql`exists (select 1 from users u where u.id = ${qualified(processSteps.designerId)} and u.name ilike ${likeText(q)})`,
         sql`${qualified(processSteps.details)}::text ilike ${likeText(q)}`) : undefined,
     );

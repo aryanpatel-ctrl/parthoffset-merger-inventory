@@ -203,6 +203,10 @@ describe('Certificate of Analysis', () => {
     const list = await ok(as('admin').get('/dispatch?limit=100'));
     const mine = (Array.isArray(list) ? list : list.data ?? list.dispatches).find((d: { challanNo: string }) => d.challanNo === 'DC/COA/2B');
     expect(JSON.stringify(mine)).toContain('"orderPoNo":"PO-COA-2"');
+    // Its SOB's product with it (the list read every SOB to find it), and many read together are as each read alone
+    expect(mine.lines[0].sobProductName).toBe(mine.lines[0].productName);
+    const both = [x.dispatch.id, second.id];
+    expect(await inT((ctx) => app.get(DispatchService).getMany(ctx, both))).toEqual(await inT(async (ctx) => [await app.get(DispatchService).get(ctx, both[0]), await app.get(DispatchService).get(ctx, both[1])]));
   });
 
   test('shipping labels: made for a challan from the Dispatch list, or on their own and matched when it is certain', async () => {

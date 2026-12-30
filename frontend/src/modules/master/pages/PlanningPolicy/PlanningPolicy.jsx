@@ -7,6 +7,7 @@ import {
 import FormLayout from "../../../../Admin/layouts/FormLayout";
 import SectionLayout from "../../../../Admin/layouts/SectionLayout";
 import { CustomButton, CustomFormLabel, CustomSelect } from "../../../../shared/components/forms";
+import Pagination from "../../../../Admin/components/Pagination";
 import apiClient from "../../../../api/client";
 import { saveFile } from "../../../../shared/doc/saveFile";
 import { useCustomToast } from "../../../../hooks/useCustomToast";
@@ -53,6 +54,10 @@ export default function PlanningPolicy() {
   const [plants, setPlants] = useState([]);
   const [search, setSearch] = useState("");
   const [history, setHistory] = useState(false);
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(20);
+  const [total, setTotal] = useState(0);
+  const asked = useRef(0);
   const [form, setForm] = useState(null);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -62,16 +67,22 @@ export default function PlanningPolicy() {
   const fixed = !!form?.fixed;
 
   const load = useCallback(async () => {
+    // Only the last asked is shown (typing asks several)
+    const turn = ++asked.current;
     try {
-      const query = new URLSearchParams({ ...(search.trim() ? { search: search.trim() } : {}), ...(history ? { history: "1" } : {}) }).toString();
-      const res = await apiClient.get(`${PATH}${query ? `?${query}` : ""}`);
+      const query = new URLSearchParams({ page: String(page), limit: String(limit), ...(search.trim() ? { search: search.trim() } : {}), ...(history ? { history: "1" } : {}) }).toString();
+      const res = await apiClient.get(`${PATH}?${query}`);
+      if (turn !== asked.current) return;
+      // The last row of the last page removed: the page before it
+      if (!res.data.data.length && page > 1) return setPage(Math.max(1, Math.ceil(res.data.total / limit)));
       setRows(res.data.data);
+      setTotal(res.data.total);
       setPlants(res.data.plants);
     } catch (err) {
       showError("Error", err.response?.data?.message || err.message || "Could not load the planning policies");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [search, history]);
+  }, [search, history, page, limit]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -133,8 +144,8 @@ export default function PlanningPolicy() {
             </Text>
             <HStack w="100%" justify="space-between">
               <HStack>
-                <Input size="sm" maxW="20rem" placeholder="Search item or type" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search policies" />
-                <Checkbox size="sm" whiteSpace="nowrap" flexShrink={0} isChecked={history} onChange={(e) => setHistory(e.target.checked)}>Show history</Checkbox>
+                <Input size="sm" maxW="20rem" placeholder="Search item or type" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} aria-label="Search policies" />
+                <Checkbox size="sm" whiteSpace="nowrap" flexShrink={0} isChecked={history} onChange={(e) => { setHistory(e.target.checked); setPage(1); }}>Show history</Checkbox>
               </HStack>
               <HStack>
                 <CustomButton variant="outline" onClick={download} style={{ height: "1.5rem", fontSize: "0.75rem" }}>Download Excel</CustomButton>
@@ -186,6 +197,7 @@ export default function PlanningPolicy() {
               </Table>
               {!rows.length && <Text fontSize="sm" color="gray.500" py={3}>No policies here. An item with none is bought as it is today.</Text>}
             </Box>
+            <Pagination page={page} setPage={setPage} lastPage={Math.max(1, Math.ceil(total / limit))} totalDocs={total} limit={limit} setLimit={setLimit} />
           </VStack>
         </SectionLayout>
       </FormLayout>
