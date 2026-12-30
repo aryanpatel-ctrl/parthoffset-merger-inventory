@@ -131,7 +131,7 @@ export class CompatJobWorkController {
     return oldOk(`${out.label} sent to ${out.supplierName}`, mongoIds(out));
   }
 
-  /** A receipt { good, waste?, wasteReason?, note?, materials?: [{ mrLineId, quantity }] } */
+  /** A receipt { good, sorting?, waste?, wasteReason?, note?, materials?: [{ mrLineId, quantity }] } */
   @Post(':id/receive')
   @HttpCode(200)
   @RequirePermission(JOB_WORK_RIGHT)
@@ -140,10 +140,10 @@ export class CompatJobWorkController {
       const given = Array.isArray(body?.materials) ? body.materials as { mrLineId?: unknown; quantity?: unknown }[] : [];
       const materials = [];
       for (const m of given) materials.push({ mrLineId: await platformId(ctx.tx, mrLines, String(m?.mrLineId ?? ''), 'Material line not found'), quantity: m?.quantity });
-      return this.jobWork.receive(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_WORK, JOB_WORK_RIGHT, JWO_NOT_FOUND), { good: body?.good, back: body?.back, waste: body?.waste, wasteReason: body?.wasteReason, note: body?.note, materials });
+      return this.jobWork.receive(ctx, await ownedDoc(this.docs, ctx, who, id, JOB_WORK, JOB_WORK_RIGHT, JWO_NOT_FOUND), { good: body?.good, sorting: body?.sorting, back: body?.back, waste: body?.waste, wasteReason: body?.wasteReason, note: body?.note, materials });
     });
     const r = out.receipts.at(-1);
-    return oldOk(`Received: ${r?.good ?? 0} good, ${r?.waste ?? 0} waste ${out.op.outUnit} (QC checks it next)`, mongoIds(out));
+    return oldOk(`Received: ${r?.good ?? 0} good, ${r?.sorting ? `${r.sorting} sorting, ` : ''}${r?.waste ?? 0} waste ${out.op.outUnit} (QC checks it next)`, mongoIds(out));
   }
 
   @Post(':id/close')

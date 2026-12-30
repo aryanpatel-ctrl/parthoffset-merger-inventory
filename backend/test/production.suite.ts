@@ -2242,7 +2242,7 @@ describe('the Work Order made once from an approved Job Plan, with its process o
     expect((await got()).outside).toBe(1000);
     // Two receipts of 600 of the 1,000 at once: one is taken
     expect(await both(() => receive({ good: 600 * R, back: 600 }))).toBe(1);
-    expect([(await got()).outside, (await got()).received]).toEqual([400, { input: 600, good: 600 * R, waste: 0 }]);
+    expect([(await got()).outside, (await got()).received]).toEqual([400, { input: 600, good: 600 * R, sorting: 0, waste: 0 }]);
     expect(await refusal(close())).toMatch(/400 .* still at the job worker/);
     expect(await refusal(inT((ctx) => jw().cancel(ctx, id, 'it never went out')))).not.toBeNull();
     await receive({ good: 380 * R, back: 400 });
@@ -2348,7 +2348,7 @@ describe('the Work Order made once from an approved Job Plan, with its process o
     expect(await refusal(inT((ctx) => jw().receive(ctx, draft.id, { good: 651 * R, back: 650 })))).toMatch(/is more than the 650 .* run make/);
     // The inward receipt (owner 2026-12-25): 650 back, 600 good; the 50 waste worked out (Process waste), the good to QC
     let r = await inT((ctx) => jw().receive(ctx, draft.id, { good: 600 * R, back: 650 }));
-    expect([r.outside, r.received, r.receipts[0].qc?.pending, r.receipts[0].wasteReason, r.tab]).toEqual([50, { input: 650, good: 600 * R, waste: 50 * R }, 600 * R, 'Process waste', 'inward']);
+    expect([r.outside, r.received, r.receipts[0].qc?.pending, r.receipts[0].wasteReason, r.tab]).toEqual([50, { input: 650, good: 600 * R, sorting: 0, waste: 50 * R }, 600 * R, 'Process waste', 'inward']);
     expect(r.closeWhy).toBe(`50 ${op3.inUnit} are still at the job worker: receive them (good, or the job worker's waste with its reason) first`);
     expect(await refusal(inT((ctx) => floor().finish(ctx, wo.id, op3.seq, {})))).toBe(`${sent.number} is still open: close it (or cancel a draft) before ${op3.label} finishes`);
     r = await inT((ctx) => jw().receive(ctx, draft.id, { good: 20 * R, waste: 30 * R, wasteReason: 'MAKE_READY' }));
@@ -3283,7 +3283,7 @@ describe('many sales orders on one Job Sheet: Make Ready, then Production; Good,
     for (const op of ops) await inT((ctx) => board().releaseOperation(ctx, wo.id, op.seq));
     const slip = (await inT((ctx) => orders().requestIssue(ctx, wo.id, ops[0].seq))).operations[0].issueRequests[0];
     await inT((ctx) => app.get(MaterialIssueService).issue(ctx, slip.id));
-    return { made, sheet, planned, wo, ops, ravi, mohan, admin, fg, drip };
+    return { made, sheet, planned, wo, ops, ravi, mohan, admin, fg, drip, day, machineOf };
   };
   type Job = Awaited<ReturnType<typeof job>>;
   const start = (j: Job, seq: number) => inT((ctx) => floor().start(ctx, j.wo.id, seq, { operatorId: j.ravi.id }));
@@ -3469,6 +3469,54 @@ describe('many sales orders on one Job Sheet: Make Ready, then Production; Good,
     expect(c.run?.status).toBe('done');
     c = await see(j, 3);
     expect([c.canStart, c.flow?.opening]).toEqual([true, { good: 900, sorting: 80, scrap: 20, total: 1000 }]);
+  });
+
+  test('back from a job worker as good, sorting and waste (owner 2026-12-30): sorting stays apart from the good, for the next step; only the good goes to QC', async () => {
+    const jw = () => app.get(JobWorkService);
+    const j = await job();
+    const sup = (await owner.query(`insert into suppliers (tenant_id, code, name, roles) values ($1, 'JWSRT', 'SRT Job Works', '{job_work}') returning id`, [t.tenantId])).rows[0].id as string;
+    const w = await inT((ctx) => app.get(MachinesService).create(ctx, { code: 'SRT-JW', name: 'SRT Job Works', plantId: t.ahd, operationKinds: [j.drip.code], supplierId: sup }));
+    for (const seq of [8, 7, 6, 5, 4, 3]) await inT((ctx) => board().unreleaseOperation(ctx, j.wo.id, seq, 'Coating goes out'));
+    for (const seq of [8, 7, 6, 5, 4, 3]) await inT((ctx) => board().takeOff(ctx, j.wo.id, seq));
+    const when = addDays(localToday('Asia/Kolkata'), 3);
+    await inT((ctx) => board().place(ctx, j.wo.id, 3, { mode: 'outside', machineId: w.id, sendDate: when, returnDate: addDays(when, 1) }));
+    await inT((ctx) => app.get(QcCheckListService).create(ctx, { name: 'UV receipt', stage: 'in_process', operation: j.drip.code, parameters: [{ parameter: 'As asked', expected: 'Pass' }] }));
+    await inT((ctx) => board().releaseOperation(ctx, j.wo.id, 3));
+    await toCount(j, 1);
+    await count(j, 1, { good: 1000 });
+    await toCount(j, 2, [{ category: 'good', quantity: 20, again: true }]);
+    await count(j, 2, { good: 900, sorting: 80, scrap: 20 });
+    const order = await inT((ctx) => jw().create(ctx, { woId: j.wo.id, seq: 3, quantity: 1000 }));
+    expect(order.takesSorting).toBe(true);
+    await inT((ctx) => jw().send(ctx, order.id));
+    const back = (input: Record<string, unknown>) => inT((ctx) => jw().receive(ctx, order.id, input as never));
+    expect(await refusal(back({ good: 950, sorting: 60, back: 1000 }))).toMatch(/^950 good and 60 sorting sheets is more than the 1000 sheets run make/);
+    expect(await refusal(back({ good: 900, sorting: -1, back: 1000 }))).not.toBeNull();
+    expect(await refusal(back({ good: 900, sorting: 1.5, back: 1000 }))).not.toBeNull();
+    // Part now, the rest later: every sheet accounted for
+    let r = await back({ good: 400, sorting: 20, waste: 0 });
+    expect([r.received.good, r.received.sorting, r.received.waste, r.outside]).toEqual([400, 20, 0, 580]);
+    r = await back({ good: 500, sorting: 50, back: 580 });
+    expect([r.received.good, r.received.sorting, r.received.waste, r.outside, r.receipts.map((x) => x.sorting)]).toEqual([900, 70, 30, 0, [20, 50]]);
+    const listed = (await inT((ctx) => jw().list(ctx, { woId: j.wo.id }))).data[0];
+    expect([listed.good, listed.sorting, listed.waste]).toEqual([900, 70, 30]);
+    // A receipt typed wrong: cancelled, its sorting goes with it, and it is received again
+    await inT((ctx) => floor().cancelEntry(ctx, j.wo.id, 3, r.receipts[1].entryNo, 'counted wrong'));
+    r = await inT((ctx) => jw().get(ctx, order.id));
+    expect([r.received.good, r.received.sorting, r.received.waste, r.outside]).toEqual([400, 20, 0, 580]);
+    r = await back({ good: 500, sorting: 50, back: 580 });
+    expect([r.received.good, r.received.sorting, r.received.waste, r.outside, r.before[0].sorting, r.before[0].scrap]).toEqual([900, 70, 30, 0, 80, 20]);
+    // QC sees the good only
+    let c = await see(j, 3);
+    expect(c.qc.lots.map((l) => l.good)).toEqual([400, 500]);
+    for (const l of c.qc.lots) await inT((ctx) => floor().inspect(ctx, j.wo.id, 3, { kind: 'lot', entryNo: l.entryNo, inspectorId: j.mohan.id, points: (c.qc.template?.points ?? []).map((p) => ({ parameter: p.parameter, value: 'Pass' })), accepted: l.good }));
+    await inT((ctx) => jw().close(ctx, order.id, {}));
+    await inT((ctx) => floor().finish(ctx, j.wo.id, 3, {}));
+    // Die-cut in house: it has them as they came back
+    await inT((ctx) => board().place(ctx, j.wo.id, 4, { mode: 'machine', machineId: j.machineOf.die_cut, date: addDays(when, 2), shiftId: j.day }));
+    await inT((ctx) => board().releaseOperation(ctx, j.wo.id, 4));
+    c = await start(j, 4);
+    expect([c.flow?.opening, c.flow?.takesFirst]).toEqual([{ good: 900, sorting: 70, scrap: 0, total: 970 }, 'sorting']);
   });
 
   test('13 sales orders on one sheet: every one gets its whole quantity, and goes on by itself', async () => {

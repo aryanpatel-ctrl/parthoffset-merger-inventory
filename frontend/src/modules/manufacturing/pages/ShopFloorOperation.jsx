@@ -205,6 +205,7 @@ export default function ShopFloorOperation() {
   const handWhy = noRight || mt.handoverWhy || "";
   const perOrder = c.entries.some((e) => e.sobNumber);
   const anySheets = c.entries.some((e) => e.sorting > 0 || e.scrap > 0);
+  const showSheets = c.flow?.count.sorting || anySheets;
   const anyExtra = c.materials.some((m) => m.extra > 0);
   const openExtra = () => { setExtra({ mrLineId: c.materials[0]?.mrLineId || "", quantity: "", entryNo: "" }); setAsk("extra"); };
   const openBack = () => { setBack(Object.fromEntries(mt.unused.map((u) => [u.mrLineId, { quantity: "", to: "stock" }]))); setAsk("return"); };
@@ -297,7 +298,7 @@ export default function ShopFloorOperation() {
             <FormControl><CustomFormLabel>Machine</CustomFormLabel><CustomInput value={run ? run.machineName || "By hand" : op.plannedMachine || "-"} isReadOnly /></FormControl>
             <FormControl><CustomFormLabel>Shift</CustomFormLabel><CustomInput value={run ? run.shiftName || "-" : op.plannedShift || "-"} isReadOnly /></FormControl>
             <FormControl><CustomFormLabel>Operator</CustomFormLabel><CustomInput value={atJobWorker ? "At the job worker" : run?.operatorName || "At the start"} isReadOnly /></FormControl>
-            <FormControl><CustomFormLabel>{c.flow?.count.sorting ? `Good / Sorting / Scrap / Waste (${op.outUnit})` : `Good / Waste (${op.outUnit})`}</CustomFormLabel><CustomInput value={!run ? "-" : c.flow?.count.sorting ? `${n(run.good)} / ${n(run.sorting)} / ${n(run.scrap)} / ${n(run.waste)}` : `${n(run.good)} / ${n(run.waste)}`} isReadOnly data-testid="op-figures" /></FormControl>
+            <FormControl><CustomFormLabel>{showSheets ? `Good / Sorting / Scrap / Waste (${op.outUnit})` : `Good / Waste (${op.outUnit})`}</CustomFormLabel><CustomInput value={!run ? "-" : showSheets ? `${n(run.good)} / ${n(run.sorting)} / ${n(run.scrap)} / ${n(run.waste)}` : `${n(run.good)} / ${n(run.waste)}`} isReadOnly data-testid="op-figures" /></FormControl>
             <FormControl><CustomFormLabel>{`Input used / still ready (${op.inUnit})`}</CustomFormLabel><CustomInput value={`${n(c.inputUsed)} / ${n(c.inputLeft)}`} isReadOnly data-testid="op-input" /></FormControl>
             {run?.wayReason && <FormControl gridColumn={{ lg: "span 2" }}><CustomFormLabel>Why another machine</CustomFormLabel><CustomInput value={run.wayReason} isReadOnly /></FormControl>}
             {run?.shortReasonLabel && <FormControl gridColumn={{ lg: "span 2" }}><CustomFormLabel>Input not used</CustomFormLabel><CustomInput value={`${run.shortReasonLabel}${run.shortNote ? `: ${run.shortNote}` : ""}`} isReadOnly /></FormControl>}

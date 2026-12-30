@@ -50,7 +50,7 @@ export default function JobWork() {
           { name: "Job worker", value: "jobWorker", render: (r) => r.supplierName || r.jobWorker || "-" },
           { name: "From", value: "source", render: (r) => (r.source === "downtime" ? "Machine down" : "Plan") },
           { name: "Sent", value: "quantity", render: (r) => `${n(r.quantity)} ${r.inUnit}` },
-          { name: "Back good / waste", value: "good", render: (r) => `${n(r.good)} / ${n(r.waste)} ${r.outUnit}` },
+          { name: "Back good / sorting / waste", value: "good", render: (r) => `${n(r.good)} / ${n(r.sorting)} / ${n(r.waste)} ${r.outUnit}` },
           { name: "Outside", value: "outside", render: (r) => (r.status === "sent" ? `${n(r.outside)} ${r.inUnit}` : "-") },
           { name: "Due back", value: "expectedReturn", render: (r) => <Box as="span" color={r.overdue ? "red.600" : undefined} fontWeight={r.overdue ? "semibold" : undefined}>{formatDate(r.expectedReturn)}{r.overdue ? " (late)" : ""}</Box> },
           { name: "Status", value: "status", render: (r) => <Tag size="sm" variant="solid" bg={jwoColour(r.tab || r.status)} color="white" whiteSpace="nowrap">{JWO_TABS[r.tab]?.label || r.statusWord}</Tag> },

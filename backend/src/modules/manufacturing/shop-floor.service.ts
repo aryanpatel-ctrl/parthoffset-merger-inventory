@@ -270,7 +270,9 @@ export class ShopFloorService {
     const runs = await runsOf(ctx, [woId]);
     const qc = await this.qcOf(ctx, view, runs);
     const outside = (await outsideOf(ctx, woId)).get(seq) ?? 0;
-    return { view, op, runs, qc, outside, ready: this.ready(view, op, runs, qc, outside), materials: await this.materialsOf(ctx, view, op) };
+    // Sheets that come back Sorting stay so only while something after it takes sheets, as the count in house (owner 2026-12-30)
+    const sorting = op.outUnit !== 'pcs' && view.operations.some((o) => o.after.includes(op.seq)) && await this.flowOn(ctx, view.plantId);
+    return { view, op, runs, qc, outside, sorting, ready: this.ready(view, op, runs, qc, outside), materials: await this.materialsOf(ctx, view, op) };
   }
 
   /**
@@ -935,7 +937,8 @@ export class ShopFloorService {
    * The waste of an entry worked out (owner 2026-12-25: only the good is typed): what was run, in the out unit, less the
    * good. Its reason the one chosen, else Process waste (Master › Reasons)
    */
-  async wasteOf(ctx: Ctx, op: { inQty: number; outQty: number; label: string; inUnit: string; outUnit: string }, good: number, run: unknown, given: { waste?: unknown; wasteReason?: unknown; note?: unknown }) {
+  async wasteOf(ctx: Ctx, op: { inQty: number; outQty: number; label: string; inUnit: string; outUnit: string }, good: number, run: unknown, given: { waste?: unknown; wasteReason?: unknown; note?: unknown }, sorting = 0) {
+    const kept = good + sorting;
     let waste: number;
     let used: number;
     if (run !== undefined && run !== null && run !== '') {
@@ -943,13 +946,13 @@ export class ShopFloorService {
       if (!Number.isFinite(r) || r <= 0) throw new DomainError(`How many ${op.inUnit} were run? A number above 0`, 422);
       used = roundTo(r, 3);
       const made = op.outQty > 0 && op.inQty > 0 ? Math.floor(roundTo((used * op.outQty) / op.inQty, 3)) : Math.floor(used);
-      if (good > made) throw new DomainError(`${good} good ${op.outUnit} is more than the ${used} ${op.inUnit} run make (${made} ${op.outUnit})`, 422);
-      waste = made - good;
+      if (kept > made) throw new DomainError(`${good} good${sorting ? ` and ${sorting} sorting` : ''} ${op.outUnit} is more than the ${used} ${op.inUnit} run make (${made} ${op.outUnit})`, 422);
+      waste = made - kept;
     } else {
       waste = countOf(given.waste, `Waste ${op.outUnit}`);
-      used = inputFor(op as never, good, waste);
+      used = inputFor(op as never, kept, waste);
     }
-    if (good + waste <= 0) throw new DomainError(`Give the good ${op.outUnit} (and the ${op.inUnit} run)`, 422);
+    if (kept + waste <= 0) throw new DomainError(`Give the good ${op.outUnit} (and the ${op.inUnit} run)`, 422);
     const chosen = typeof given.wasteReason === 'string' && given.wasteReason.trim() ? given.wasteReason : null;
     const reason = waste > 0 ? await this.reasonOf(ctx, 'waste', chosen ?? 'PROCESS', given.note, 'Why is it waste?') : null;
     return { waste, used, reason };
@@ -1091,9 +1094,9 @@ export class ShopFloorService {
     }
     const runs = await runsOf(ctx, [woId]);
     const qc = await this.qcOf(ctx, view, runs);
-    // What goes on after the cancel: under lot QC, its accepted count less this entry's (PDF page 33)
-    const mineQc = qc.get(seq);
-    const goodAfter = mineQc?.gate.lots ? mineQc.forward - (mineQc.lots.find((l) => l.outputId === e.id)?.standing.accepted ?? 0) : (runs.get(runKey(woId, seq))?.good ?? 0) - e.goodQty;
+    // What goes on after the cancel: less what this entry gave, its accepted good (all of it, not under QC: PDF page 33) and its sorting
+    const mineQc = qc.get(seq) as OpQc;
+    const goodAfter = mineQc.forward - (mineQc.lots.find((l) => l.outputId === e.id)?.standing.accepted ?? e.goodQty) - e.sortingQty;
     for (const next of view.operations.filter((o) => o.after.includes(seq))) {
       const usedNext = runs.get(runKey(woId, next.seq))?.input ?? 0;
       if (roundTo(usedNext - goodAfter, 3) > 0) throw new DomainError(`${next.seq} ${next.label} used ${usedNext} ${next.inUnit} of ${op.label}'s output: cancel its entries first`, 409);
@@ -1119,7 +1122,7 @@ export class ShopFloorService {
     }
     await ctx.tx.update(workOrderOutputs).set({ cancelledAt: new Date(), cancelledBy: ctx.userId, cancelReason: why }).where(eq(workOrderOutputs.id, e.id));
     await this.qc.cancelWithEntry(ctx, e.id);
-    await this.audit.record(ctx, { docType: WORK_ORDER, docId: woId, action: 'update', changes: [{ field: `operation ${seq} entry ${entryNo}`, from: `${e.goodQty} good, ${e.wasteQty} waste`, to: 'cancelled' }], reason: why });
+    await this.audit.record(ctx, { docType: WORK_ORDER, docId: woId, action: 'update', changes: [{ field: `operation ${seq} entry ${entryNo}`, from: `${e.goodQty} good, ${e.sortingQty ? `${e.sortingQty} sorting, ` : ''}${e.scrapQty ? `${e.scrapQty} scrap, ` : ''}${e.wasteQty} waste`, to: 'cancelled' }], reason: why });
   }
 
   /**

@@ -45,7 +45,9 @@ export interface GoesWithInput {
   others?: { description?: unknown; quantity?: unknown; unit?: unknown; mustReturn?: unknown; note?: unknown }[];
 }
 /** A receipt: the good, and the sheets back (`back`, in the in unit: the waste is worked out) or the waste typed */
-export interface ReceiveInput { good?: unknown; back?: unknown; waste?: unknown; wasteReason?: unknown; note?: unknown; materials?: { mrLineId?: string; quantity?: unknown }[] }
+export interface ReceiveInput { good?: unknown; sorting?: unknown; back?: unknown; waste?: unknown; wasteReason?: unknown; note?: unknown; materials?: { mrLineId?: string; quantity?: unknown }[] }
+
+const backWords = (b: { good: number; sorting: number; waste: number }) => `${b.good} good, ${b.sorting ? `${b.sorting} sorting, ` : ''}${b.waste} waste`;
 
 const textOf = (v: unknown, what: string, max: number): string | null => {
   const t = typeof v === 'string' ? v.trim() : '';
@@ -635,9 +637,9 @@ export class JobWorkService {
 
   /** What came back on it: the input its live receipts used */
   private async receivedOf(ctx: Ctx, id: string) {
-    const [r] = await ctx.tx.select({ input: sql<string>`coalesce(sum(${workOrderOutputs.inputQty}), 0)`, good: sql<number>`coalesce(sum(${workOrderOutputs.goodQty}), 0)::int`, waste: sql<number>`coalesce(sum(${workOrderOutputs.wasteQty}), 0)::int` })
+    const [r] = await ctx.tx.select({ input: sql<string>`coalesce(sum(${workOrderOutputs.inputQty}), 0)`, good: sql<number>`coalesce(sum(${workOrderOutputs.goodQty}), 0)::int`, sorting: sql<number>`coalesce(sum(${workOrderOutputs.sortingQty}), 0)::int`, waste: sql<number>`coalesce(sum(${workOrderOutputs.wasteQty}), 0)::int` })
       .from(workOrderOutputs).where(and(eq(workOrderOutputs.jobWorkId, id), isNull(workOrderOutputs.cancelledAt)));
-    return { input: roundTo(Number(r?.input ?? 0), 3), good: r?.good ?? 0, waste: r?.waste ?? 0 };
+    return { input: roundTo(Number(r?.input ?? 0), 3), good: r?.good ?? 0, sorting: r?.sorting ?? 0, waste: r?.waste ?? 0 };
   }
 
   /**
@@ -653,12 +655,15 @@ export class JobWorkService {
     const f = await this.floor.readyFor(ctx, j.woId, j.seq);
     const { view, op } = f;
     const good = countOf(input.good, `Good ${op.outUnit}`);
+    // Kept apart from the good, for the next step (owner 2026-12-30)
+    const sorting = input.sorting === undefined || input.sorting === null || input.sorting === '' ? 0 : countOf(input.sorting, `Sorting ${op.outUnit}`);
+    if (sorting > 0 && !f.sorting) throw new DomainError(`${op.label} gives no Sorting: only good and waste`, 422);
     const received = await this.receivedOf(ctx, id);
     const outside = outsideOf(Number(j.quantity), received.input);
     const statusWhy = receiveWhy({ status: doc.status, outside, inUnit: op.inUnit, uses: 0 });
     if (statusWhy) throw new DomainError(statusWhy, 409);
-    // The good typed; the waste worked out from what came back (owner 2026-12-25), its reason Process waste unless chosen
-    const worked = await this.floor.wasteOf(ctx, op, good, input.back, input);
+    // The good and the sorting typed; the waste worked out from what came back (owner 2026-12-25), its reason Process waste unless chosen
+    const worked = await this.floor.wasteOf(ctx, op, good, input.back, input, sorting);
     const { waste, used: uses } = worked;
     const why = receiveWhy({ status: doc.status, outside, inUnit: op.inUnit, uses });
     if (why) throw new DomainError(why, 409);
@@ -668,7 +673,7 @@ export class JobWorkService {
     const [{ n }] = await ctx.tx.select({ n: sql<number>`coalesce(max(${workOrderOutputs.entryNo}), 0)::int` }).from(workOrderOutputs).where(eq(workOrderOutputs.runId, run.id));
     const entryNo = n + 1;
     const [out] = await ctx.tx.insert(workOrderOutputs).values({
-      tenantId: ctx.tenantId, runId: run.id, woId: j.woId, seq: j.seq, entryNo, goodQty: good, wasteQty: waste, wasteReasonId, inputQty: String(uses), operatorId: null, shiftId: null,
+      tenantId: ctx.tenantId, runId: run.id, woId: j.woId, seq: j.seq, entryNo, goodQty: good, sortingQty: sorting, wasteQty: waste, wasteReasonId, inputQty: String(uses), operatorId: null, shiftId: null,
       jobWorkId: id, note: textOf(input.note, 'The note', 500), createdBy: ctx.userId,
     }).returning({ id: workOrderOutputs.id });
     // The material it used, out of the job worker's place (its share by default, or as given)
@@ -700,8 +705,8 @@ export class JobWorkService {
       await ctx.tx.insert(workOrderOutputMaterials).values({ tenantId: ctx.tenantId, outputId: out.id, mrLineId: l.mrLineId, itemId: l.itemId, source: 'vendor', quantity: String(q), uom: l.uom, materialDocId: posted.id });
     }
     await this.docs.touch(ctx, id);
-    await this.audit.record(ctx, { docType: WORK_ORDER, docId: j.woId, action: 'update', changes: [{ field: `operation ${j.seq} entry ${entryNo}`, from: null, to: `${good} good, ${waste} waste ${op.outUnit} back from the job worker` }], reason });
-    await this.audit.record(ctx, { docType: JOB_WORK, docId: id, action: 'update', changes: [{ field: `receipt ${entryNo}`, from: null, to: `${good} good, ${waste} waste ${op.outUnit}` }], reason });
+    await this.audit.record(ctx, { docType: WORK_ORDER, docId: j.woId, action: 'update', changes: [{ field: `operation ${j.seq} entry ${entryNo}`, from: null, to: `${backWords({ good, sorting, waste })} ${op.outUnit} back from the job worker` }], reason });
+    await this.audit.record(ctx, { docType: JOB_WORK, docId: id, action: 'update', changes: [{ field: `receipt ${entryNo}`, from: null, to: `${backWords({ good, sorting, waste })} ${op.outUnit}` }], reason });
     return this.get(ctx, id);
   }
 
@@ -757,8 +762,8 @@ export class JobWorkService {
       await ctx.tx.update(jobWorkOrderMaterials).set({ backQty: String(roundTo(l.backQty + l.left - rest, 3)), backDocId: posted.id }).where(eq(jobWorkOrderMaterials.id, l.id));
     }
     await ctx.tx.update(jobWorkOrders).set({ closedAt: new Date(), closedBy: ctx.userId, closeNote: textOf(input.note, 'The note', 500) }).where(eq(jobWorkOrders.id, id));
-    await this.docs.transition(ctx, { id, action: 'close', reason: `${received.good} good, ${received.waste} waste back` });
-    await this.audit.record(ctx, { docType: WORK_ORDER, docId: j.woId, action: 'update', changes: [{ field: `operation ${j.seq} job work`, from: doc.label, to: 'closed' }], reason: `${received.good} good, ${received.waste} waste back` });
+    await this.docs.transition(ctx, { id, action: 'close', reason: `${backWords(received)} back` });
+    await this.audit.record(ctx, { docType: WORK_ORDER, docId: j.woId, action: 'update', changes: [{ field: `operation ${j.seq} job work`, from: doc.label, to: 'closed' }], reason: `${backWords(received)} back` });
     return this.get(ctx, id);
   }
 
@@ -778,7 +783,7 @@ export class JobWorkService {
     const outside = doc.status === 'sent' ? outsideOf(quantity, received.input) : 0;
     const lots = (f.qc.get(j.seq)?.lots ?? []).filter((l) => l.jobWorkId === id);
     const receipts = await ctx.tx.select({
-      id: workOrderOutputs.id, entryNo: workOrderOutputs.entryNo, good: workOrderOutputs.goodQty, waste: workOrderOutputs.wasteQty, input: workOrderOutputs.inputQty, note: workOrderOutputs.note, createdAt: workOrderOutputs.createdAt,
+      id: workOrderOutputs.id, entryNo: workOrderOutputs.entryNo, good: workOrderOutputs.goodQty, sorting: workOrderOutputs.sortingQty, waste: workOrderOutputs.wasteQty, input: workOrderOutputs.inputQty, note: workOrderOutputs.note, createdAt: workOrderOutputs.createdAt,
       wasteReason: sql<string | null>`(select r.label from reasons r where r.id = ${qualified(workOrderOutputs.wasteReasonId)})`, cancelledAt: workOrderOutputs.cancelledAt, cancelReason: workOrderOutputs.cancelReason,
     }).from(workOrderOutputs).where(eq(workOrderOutputs.jobWorkId, id)).orderBy(asc(workOrderOutputs.entryNo));
     const qcOpen = await this.qcOpenOf(ctx, j, f);
@@ -797,12 +802,12 @@ export class JobWorkService {
       machineId: j.machineId, jobWorker: m?.name ?? null, supplierCode: sup?.code ?? null, supplierName: sup?.name ?? null, place: loc?.name ?? null, changeReason: j.changeReason,
       quantity, expectedReturn: j.expectedReturn, overdue: doc.status === 'sent' && j.expectedReturn < today, wasteBy: j.wasteBy,
       vehicle: j.vehicle, transporter: j.transporter, ewayBill: j.ewayBill, note: j.note, sentAt: j.sentAt, closedAt: j.closedAt, closeNote: j.closeNote, createdAt: j.createdAt,
-      received, outside, stillToRun: f.ready, tab: tabOf(doc.status, receipts.filter((r) => !r.cancelledAt).length),
+      received, takesSorting: f.sorting, outside, stillToRun: f.ready, tab: tabOf(doc.status, receipts.filter((r) => !r.cancelledAt).length),
       // What the operations before it gave (owner 2026-12-25: the 900 good of coating is what lamination's job work sends)
       before: f.op.after.map((b) => {
         const o = f.view.operations.find((x) => x.seq === b);
         const r = f.runs.get(runKey(j.woId, b));
-        return { seq: b, label: o?.label ?? String(b), inUnit: o?.inUnit ?? null, outUnit: o?.outUnit ?? null, input: r?.input ?? 0, good: r?.good ?? 0, waste: r?.waste ?? 0, forward: f.qc.get(b)?.forward ?? r?.good ?? 0, done: r?.status === 'done' };
+        return { seq: b, label: o?.label ?? String(b), inUnit: o?.inUnit ?? null, outUnit: o?.outUnit ?? null, input: r?.input ?? 0, good: r?.good ?? 0, sorting: r?.sorting ?? 0, scrap: r?.scrap ?? 0, waste: r?.waste ?? 0, forward: f.qc.get(b)?.forward ?? r?.good ?? 0, done: r?.status === 'done' };
       }),
       materials,
       // The sheets themselves, the challan's first line (owner 2026-12-26): what the operations before it gave on
@@ -827,11 +832,12 @@ export class JobWorkService {
    * product, job worker; ?woId= one work order's. Newest first, those overdue at the top of sent
    */
   async list(ctx: Ctx, query: { tab?: string | null; q?: string | null; woId?: string | null; page?: number; limit?: number }) {
-    const rows = (await ctx.tx.execute<{ id: string; number: string | null; status: string; wo_id: string; wo_number: string | null; seq: number; operation: string; product_name: string | null; job_worker: string | null; supplier_name: string | null; quantity: string; expected_return: string; source: string; created_at: Date; received: string; good: number; waste: number; receipts: number; in_unit: string; out_unit: string }>(sql`
+    const rows = (await ctx.tx.execute<{ id: string; number: string | null; status: string; wo_id: string; wo_number: string | null; seq: number; operation: string; product_name: string | null; job_worker: string | null; supplier_name: string | null; quantity: string; expected_return: string; source: string; created_at: Date; received: string; good: number; sorting: number; waste: number; receipts: number; in_unit: string; out_unit: string }>(sql`
       select j.id, d.number, d.status, j.wo_id, wd.number as wo_number, j.seq, op.operation, (select case when op.order_id is null and count(distinct jr.order_id) > 1 then count(distinct jr.order_id) || ' products' else max(p.name) end
           from job_sheet_rows jr join orders_received o on o.id = jr.order_id left join products p on p.id = o.product_id where jr.sheet_id = w.job_sheet_id and (op.order_id is null or jr.order_id = op.order_id)) as product_name, m.name as job_worker, s.name as supplier_name, j.quantity, j.expected_return::text, j.source, j.created_at,
         coalesce((select sum(o.input_qty) from work_order_outputs o where o.job_work_id = j.id and o.cancelled_at is null), 0) as received,
         coalesce((select sum(o.good_qty) from work_order_outputs o where o.job_work_id = j.id and o.cancelled_at is null), 0)::int as good,
+        coalesce((select sum(o.sorting_qty) from work_order_outputs o where o.job_work_id = j.id and o.cancelled_at is null), 0)::int as sorting,
         coalesce((select sum(o.waste_qty) from work_order_outputs o where o.job_work_id = j.id and o.cancelled_at is null), 0)::int as waste,
         (select count(*) from work_order_outputs o where o.job_work_id = j.id and o.cancelled_at is null)::int as receipts,
         op.in_unit, op.out_unit
@@ -845,7 +851,7 @@ export class JobWorkService {
       const outside = r.status === 'sent' ? outsideOf(Number(r.quantity), Number(r.received)) : 0;
       return {
         id: r.id, number: r.number, status: r.status, statusWord: JWO_WORDS[r.status as JwoStatus] ?? r.status, woId: r.wo_id, woNumber: this.docs.labelOf(WORK_ORDER, r.wo_number), seq: r.seq, operation: r.operation,
-        productName: r.product_name, jobWorker: r.job_worker, supplierName: r.supplier_name, quantity: Number(r.quantity), inUnit: r.in_unit, outUnit: r.out_unit, good: r.good, waste: r.waste,
+        productName: r.product_name, jobWorker: r.job_worker, supplierName: r.supplier_name, quantity: Number(r.quantity), inUnit: r.in_unit, outUnit: r.out_unit, good: r.good, sorting: r.sorting, waste: r.waste,
         outside, expectedReturn: r.expected_return, overdue: r.status === 'sent' && r.expected_return < today, source: r.source, createdAt: r.created_at,
         tab: tabOf(r.status, r.receipts),
       };
