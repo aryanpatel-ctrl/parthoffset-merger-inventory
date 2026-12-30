@@ -57,6 +57,29 @@ export const stepOrder = (steps: PlanStep[]): PlanStep[] | null => {
   return out.length === steps.length ? out : null;
 };
 
+/** The process that turns die-cut sheets into pieces and parts the sales orders (owner 2026-12-28) */
+export const BLANKING = 'blanking';
+const DIE_CUTS = ['die_cut', 'die_cut_emboss'];
+/**
+ * A route with Blanking on it makes its pieces there: the die-cut (and a cutting) before it gives sheets, not pieces.
+ * A route from before Blanking makes them at its die-cut, as it did
+ */
+export const withBlanking = <T extends { operation: string; stage: Stage }>(steps: T[]): T[] =>
+  (steps.some((s) => s.operation === BLANKING) ? steps.map((s) => (s.stage === 'convert' && s.operation !== BLANKING ? { ...s, stage: 'sheet' as Stage } : s)) : steps);
+/**
+ * Operation codes with Blanking after the die-cut, when it is not there (compulsory, owner 2026-12-28). Its waste is
+ * stripped there: no Stripping of its own by itself (one may still be added to the plan)
+ */
+export const addBlanking = (ops: string[]): string[] => {
+  const cut = Math.max(...DIE_CUTS.map((d) => ops.lastIndexOf(d)));
+  return cut < 0 || ops.includes(BLANKING) ? ops : [...ops.slice(0, cut + 1), BLANKING, ...ops.slice(cut + 1).filter((o) => o !== 'stripping')];
+};
+/** Why a route is refused for its Blanking: a die-cut with none after it; null: fine */
+export const blankingWhy = (steps: { operation: string; label: string }[]): string | null => {
+  const cut = steps.find((s) => DIE_CUTS.includes(s.operation));
+  return cut && !steps.some((s) => s.operation === BLANKING) ? `Add Blanking after ${cut.label}: the sheets become pieces there and every sales order goes on by itself` : null;
+};
+
 /** One circle of the route, in words ("Printing → Die-cut → Printing"), for the refusal */
 const circleOf = (steps: PlanStep[]): string => {
   const bySeq = new Map(steps.map((s) => [s.seq, s]));
@@ -122,6 +145,8 @@ export interface PlanFigures {
   allowance: AllowanceMode;
   /** The Job Sheet's printing sheets with its wastage (the combined allowance), for allowance 'job_sheet' */
   grossSheets: number;
+  /** The sheets that give every sales order of the sheet its whole quantity (the largest of quantity ÷ UPS); none: target ÷ ups */
+  needSheets?: number;
 }
 export interface PlannedQuantities {
   steps: StepQuantity[];
@@ -151,7 +176,9 @@ export const planQuantities = (steps: PlanStep[], f: PlanFigures): PlannedQuanti
   if (!(Number.isInteger(f.paperCut) && f.paperCut > 0)) problems.push('The Job Sheet has no paper cut');
   const order = stepOrder(steps);
   if (problems.length || !order) return { steps: [], netSheets: 0, printingSheets: 0, paperSheets: 0, problems: problems.length ? problems : ['The route goes round in a circle'] };
-  const netSheets = sheetsFor(f.target, f.ups);
+  const netSheets = Math.max(sheetsFor(f.target, f.ups), f.needSheets ?? 0);
+  // Orders of uneven quantity: the sheets the largest needs give the others some extra
+  const pieces = netSheets > sheetsFor(f.target, f.ups) ? netSheets * f.ups : f.target;
   const out = new Map<number, StepQuantity>();
 
   if (f.allowance === 'job_sheet') {
@@ -169,7 +196,7 @@ export const planQuantities = (steps: PlanStep[], f: PlanFigures): PlannedQuanti
       const next = steps.filter((x) => x.after.includes(s.seq)).map((x) => out.get(x.seq) as StepQuantity);
       const outUnit = unitOut(s.stage);
       // The last step gives the target (in sheets when the job ends as sheets); a step before others gives what the most demanding one takes
-      const outQty = next.length ? Math.max(...next.map((q) => q.inQty)) : outUnit === 'pcs' ? f.target : netSheets;
+      const outQty = next.length ? Math.max(...next.map((q) => q.inQty)) : outUnit === 'pcs' ? pieces : netSheets;
       const y = s.yieldPct / 100;
       let inQty: number; let how: string;
       if (s.stage === 'convert') {
@@ -217,6 +244,8 @@ export interface MaterialLine {
   status: LineStatus;
   /** What is missing, named (Incomplete only) */
   missing: string[];
+  /** The one sales order that uses it (its glue); none: the whole sheet's */
+  orderId?: string | null;
 }
 
 /**

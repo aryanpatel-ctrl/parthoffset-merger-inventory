@@ -19,10 +19,12 @@ import { FloorMaterialService } from './floor-material.service';
 import { JobWorkService } from './job-work.service';
 import { OperatorLinkService } from './operator-link.service';
 import { ShopFloorService } from './shop-floor.service';
+import { FloorReportService } from './floor-report.service';
+import { SheetFlowService } from './sheet-flow.service';
 import { WorkOrderService } from './work-order.service';
 import { NEXT_STARTS, RELEASE_LATE_RULES, TOOL_KINDS } from './domain/work-order-rules';
 import { FgDecisionService } from './fg-decision.service';
-import { DOWNTIME, FG_DECISION, FG_RECEIPT, FINAL_QC, GLUE_RATES, JOB_PLAN, JOB_WORK, JOB_PLAN_ALLOWANCE, MAKER_MAY_APPROVE, NEXT_STEP_STARTS, PLACE_AFTER_DONE, START_WAITS_FOR_FLOOR, RELEASE_AFTER_DAYS, RELEASE_LATE, RELEASE_TOOLS, STANDARD_PRODUCTION_DAYS, WORK_ORDER, QC_EVERY_PROCESS, FIRST_SHEET_AT_START } from './manufacturing-types';
+import { DOWNTIME, FG_DECISION, FG_RECEIPT, FINAL_QC, GLUE_RATES, JOB_PLAN, JOB_WORK, JOB_PLAN_ALLOWANCE, MAKER_MAY_APPROVE, NEXT_STEP_STARTS, PLACE_AFTER_DONE, SHEET_FLOW, START_WAITS_FOR_FLOOR, RELEASE_AFTER_DAYS, RELEASE_LATE, RELEASE_TOOLS, STANDARD_PRODUCTION_DAYS, WORK_ORDER, QC_EVERY_PROCESS, FIRST_SHEET_AT_START } from './manufacturing-types';
 
 /**
  * Manufacturing, built again from scratch one step at a time (owner 2026-12-24; backend/docs/manufacturing-plan-2026-12-24.md,
@@ -31,8 +33,8 @@ import { DOWNTIME, FG_DECISION, FG_RECEIPT, FINAL_QC, GLUE_RATES, JOB_PLAN, JOB_
  */
 @Module({
   imports: [MastersModule, ProductionModule, ProcessStepsModule, StockModule],
-  providers: [JobPlanService, JobDetailsService, WorkOrderService, ScheduleService, ShopFloorService, InProcessQcService, JobWorkService, DowntimeService, FloorMaterialService, CompletionService, FgDecisionService, OperatorLinkService],
-  exports: [JobPlanService, JobDetailsService, WorkOrderService, ScheduleService, ShopFloorService, InProcessQcService, JobWorkService, DowntimeService, FloorMaterialService, CompletionService, FgDecisionService, OperatorLinkService],
+  providers: [JobPlanService, JobDetailsService, WorkOrderService, ScheduleService, ShopFloorService, SheetFlowService, FloorReportService, InProcessQcService, JobWorkService, DowntimeService, FloorMaterialService, CompletionService, FgDecisionService, OperatorLinkService],
+  exports: [JobPlanService, JobDetailsService, WorkOrderService, ScheduleService, ShopFloorService, SheetFlowService, FloorReportService, InProcessQcService, JobWorkService, DowntimeService, FloorMaterialService, CompletionService, FgDecisionService, OperatorLinkService],
 })
 export class ManufacturingModule implements OnModuleInit {
   constructor(
@@ -103,6 +105,10 @@ export class ManufacturingModule implements OnModuleInit {
     // Owner 2026-12-25: the next operation is placed on the Shop Floor (and released) only once the one before is finished and its QC passed
     this.settings.define({
       key: PLACE_AFTER_DONE, label: 'Shop Floor: an operation is placed and released once every operation before it is finished and its QC passed (off: placed and released ahead, in route order)',
+      schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'],
+    });
+    this.settings.define({
+      key: SHEET_FLOW, label: 'Shop Floor: every machine step is Make Ready, then Production; sheets go on as Good, Sorting and Scrap; Blanking after the die-cut parts the sales orders (off: one Start and output entries, the die-cut makes the pieces)',
       schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'],
     });
     // Owner 2026-12-25: the start waits until the floor has what the step uses from it (off: it starts, entries use what is there)

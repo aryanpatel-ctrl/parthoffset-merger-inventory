@@ -330,6 +330,8 @@ export default function PlatePage({ kind, id: propId, isReadOnly = false, initia
     : !received && currentStep === 1 ? { label: "Send to vendor", onClick: sendNow, tooltip: noRight, isDisabled: !!noRight, testId: "plate-send" }
       : !received ? { label: "Mark received", onClick: () => setAsk("received"), tooltip: noRight, isDisabled: !!noRight, testId: "plate-received" }
         : toQc ? { label: "QC check", onClick: () => setAsk("qc"), tooltip: noRight, isDisabled: !!noRight, testId: "plate-qc" }
+        // Finished in the old app, which made no tool: added by one press
+        : !toolId ? { label: "Add to tools", onClick: () => run(() => apiClient.post(`/${k.path}/${id}/add-tool`, {}), `${p.number}: its tool is ready`), tooltip: noRight, isDisabled: !!noRight, testId: "plate-add-tool" }
         : toolCondition === "inspect" || toolCondition === "damaged"
           ? { label: toolCondition === "damaged" ? "Repaired" : "Inspect tool", onClick: () => { setInspectResult("inspect_ok"); setAsk("tool"); }, tooltip: hasPermission("machine_update") ? "" : "You do not have the right to move tools (machine_update)", isDisabled: !hasPermission("machine_update"), testId: "plate-inspect" }
           : null;

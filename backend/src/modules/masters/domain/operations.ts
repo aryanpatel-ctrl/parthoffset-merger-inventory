@@ -84,6 +84,7 @@ export const OPERATION_KINDS = {
   die_cut: { label: 'Die-cut', stage: 'convert', unitIn: 'Sheets', unitOut: 'Pcs', perSide: false, materials: [], tools: ['die_drawing'], askedWhen: 'die cut' },
   die_cut_emboss: { label: 'Die-cut with emboss', stage: 'convert', unitIn: 'Sheets', unitOut: 'Pcs', perSide: false, materials: [], tools: ['die_drawing', 'emboss'], askedWhen: 'die cut with emboss (one pass)' },
   guillotine: { label: 'Guillotine cutting', stage: 'convert', unitIn: 'Sheets', unitOut: 'Pcs', perSide: false, materials: [], tools: [], askedWhen: 'cutting (printed sheets cut to size)' },
+  blanking: { label: 'Blanking', stage: 'convert', unitIn: 'Sheets', unitOut: 'Pcs', perSide: false, materials: [], tools: [], askedWhen: 'after a die-cut, always: the sheets become pieces and every sales order goes on by itself' },
   stripping: { label: 'Stripping', stage: 'piece', unitIn: 'Pcs', unitOut: 'Pcs', perSide: false, materials: [], tools: [], askedWhen: 'die cut (the waste stripped from the pieces)' },
   pasting: { label: 'Pasting', stage: 'piece', unitIn: 'Pcs', unitOut: 'Pcs', perSide: false, materials: ['ink'], tools: [], askedWhen: 'a pasting option (side, back to back, window)' },
   folding: { label: 'Folding', stage: 'piece', unitIn: 'Pcs', unitOut: 'Pcs', perSide: false, materials: [], tools: [], askedWhen: 'folding' },
@@ -166,6 +167,7 @@ export const ALWAYS_ON: Partial<Record<BuiltInKind, string>> = {
   sheeting: 'it cuts the paper sheets into printing sheets whenever a paper sheet gives 2 or more',
   printing: 'every job is printed',
   die_cut: 'it makes the pieces of a die-cut job',
+  blanking: 'it parts the sales orders of every die-cut job',
   packing: 'every job is packed',
 };
 
@@ -272,6 +274,7 @@ export const kindsForMachineType = (type: string | null | undefined): BuiltInKin
   if (/die/.test(t)) { out.add('die_cut'); out.add('die_cut_emboss'); }
   else if (/emboss/.test(t)) out.add('emboss');
   if (/guillotine|cutting|cutter|polar/.test(t) && !/die/.test(t)) { out.add('sheeting'); out.add('guillotine'); }
+  if (/blank/.test(t)) out.add('blanking');
   if (/strip/.test(t)) out.add('stripping');
   if (/past|pest|glu/.test(t)) out.add('pasting');
   if (/fold/.test(t)) out.add('folding');

@@ -43,7 +43,7 @@ describe('the fixed list', () => {
     // The Operation master's check keeps the ones the flow can't do without active (0214)
     expect([...ALWAYS_ON_CODES].sort()).toEqual(Object.keys(ALWAYS_ON).sort());
     for (const k of OPERATION_KIND_LIST) for (const tool of OPERATION_KINDS[k].tools) expect([k, tool in STEP_KINDS]).toEqual([k, true]);
-    expect(OPERATION_KIND_LIST.filter((k) => OPERATION_KINDS[k].unitIn === 'Sheets' && OPERATION_KINDS[k].unitOut === 'Pcs')).toEqual(['die_cut', 'die_cut_emboss', 'guillotine']);
+    expect(OPERATION_KIND_LIST.filter((k) => OPERATION_KINDS[k].unitIn === 'Sheets' && OPERATION_KINDS[k].unitOut === 'Pcs')).toEqual(['die_cut', 'die_cut_emboss', 'guillotine', 'blanking']);
     expect([operationKindOf('Die-cut', BUILT_IN_CATALOGUE), operationKindOf(' spot uv ', BUILT_IN_CATALOGUE), operationKindOf('die_cut_emboss', BUILT_IN_CATALOGUE)]).toEqual(['die_cut', 'spot_uv', 'die_cut_emboss']);
     expect(refusal(() => operationKindOf('', BUILT_IN_CATALOGUE))).toMatch(/^An operation is one of: sheeting, printing/);
   });
@@ -121,7 +121,7 @@ describe('the factory\'s own process types (owner 2026-11-17: a new process with
   ]);
 
   test('known like a built-in one, in the floor\'s order: a sheet\'s after the built-in sheet operations, the pieces\' after theirs; an inactive one kept for its label', () => {
-    expect(kinds.codes({ activeOnly: true })).toEqual([...OPERATION_KIND_LIST.slice(0, 8), 'hot_stamp_gold', ...OPERATION_KIND_LIST.slice(8, 15), 'window_patching', 'packing']);
+    expect(kinds.codes({ activeOnly: true })).toEqual([...OPERATION_KIND_LIST.slice(0, 8), 'hot_stamp_gold', ...OPERATION_KIND_LIST.slice(8, -1), 'window_patching', 'packing']);
     expect(kinds.def('window_patching')).toMatchObject({ label: 'Window patching', stage: 'piece', unitIn: 'Pcs', unitOut: 'Pcs', perSide: false, tools: [], builtIn: false, usesMaterial: true });
     expect(kinds.def('hot_stamp_gold')).toMatchObject({ unitIn: 'Sheets', unitOut: 'Sheets', perSide: true });
     expect([kinds.label('braille'), kinds.label('gone_type'), kinds.def('pasting').usesMaterial]).toEqual(['Braille', 'gone_type', true]);

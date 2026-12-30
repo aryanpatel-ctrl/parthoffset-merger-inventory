@@ -17,12 +17,13 @@ import { ItemsService } from '../masters/items.service';
 import { MrService } from '../stock/mr.service';
 import { StockLedgerService } from '../stock/stock-ledger.service';
 import { FG_RECEIPT, FINAL_QC, WORK_ORDER } from './manufacturing-types';
+import { splitByUps } from './domain/sheet-flow-rules';
 import { lineAdjustmentsOf, openJobWorkOf } from './shop-floor-reads';
 import { FloorMaterialService } from './floor-material.service';
 import { ShopFloorService } from './shop-floor.service';
 import { WorkOrderService } from './work-order.service';
 
-export interface ReceiveInput { quantity?: unknown; postingDate?: string | null }
+export interface ReceiveInput { quantity?: unknown; /** Each sales order's pieces (owner 2026-12-28: one may be received before the others) */ orders?: { orderId?: unknown; quantity?: unknown }[]; postingDate?: string | null }
 export interface StopInput { reason?: unknown; note?: unknown }
 export interface FinalQcInput { lines?: { lineNo?: unknown; accepted?: unknown; rejected?: unknown; reason?: unknown }[]; note?: unknown }
 
@@ -35,29 +36,6 @@ const wholeOf = (v: unknown, what: string): number => {
   const n = v === undefined || v === null || v === '' ? 0 : Number(v);
   if (!Number.isInteger(n) || n < 0) throw new DomainError(`${what} is a whole number, 0 or more`, 422);
   return n;
-};
-
-/**
- * Split pieces over a Job Sheet's rows by their UPS (each printing sheet gives every row its UPS of pieces): the rows'
- * shares of everything received so far, less what each was given before, so rounding never drifts; the remainder to
- * the first rows. Exported for its unit test
- */
-export const splitByUps = (rows: { ups: number }[], before: number[], total: number): number[] => {
-  const ups = rows.reduce((t, r) => t + Math.max(0, r.ups), 0);
-  if (!rows.length) return [];
-  const all = total + before.reduce((t, b) => t + b, 0);
-  const shares = rows.map((r) => (ups > 0 ? Math.floor((all * Math.max(0, r.ups)) / ups) : 0));
-  let left = all - shares.reduce((t, s) => t + s, 0);
-  for (let i = 0; left > 0; i = (i + 1) % rows.length, left -= 1) shares[i] += 1;
-  const now = shares.map((s, i) => Math.max(0, s - (before[i] ?? 0)));
-  // Never more than this receipt: a row given more before than its share keeps it, the others give way, the last first
-  let over = now.reduce((t, s) => t + s, 0) - total;
-  for (let i = now.length - 1; over > 0 && i >= 0; i -= 1) {
-    const take = Math.min(over, now[i]);
-    now[i] -= take;
-    over -= take;
-  }
-  return now;
 };
 
 /**
@@ -131,12 +109,17 @@ export class CompletionService {
 
   /** The work order's end as its page shows it: what may be received, its receipts, the reconciliation and each button's why */
   async view(ctx: Ctx, woId: string) {
-    const { view, last } = await this.floor.finalOutput(ctx, woId);
+    const { view, last, orders: ends } = await this.floor.finalOutput(ctx, woId);
     const receipts = await this.receiptsOf(ctx, woId);
     const live = receipts.filter((r) => r.status !== 'cancelled');
     const received = live.reduce((t, r) => t + r.quantity, 0);
-    const forward = last.length ? Math.min(...last.map((o) => o.forward)) : 0;
-    const available = Math.max(0, Math.floor(forward) - received);
+    // Each sales order by itself after Blanking (owner 2026-12-28): what it gave on, less what is received of it
+    const orders = ends?.map((o) => {
+      const got = live.reduce((t, r) => t + r.lines.filter((l) => l.orderId === o.orderId).reduce((s, l) => s + l.quantity, 0), 0);
+      return { ...o, received: got, available: Math.max(0, o.forward - got), short: Math.max(0, o.quantity - got) };
+    }) ?? null;
+    const forward = orders ? orders.reduce((t, o) => t + o.forward, 0) : last.length ? Math.min(...last.map((o) => o.forward)) : 0;
+    const available = orders ? orders.reduce((t, o) => t + o.available, 0) : Math.max(0, Math.floor(forward) - received);
     const finalQc = (await this.settings.get<boolean>(ctx, FINAL_QC, { plantId: view.plantId })).value !== false;
     const waitingQc = live.filter((r) => r.status === 'posted' && r.waitsQc);
     const accepted = live.reduce((t, r) => t + r.lines.reduce((s, l) => s + (l.accepted ?? (r.waitsQc ? 0 : l.quantity)), 0), 0);
@@ -147,12 +130,12 @@ export class CompletionService {
     const receiveWhy = !['running', 'completed'].includes(status) ? (status === 'closed' ? 'It is closed' : 'Once it runs on the shop floor')
       : status === 'completed' ? 'It is completed' : available <= 0 ? (last.some((o) => o.waitingQc > 0) ? `Nothing more is ready: ${last.map((o) => `${o.label} has ${o.waitingQc} waiting for QC`).join(', ')}` : 'Nothing more is ready from its last operation') : null;
     return {
-      lastOperations: last, forward, received, available, finalQc, accepted, rejected, waitingQc: waitingQc.reduce((t, r) => t + r.quantity, 0),
+      lastOperations: last, orders, forward, received, available, finalQc, accepted, rejected, waitingQc: waitingQc.reduce((t, r) => t + r.quantity, 0),
       target: view.targetQty, receipts, reconciliation, receiveWhy,
       // Short by QC's scrap (owner 2026-12-26): what is still to settle, the make-up work orders, Make up / Close short's why
       shortage: await this.workOrders.shortage(ctx, woId),
       stop: await this.stopOf(ctx, view, { available, waitingLast: last.reduce((t, o) => t + o.waitingQc, 0), reconciliation }),
-      completeWhy: status !== 'running' ? (status === 'completed' || status === 'closed' ? `It is ${status} already` : 'Once it runs on the shop floor') : (await this.completeWhy(ctx, view, { done, available, received })).join('\n') || null,
+      completeWhy: status !== 'running' ? (status === 'completed' || status === 'closed' ? `It is ${status} already` : 'Once it runs on the shop floor') : (await this.completeWhy(ctx, view, { done, available, received, sorting: orders?.filter((o) => o.waitingSorting > 0) ?? [] })).join('\n') || null,
       closeWhy: status !== 'completed' ? (status === 'closed' ? 'It is closed already' : 'Once it is completed') : waitingQc.length ? `Final QC first: ${waitingQc.map((r) => r.number).join(', ')}` : null,
     };
   }
@@ -198,10 +181,11 @@ export class CompletionService {
   }
 
   /** What still keeps a running work order from completing, in words (each its own line) */
-  private async completeWhy(ctx: Ctx, view: Awaited<ReturnType<ShopFloorService['finalOutput']>>['view'], f: { done: boolean; available: number; received: number }) {
+  private async completeWhy(ctx: Ctx, view: Awaited<ReturnType<ShopFloorService['finalOutput']>>['view'], f: { done: boolean; available: number; received: number; sorting: { sobNumber: string | null; waitingSorting: number }[] }) {
     const out: string[] = [];
     const open = view.operations.filter((o) => o.state !== 'Done');
     if (open.length) out.push(`Finish ${open.map((o) => `${o.seq} ${o.label}`).join(', ')} first`);
+    for (const o of f.sorting) out.push(`${o.sobNumber ?? 'A sales order'}: ${o.waitingSorting} Sorting pieces are not checked yet`);
     if (f.available > 0) out.push(`${f.available} pieces are ready and not received: receive them first`);
     out.push(...await this.openWork(ctx, view));
     // QC's scrap (owner 2026-12-26): made up by a make-up work order or closed short with a reason first
@@ -261,7 +245,14 @@ export class CompletionService {
     const { view } = await this.floor.finalOutput(ctx, woId);
     const v = await this.view(ctx, woId);
     if (v.receiveWhy) throw new DomainError(`${view.number}: ${v.receiveWhy}`, 409);
-    const quantity = input.quantity === undefined || input.quantity === null || input.quantity === '' ? v.available : wholeOf(input.quantity, 'The pieces received');
+    const asked = v.orders && Array.isArray(input.orders) ? input.orders : null;
+    for (const a of asked ?? []) if (!v.orders?.some((o) => o.orderId === a?.orderId)) throw new DomainError('A sales order given is not on this job', 422);
+    const named = asked && v.orders ? v.orders.map((o) => {
+      const q = wholeOf(asked.find((a) => a.orderId === o.orderId)?.quantity, `${o.sobNumber ?? 'A sales order'}: the pieces received`);
+      if (q > o.available) throw new DomainError(`${o.sobNumber ?? 'A sales order'}: only ${o.available} pieces are ready and not received yet (${q} given)`, 422);
+      return q;
+    }) : null;
+    const quantity = named ? named.reduce((t, q) => t + q, 0) : input.quantity === undefined || input.quantity === null || input.quantity === '' ? v.available : wholeOf(input.quantity, 'The pieces received');
     if (quantity <= 0) throw new DomainError('Give the pieces received', 422);
     if (quantity > v.available) throw new DomainError(`Only ${v.available} pieces are ready from ${v.lastOperations.map((o) => o.label).join(', ')} and not received yet (${quantity} given)`, 422);
     const postingDate = await this.ledger.checkPostingDate(ctx, { companyId: view.companyId, plantIds: [view.plantId] }, input.postingDate ?? null);
@@ -269,7 +260,11 @@ export class CompletionService {
     if (!rows.length) throw new DomainError(`${view.jobSheetNumber} has no order on it`, 409);
     // What each row was given before, so the shares follow the UPS over every receipt
     const before = rows.map((r) => v.receipts.filter((x) => x.status !== 'cancelled').reduce((t, x) => t + x.lines.filter((l) => l.orderId === r.orderId).reduce((s, l) => s + l.quantity, 0), 0));
-    const shares = splitByUps(rows, before, quantity);
+    // Each order its own pieces: as named, else what each has ready, one after the other
+    let rest = quantity;
+    const own = v.orders?.map((o, i) => { const q = named ? named[i] : Math.min(rest, o.available); rest -= named ? 0 : q; return { orderId: o.orderId, q }; });
+    // (an order on two rows of the sheet: all on its first)
+    const shares = own ? rows.map((r, i) => (rows.findIndex((x) => x.orderId === r.orderId) === i ? own.find((o) => o.orderId === r.orderId)?.q ?? 0 : 0)) : splitByUps(rows, before, quantity);
     const waitsQc = v.finalQc;
     const { fg } = await this.org.manufacturingPlaces(ctx, view.plantId);
     // Valued at the job's material used so far less what its earlier receipts took (no cost shown: stock needs a value)
@@ -369,7 +364,11 @@ export class CompletionService {
     const v = await this.view(ctx, woId);
     if (v.completeWhy) throw new DomainError(v.completeWhy.split('\n').join('; '), 409);
     const note = textOf(input.note, 'The note');
-    if (v.received < v.target && (note ?? '').length < MIN_REASON) throw new DomainError(`${v.received} of ${v.target} pieces were made: say why it is completed short (at least ${MIN_REASON} characters)`, 422);
+    // Every sales order its own quantity: one short is said, whatever the others made extra
+    const short = v.orders?.filter((o) => o.short > 0) ?? [];
+    if (v.orders ? short.length > 0 : v.received < v.target) {
+      if ((note ?? '').length < MIN_REASON) throw new DomainError(`${short.length > 0 ? short.map((o) => `${o.sobNumber ?? o.productName}: ${o.received} of ${o.quantity}`).join('; ') : `${v.received} of ${v.target}`} pieces were made: say why it is completed short (at least ${MIN_REASON} characters)`, 422);
+    }
     const wo = await this.docs.get(ctx, woId);
     await ctx.tx.update(workOrders).set({ completedAt: new Date(), completedBy: ctx.userId, completeNote: note, updatedAt: new Date() }).where(eq(workOrders.id, woId));
     await this.docs.transition(ctx, { id: woId, action: 'complete', reason: note ?? undefined });

@@ -23,7 +23,7 @@ import { JobSheetController } from './production.controller';
 import { INK_COVERAGE_FROM_PDFS, INK_COVERAGE_UNREAD, INK_RATES, JS, MAX_OVER_ORDER, PROCESS_INKS } from './production-types';
 
 /**
- * Production: Job Sheets (the plan of one product's paper and print; owner 2026-12-02: no gang jobs) with the ink and
+ * Production: Job Sheets (the plan of a sheet's paper and print; owner 2026-12-28: one sheet may carry many sales orders) with the ink and
  * coating / lamination calculators. Takes part in the order flow through the sales hooks (quantity changes). What comes
  * after the Job Sheet (the old Job Card and manufacturing) was removed on 2026-12-24, to be built again step by step
  * (backend/docs/manufacturing-plan-2026-12-24.md)

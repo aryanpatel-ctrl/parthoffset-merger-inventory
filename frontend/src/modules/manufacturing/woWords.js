@@ -52,7 +52,7 @@ export const FLOOR_TABS = {
   done: { label: "Done", color: "#0BB783" },
 };
 export const floorStateColour = (state = "") =>
-  state === "Placed" ? "#8950FC" : state === "Rejected" ? "#F64E60" : state === "Ready" ? "#1BC5BD" : state === "Running" ? "#3699FF" : state === "With QC" ? "#F6AD55" : state.startsWith("Paused") ? "#FFA800" : state === "Done" ? "#0BB783" : "#6c757d";
+  state === "Placed" ? "#8950FC" : state === "Rejected" ? "#F64E60" : state === "Ready" ? "#1BC5BD" : ["Running", "Make Ready"].includes(state) ? "#3699FF" : ["Make Ready done", "To count"].includes(state) ? "#1BC5BD" : state === "Counted" ? "#F6AD55" : state === "With QC" ? "#F6AD55" : state.startsWith("Paused") ? "#FFA800" : state === "Done" ? "#0BB783" : "#6c757d";
 
 /** The In-process QC page's tabs (step 9): QC's queue of first sheets and lots */
 export const QC_TABS = {
@@ -88,6 +88,9 @@ export const DOWNTIME_TABS = {
   cancelled: { label: "Cancelled", color: "#6c757d" },
 };
 export const downtimeColour = (status = "") => DOWNTIME_TABS[status]?.color || "#6c757d";
+/** Seconds as h:mm:ss (a running clock), or in words for a report: 1 h 5 min, 4 min, 20 s */
+export const clockWords = (s = 0) => { const t = Math.max(0, Math.floor(s)); return `${Math.floor(t / 3600) ? `${Math.floor(t / 3600)}:` : ""}${String(Math.floor((t % 3600) / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`; };
+export const timeWords = (s) => (s === null || s === undefined ? "-" : s >= 86400 ? `${Math.floor(s / 86400)} d ${Math.floor((s % 86400) / 3600)} h` : s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min` : s >= 60 ? `${Math.floor(s / 60)} min` : `${Math.floor(s)} s`);
 /** Minutes as hours and minutes */
 export const minutesWords = (m = 0) => (m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`);
 

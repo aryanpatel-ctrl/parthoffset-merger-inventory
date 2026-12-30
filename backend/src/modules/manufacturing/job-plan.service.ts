@@ -9,7 +9,7 @@ import { MIN_REASON } from '../../core/documents/lifecycle';
 import { DomainError } from '../../core/domain-error';
 import { SettingsService } from '../../core/settings/settings.service';
 import type { Ctx } from '../../db/db.service';
-import { documents, items, jobPlanLines, jobPlans, jobPlanSteps, jobSheetRows, jobSheets, ordersReceived, processOptions, products, salesOrderBookings } from '../../db/schema';
+import { clients, documents, items, jobPlanLines, jobPlans, jobPlanSteps, jobSheetRows, jobSheets, ordersReceived, processOptions, products, salesOrderBookings } from '../../db/schema';
 import type { OperationCatalogue } from '../masters/domain/operations';
 import { OperationStandardsService } from '../masters/operation-standards.service';
 import { OperationTypesService } from '../masters/operation-types.service';
@@ -19,12 +19,13 @@ import { FinishCalculatorService } from '../production/finish-calculator.service
 import { InkCalculatorService } from '../production/ink-calculator.service';
 import { JobSheetService } from '../production/job-sheet.service';
 import { qualified } from '../../db/sql-helpers';
+import { sheetQuantityOf } from '../production/domain/production-rules';
 import { JS } from '../production/production-types';
 import {
-  AllowanceMode, approvalBlockers, calcStatusOf, lineOf, MaterialLine, planQuantities, PlannedQuantities, PlanStep, routeProblems, shareOf, Stage,
+  addBlanking, AllowanceMode, approvalBlockers, blankingWhy, calcStatusOf, lineOf, MaterialLine, planQuantities, PlannedQuantities, PlanStep, routeProblems, shareOf, Stage, withBlanking,
   PAPER_CUTS,
 } from './domain/job-plan-rules';
-import { GLUE_RATES, JOB_PLAN, JOB_PLAN_ALLOWANCE, MAKER_MAY_APPROVE, PLANNED_AS } from './manufacturing-types';
+import { GLUE_RATES, JOB_PLAN, JOB_PLAN_ALLOWANCE, MAKER_MAY_APPROVE, PLANNED_AS, SHEET_FLOW } from './manufacturing-types';
 
 /** A step as the planner sends it on a save (the route editor) */
 export interface StepInput { seq?: unknown; operation?: unknown; after?: unknown; yieldPct?: unknown; setupLoss?: unknown }
@@ -120,16 +121,42 @@ export class JobPlanService {
       return [kinds.stageIndex(op), r ? r.seq : 1000 + listIndex(op)];
     };
     ops.sort((a, b) => { const [sa, ra] = placeOf(a); const [sb, rb] = placeOf(b); return sa - sb || ra - rb; });
+    // Blanking after the die-cut, always (owner 2026-12-28)
+    const route = await this.sheetFlow(ctx, sheet.plantId) ? addBlanking(ops) : ops;
     const figures = await this.standards.forPlant(ctx, sheet.plantId);
     const figureOf = (op: string) => figures.find((f) => f.operation === op && f.plantId === sheet.plantId) ?? figures.find((f) => f.operation === op && f.plantId === null);
-    return ops.map((op, i) => {
+    return withBlanking(route.map((op, i) => {
       const d = kinds.def(op);
       const f = figureOf(op) as { runningWastePct?: number | null; makeReadyWaste?: number | null } | undefined;
       const yieldPct = f?.runningWastePct != null && f.runningWastePct < 100 ? Math.round((100 - f.runningWastePct) * 100) / 100 : 100;
       return {
         seq: i + 1, operation: op, label: d.label, stage: d.stage as Stage, after: i ? [i] : [], yieldPct, setupLoss: f?.makeReadyWaste ?? 0,
       };
-    });
+    }));
+  }
+
+  /** Whether the floor runs Make Ready, Production and Blanking (owner 2026-12-28; a setting) */
+  async sheetFlow(ctx: Ctx, plantId: string) {
+    return (await this.settings.get<boolean>(ctx, SHEET_FLOW, { plantId })).value !== false;
+  }
+
+  /**
+   * The Job Sheet's rows as the plan counts them: each sales order's UPS and quantity, and the sheets that give every one
+   * of them its whole quantity (owner 2026-12-28: no order may come out short)
+   */
+  private async ordersOn(ctx: Ctx, plan: { jobSheetId: string }) {
+    const rows = await ctx.tx.select({
+      orderId: jobSheetRows.orderId, sobId: jobSheetRows.sobId, ups: jobSheetRows.ups, productionQty: jobSheetRows.productionQty, productName: products.name, clientName: clients.name,
+      orderNumber: sql<string | null>`(select d.number from documents d where d.id = ${qualified(jobSheetRows.orderId)})`, sobNumber: sql<string | null>`(select d.number from documents d where d.id = ${qualified(jobSheetRows.sobId)})`,
+    }).from(jobSheetRows).innerJoin(ordersReceived, eq(ordersReceived.id, jobSheetRows.orderId)).leftJoin(products, eq(products.id, ordersReceived.productId)).leftJoin(clients, eq(clients.id, ordersReceived.clientId))
+      .where(eq(jobSheetRows.sheetId, plan.jobSheetId)).orderBy(asc(jobSheetRows.lineNo));
+    return { rows, needSheets: rows.length > 1 ? sheetQuantityOf(rows) : 0 };
+  }
+
+  /** Whether a sales order asks a process of the route, by what its SOB ticks (after Blanking only those that ask one do it) */
+  async asksOf(ctx: Ctx, plan: { jobSheetId: string; orders: { orderId: string; sobId: string }[] }): Promise<(orderId: string, operation: string) => boolean> {
+    const asked = new Map((await this.sheets.askedOperations(ctx, plan.jobSheetId)).map((a) => [a.operation as string, new Set(a.sobIds)]));
+    return (orderId, operation) => plan.orders.some((o) => o.orderId === orderId && asked.get(operation)?.has(o.sobId));
   }
 
   private async saveSteps(ctx: Ctx, planId: string, steps: PlanStep[]) {
@@ -215,7 +242,7 @@ export class JobPlanService {
       const setupLoss = g.setupLoss === undefined ? 0 : intOf(g.setupLoss, `${where}'s setup loss`);
       out.push({ seq, operation, label: d.label, stage: d.stage as Stage, after, yieldPct, setupLoss });
     }
-    return out;
+    return withBlanking(out);
   }
 
   /** Worked out again from the masters as they are now (exception 12: a rate entered, the line becomes Complete) */
@@ -232,7 +259,8 @@ export class JobPlanService {
     const plan = await this.header(ctx, id);
     const kinds = await this.opTypes.catalogue(ctx);
     const steps = await this.stepsOf(ctx, id, kinds);
-    const q = planQuantities(steps, { target: plan.targetQty, ups: plan.ups, paperCut: plan.paperCut, allowance: plan.allowance, grossSheets: plan.grossSheets });
+    const { needSheets } = await this.ordersOn(ctx, plan);
+    const q = planQuantities(steps, { target: plan.targetQty, ups: plan.ups, paperCut: plan.paperCut, allowance: plan.allowance, grossSheets: plan.grossSheets, needSheets });
     for (const s of q.steps) {
       await ctx.tx.update(jobPlanSteps).set({ inQty: s.inQty, inUnit: s.inUnit, outQty: s.outQty, outUnit: s.outUnit, how: s.how.slice(0, 500) })
         .where(and(eq(jobPlanSteps.planId, id), eq(jobPlanSteps.seq, s.seq)));
@@ -242,7 +270,7 @@ export class JobPlanService {
     if (lines.length) {
       await ctx.tx.insert(jobPlanLines).values(lines.map((l, i) => ({
         tenantId: ctx.tenantId, planId: id, lineNo: i + 1, kind: l.kind, stepSeq: l.stepSeq, itemId: l.itemId, itemName: l.itemName?.slice(0, 300) ?? null,
-        quantity: l.quantity === null ? null : String(l.quantity), unit: l.unit.slice(0, 30), how: l.how.slice(0, 1000), status: l.status, missing: l.missing,
+        quantity: l.quantity === null ? null : String(l.quantity), unit: l.unit.slice(0, 30), how: l.how.slice(0, 1000), status: l.status, missing: l.missing, orderId: l.orderId ?? null,
       })));
     }
     await ctx.tx.update(jobPlans).set({ calcStatus: calcStatusOf(lines) }).where(eq(jobPlans.id, id));
@@ -330,8 +358,11 @@ export class JobPlanService {
     if (pasting) {
       const rates = (await this.settings.get<GlueRates>(ctx, GLUE_RATES, { plantId: plan.plantId })).value ?? DEFAULT_GLUE_RATES;
       const pieces = inOf(pasting) ?? 0;
-      // An older sheet of several products: each SOB's share of the pieces, by its rows' UPS
-      for (const sobId of [...new Set(sheet.rows.map((r) => r.sobId))]) {
+      const sobIds = [...new Set(sheet.rows.map((r) => r.sobId))];
+      // Several sales orders: only those whose SOB asks pasting are pasted (none asks it: each is said to miss its option)
+      const pasted = new Set((await this.sheets.askedOperations(ctx, plan.jobSheetId)).find((a) => a.operation === 'pasting')?.sobIds ?? []);
+      // Each SOB's share of the pieces, by its rows' UPS
+      for (const sobId of sobIds.some((id) => pasted.has(id)) ? sobIds.filter((id) => pasted.has(id)) : sobIds) {
         const mine = sheet.rows.filter((r) => r.sobId === sobId);
         const share = shareOf(pieces, mine.reduce((t, r) => t + r.ups, 0), allUps);
         const forWhat = sheet.rows.length > 1 ? `${mine.map((r) => r.productName).join(', ')}: ` : '';
@@ -347,7 +378,7 @@ export class JobPlanService {
         if (height === null) missing.push(`${forWhat}the SOB's size has no height (L x W x H in mm)`);
         const glue = !missing.length ? glueOf({ heightMm: height as number, factor: Number(sob?.factor), cartons: share }, rates) : null;
         const names = await this.itemNames(ctx, sob?.glueItemId ? [sob.glueItemId] : []);
-        lines.push(lineOf({ kind: 'glue', stepSeq: pasting.seq, itemId: sob?.glueItemId ?? null, itemName: sob?.glueItemId ? names.get(sob.glueItemId) ?? null : null, quantity: glue?.kg ?? null, unit: 'Kg', how: glue ? forWhat + glue.how : '', missing }));
+        lines.push(lineOf({ kind: 'glue', stepSeq: pasting.seq, itemId: sob?.glueItemId ?? null, itemName: sob?.glueItemId ? names.get(sob.glueItemId) ?? null : null, quantity: glue?.kg ?? null, unit: 'Kg', how: glue ? forWhat + glue.how : '', missing, orderId: sheet.rows.length > 1 ? mine[0].orderId : null }));
       }
     }
 
@@ -402,10 +433,10 @@ export class JobPlanService {
 
   private async stepsOf(ctx: Ctx, id: string, kinds: OperationCatalogue) {
     const rows = await ctx.tx.select().from(jobPlanSteps).where(eq(jobPlanSteps.planId, id)).orderBy(asc(jobPlanSteps.seq));
-    return rows.map((r) => ({
+    return withBlanking(rows.map((r) => ({
       seq: r.seq, operation: r.operation, label: kinds.has(r.operation) ? kinds.label(r.operation) : r.operation, stage: (kinds.has(r.operation) ? kinds.def(r.operation).stage : 'sheet') as Stage,
       after: r.after, yieldPct: Number(r.yieldPct), setupLoss: r.setupLoss, inQty: r.inQty, inUnit: r.inUnit, outQty: r.outQty, outUnit: r.outUnit, how: r.how,
-    }));
+    })));
   }
 
   /** One plan with its route, quantities, lines, why it may not be approved now and the next button */
@@ -415,19 +446,22 @@ export class JobPlanService {
     const kinds = await this.opTypes.catalogue(ctx);
     const steps = await this.stepsOf(ctx, id, kinds);
     const lines = (await ctx.tx.select().from(jobPlanLines).where(eq(jobPlanLines.planId, id)).orderBy(asc(jobPlanLines.lineNo))).map((l) => ({
-      kind: l.kind, stepSeq: l.stepSeq, itemId: l.itemId, itemName: l.itemName, quantity: l.quantity === null ? null : Number(l.quantity), unit: l.unit, how: l.how, status: l.status, missing: l.missing,
+      kind: l.kind, stepSeq: l.stepSeq, itemId: l.itemId, itemName: l.itemName, quantity: l.quantity === null ? null : Number(l.quantity), unit: l.unit, how: l.how, status: l.status, missing: l.missing, orderId: l.orderId,
     })) as MaterialLine[];
     const sheetDoc = await this.docs.get(ctx, plan.jobSheetId);
     const [sheet] = await ctx.tx.select({ revision: jobSheets.revision }).from(jobSheets).where(eq(jobSheets.id, plan.jobSheetId)).limit(1);
-    const [row] = await ctx.tx.select({ orderId: jobSheetRows.orderId }).from(jobSheetRows).where(eq(jobSheetRows.sheetId, plan.jobSheetId)).orderBy(asc(jobSheetRows.lineNo)).limit(1);
+    const { rows, needSheets } = await this.ordersOn(ctx, plan);
+    const row = rows[0];
     const [order] = row ? await ctx.tx.select({ productName: products.name, clientId: ordersReceived.clientId, orderNumber: documents.number }).from(ordersReceived)
       .leftJoin(products, eq(products.id, ordersReceived.productId)).innerJoin(documents, eq(documents.id, ordersReceived.id)).where(eq(ordersReceived.id, row.orderId)).limit(1) : [];
-    const quantities = planQuantities(steps, { target: plan.targetQty, ups: plan.ups, paperCut: plan.paperCut, allowance: plan.allowance, grossSheets: plan.grossSheets });
+    const quantities = planQuantities(steps, { target: plan.targetQty, ups: plan.ups, paperCut: plan.paperCut, allowance: plan.allowance, grossSheets: plan.grossSheets, needSheets });
     const makerMayApprove = (await this.settings.get<boolean>(ctx, MAKER_MAY_APPROVE, { plantId: plan.plantId })).value;
     const blockers = approvalBlockers({
       status: doc.status, revision: plan.sheetRevision, sheetRevision: sheet?.revision ?? plan.sheetRevision, steps, quantities, lines,
       madeBy: plan.createdBy, userId: ctx.userId as string, makerMayApprove,
     });
+    const noBlanking = doc.status === 'draft' && await this.sheetFlow(ctx, plan.plantId) ? blankingWhy(steps) : null;
+    if (noBlanking) blockers.push(noBlanking);
     // The paper cut changed on the plan (owner 2026-12-26) needs its step: without it the floor gets paper sheets uncut
     if (doc.status === 'draft' && plan.paperCut > 1 && !steps.some((x) => x.stage === 'cut')) {
       const kinds = await this.opTypes.catalogue(ctx);
@@ -436,7 +470,12 @@ export class JobPlanService {
     }
     return {
       ...plan, number: doc.label, status: doc.status, jobSheetNumber: sheetDoc.label, jobSheetStatus: sheetDoc.status,
-      productName: order?.productName ?? null, orderNumber: order?.orderNumber ?? null,
+      productName: rows.length > 1 ? `${rows.length} products` : order?.productName ?? null, orderNumber: order?.orderNumber ?? null,
+      // Every sales order on the sheet, what it asks and what the sheets give it (the extra shown)
+      orders: rows.map((r) => {
+        const gives = quantities.netSheets * r.ups;
+        return { ...r, orderNumber: this.docs.labelOf('OR', r.orderNumber), sobNumber: this.docs.labelOf('SOB', r.sobNumber), gives, extra: Math.max(0, gives - r.productionQty) };
+      }),
       netSheets: quantities.netSheets, printingSheets: quantities.printingSheets, paperSheets: quantities.paperSheets,
       steps, lines, blockers, routeProblems: routeProblems(steps),
     };
@@ -455,11 +494,17 @@ export class JobPlanService {
     if (query.from) where.push(sql`${madeOn} >= ${query.from}::date`);
     if (query.to) where.push(sql`${madeOn} <= ${query.to}::date`);
     const sheetDocs = sql`(select d2.number from documents d2 where d2.id = ${qualified(jobPlans.jobSheetId)})`;
-    // A field of the first product's order (a sheet has one product; an older one its first)
+    // A field of the first product's order
     const ofOrder = (field: SQL) => sql<string | null>`(select ${field} from ${jobSheetRows} r join ${ordersReceived} o on o.id = r.order_id
       left join ${products} p on p.id = o.product_id left join clients c on c.id = o.client_id left join categories cat on cat.id = o.category_id
       left join paper_types pt on pt.id = o.paper_type_id left join documents sd on sd.id = r.sob_id left join ${salesOrderBookings} sob on sob.id = r.sob_id
       where r.sheet_id = ${qualified(jobPlans.jobSheetId)} order by r.line_no limit 1)`;
+    // Several sales orders on its sheet: "13 products", every customer, every SOB
+    const rowsOf = sql`${jobSheetRows} r join ${ordersReceived} o on o.id = r.order_id left join ${products} p on p.id = o.product_id left join ${clients} c on c.id = o.client_id
+      left join documents sd on sd.id = r.sob_id where r.sheet_id = ${qualified(jobPlans.jobSheetId)}`;
+    const productName = sql<string | null>`(select case when count(distinct r.order_id) > 1 then count(distinct r.order_id) || ' products' else max(p.name) end from ${rowsOf})`;
+    const clientName = sql<string | null>`(select string_agg(distinct c.name, ', ') from ${rowsOf})`;
+    const sobNumber = sql<string | null>`(select string_agg(distinct sd.number, ', ') from ${rowsOf})`;
     if (query.q) {
       const like = likeText(query.q);
       where.push(or(ilike(documents.number, like), sql`${sheetDocs} ilike ${like}`,
@@ -473,8 +518,8 @@ export class JobPlanService {
     const rows = await ctx.tx.select({
       id: jobPlans.id, number: documents.number, status: documents.status, jobSheetId: jobPlans.jobSheetId, jobSheetNumber: sheetDocs, targetQty: jobPlans.targetQty,
       calcStatus: jobPlans.calcStatus, createdAt: jobPlans.createdAt, approvedAt: jobPlans.approvedAt,
-      productName: ofOrder(sql`p.name`), clientName: ofOrder(sql`c.name`), jobType: ofOrder(sql`o.artwork_kind`), categoryName: ofOrder(sql`cat.name`),
-      paperTypeName: ofOrder(sql`pt.name`), gsm: ofOrder(sql`o.gsm::text`), sobNumber: ofOrder(sql`sd.number`), referenceId: ofOrder(sql`sob.reference_id`),
+      productName, clientName, jobType: ofOrder(sql`o.artwork_kind`), categoryName: ofOrder(sql`cat.name`),
+      paperTypeName: ofOrder(sql`pt.name`), gsm: ofOrder(sql`o.gsm::text`), sobNumber, referenceId: ofOrder(sql`sob.reference_id`),
     }).from(jobPlans).innerJoin(documents, eq(documents.id, jobPlans.id)).where(filter).orderBy(desc(jobPlans.createdAt)).limit(limit).offset((page - 1) * limit);
     return paged(rows.map((r) => ({ ...r, number: this.docs.labelOf(JOB_PLAN, r.number), jobSheetNumber: this.docs.labelOf(JS, r.jobSheetNumber as string | null) })), total, { page, limit });
   }

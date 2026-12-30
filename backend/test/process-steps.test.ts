@@ -8,6 +8,7 @@
  * done; cancel and reinstate; a repeat order reusing its tool, a tool registered from an approved die; steps shown
  * with their sheet; rights per kind and plant.
  */
+import { sql } from 'drizzle-orm';
 import type { INestApplication } from '@nestjs/common';
 import bcrypt from 'bcryptjs';
 import { Pool } from 'pg';
@@ -1453,6 +1454,18 @@ describe('the tool cycle (owner 2026-12-24, step 2; the PDF pages 3 and 19)', ()
     await moveTool(block.id, 'issue', { issuedTo: 'Embossing' });
     const back = await moveTool(block.id, 'return', { uses: 2 });
     expect([back.condition, back.usageCount]).toEqual(['ready', 2]);
+  });
+
+  test('a step finished in the old app made no tool: added by one press, Ready, once (2026-12-30: 260919-E)', async () => {
+    const o = await fullOrder({ artworkNumber: 'PNT-OLD' });
+    const die = await one((await plan([{ artworkId: o.aw, ups: 6, productionQty: 10000 }])).id, 'die_drawing');
+    const add = () => inT((ctx) => steps().addTool(ctx, die.id));
+    expect(await refusal(add())).toMatch(/is not ready yet: its tool is added once it is received and checked$/);
+    // As the move left it: finished, no QC, no tool
+    await inT((ctx) => ctx.tx.execute(sql`update documents set status = 'approved' where id = ${die.id}`));
+    const done = await add();
+    expect((await inT((ctx) => tools().get(ctx, done.toolId as string))).condition).toBe('ready');
+    expect(await refusal(add())).toMatch(/has its tool already$/);
   });
 
   test('a damaged die is not reused by a repeat order (nor chosen by hand) until repaired and inspected', async () => {

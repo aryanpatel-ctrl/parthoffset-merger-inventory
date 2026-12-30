@@ -3,7 +3,9 @@ import { roundTo } from '../../common/numbers';
 import type { Ctx } from '../../db/db.service';
 import { qualified } from '../../db/sql-helpers';
 import { floorPeople, machines, operatorReports, reasons, shifts, workOrderOutputs, workOrderRunPauses, workOrderRuns } from '../../db/schema';
-import { RUN_WORDS, RunStatus } from './domain/shop-floor-rules';
+import type { RunPhase } from '../../db/schema';
+import { makesPieces, Sheets, splitByUps } from './domain/sheet-flow-rules';
+import { PHASE_WORDS, RUN_WORDS, RunStatus } from './domain/shop-floor-rules';
 
 /** One operation's run as the pages read it: who, where, its figures so far and its open pause */
 export interface RunSummary {
@@ -19,6 +21,9 @@ export interface RunSummary {
   countDue: boolean;
   /** The operator pressed Finish (phone): it is done once QC has accounted for its output */
   operatorDoneAt: Date | null;
+  /** Make Ready, Production … (owner 2026-12-28); null: a run from before, or at a job worker */
+  phase: RunPhase | null; toolsOkAt: Date | null;
+  sorting: number; scrap: number;
 }
 
 /** What an operation reads once its operator finished it on the phone and QC still checks its output */
@@ -26,6 +31,28 @@ export const WITH_QC = 'With QC';
 
 /** What an operation reads while its first sheet is rejected and the supervisor has not acted (owner 2026-12-27) */
 export const REJECTED = 'Rejected';
+
+/** An operation as its QC figures are asked: its run, its good count, and what comes after it */
+export interface QcOp { seq: number; operation: string; runId: string | null; good: number; /** Something comes after it */ next: boolean; /** The step that makes pieces comes after it */ piecesNext: boolean }
+export const qcOpsOf = (woId: string, ops: { seq: number; operation: string; after: number[]; inUnit: string; outUnit: string }[], runs: Map<string, RunSummary>): QcOp[] => ops.map((o) => {
+  const next = ops.filter((x) => x.after.includes(o.seq));
+  const run = runs.get(runKey(woId, o.seq));
+  return { seq: o.seq, operation: o.operation, runId: run?.id ?? null, good: run?.good ?? 0, next: next.length > 0, piecesNext: next.some(makesPieces) };
+});
+
+/** What an operation gives on, as Good, Sorting and Scrap, and to each sales order once they go by themselves */
+export interface GivesOn { forward: number; goes: Sheets; byOrder: Map<string, { good: number; sorting: number; passed: number; waiting: number }> | null }
+/**
+ * What an operation gave on to one of a sales order: its own pieces as Blanking counted them; pieces counted together
+ * (back from a job worker) by UPS. To one of the whole sheet: all of it
+ */
+export const forwardTo = (gives: GivesOn | undefined, from: { orderId: string | null }, orderId: string | null, orders: { orderId: string; ups: number }[]): number => {
+  if (!gives) return 0;
+  if (!orderId || from.orderId || orders.length < 2) return gives.forward;
+  const of = (id: string) => { const b = gives.byOrder?.get(id); return b ? b.good + b.passed : 0; };
+  const together = Math.max(0, Math.floor(gives.forward) - orders.reduce((t, o) => t + of(o.orderId), 0));
+  return of(orderId) + (together > 0 ? splitByUps(orders, orders.map(() => 0), together)[orders.findIndex((o) => o.orderId === orderId)] ?? 0 : 0);
+};
 
 export const runKey = (woId: string, seq: number) => `${woId}|${seq}`;
 
@@ -47,7 +74,7 @@ export const runsOf = async (ctx: Ctx, woIds: string[]): Promise<Map<string, Run
   const rows = await ctx.tx.select({
     id: workOrderRuns.id, woId: workOrderRuns.woId, seq: workOrderRuns.seq, status: workOrderRuns.status, way: workOrderRuns.way, machineId: workOrderRuns.machineId, machineName: machines.name,
     operatorId: workOrderRuns.operatorId, operatorName: floorPeople.name, shiftId: workOrderRuns.shiftId, shiftName: shifts.name, wayReason: workOrderRuns.wayReason,
-    startedAt: workOrderRuns.startedAt, finishedAt: workOrderRuns.finishedAt, shortNote: workOrderRuns.shortNote, countDue: workOrderRuns.countDue, operatorDoneAt: workOrderRuns.operatorDoneAt,
+    startedAt: workOrderRuns.startedAt, finishedAt: workOrderRuns.finishedAt, shortNote: workOrderRuns.shortNote, countDue: workOrderRuns.countDue, operatorDoneAt: workOrderRuns.operatorDoneAt, phase: workOrderRuns.phase, toolsOkAt: workOrderRuns.toolsOkAt,
     shortReasonLabel: sql<string | null>`(select r.label from reasons r where r.id = ${qualified(workOrderRuns.shortReasonId)})`,
   }).from(workOrderRuns).leftJoin(floorPeople, eq(floorPeople.id, workOrderRuns.operatorId)).leftJoin(machines, eq(machines.id, workOrderRuns.machineId)).leftJoin(shifts, eq(shifts.id, workOrderRuns.shiftId))
     .where(inArray(workOrderRuns.woId, woIds)).orderBy(asc(workOrderRuns.seq));
@@ -55,6 +82,7 @@ export const runsOf = async (ctx: Ctx, woIds: string[]): Promise<Map<string, Run
   const ids = rows.map((r) => r.id);
   const sums = await ctx.tx.select({
     runId: workOrderOutputs.runId, good: sql<number>`coalesce(sum(${workOrderOutputs.goodQty}), 0)::int`, waste: sql<number>`coalesce(sum(${workOrderOutputs.wasteQty}), 0)::int`,
+    sorting: sql<number>`coalesce(sum(${workOrderOutputs.sortingQty}), 0)::int`, scrap: sql<number>`coalesce(sum(${workOrderOutputs.scrapQty}), 0)::int`,
     input: sql<string>`coalesce(sum(${workOrderOutputs.inputQty}), 0)`, entries: sql<number>`count(*)::int`,
   }).from(workOrderOutputs).where(and(inArray(workOrderOutputs.runId, ids), isNull(workOrderOutputs.cancelledAt))).groupBy(workOrderOutputs.runId);
   const pauses = await ctx.tx.select({ runId: workOrderRunPauses.runId, reasonLabel: reasons.label, note: workOrderRunPauses.note, since: workOrderRunPauses.pausedAt })
@@ -64,8 +92,8 @@ export const runsOf = async (ctx: Ctx, woIds: string[]): Promise<Map<string, Run
     const p = pauses.find((x) => x.runId === r.id);
     const status = r.status as RunStatus;
     out.set(runKey(r.woId, r.seq), {
-      ...r, status, word: r.way === 'job_work' && status !== 'done' ? 'At the job worker' : r.operatorDoneAt && status !== 'done' ? WITH_QC : status === 'paused' && p ? `Paused: ${p.reasonLabel}` : RUN_WORDS[status],
-      good: s?.good ?? 0, waste: s?.waste ?? 0, input: roundTo(Number(s?.input ?? 0), 3), entries: s?.entries ?? 0,
+      ...r, status, word: r.way === 'job_work' && status !== 'done' ? 'At the job worker' : r.operatorDoneAt && status !== 'done' ? WITH_QC : status === 'paused' && p ? `Paused: ${p.reasonLabel}`  : status === 'running' && r.phase ? PHASE_WORDS[r.phase] : RUN_WORDS[status],
+      good: s?.good ?? 0, sorting: s?.sorting ?? 0, scrap: s?.scrap ?? 0, waste: s?.waste ?? 0, input: roundTo(Number(s?.input ?? 0), 3), entries: s?.entries ?? 0,
       pause: p ? { reasonLabel: p.reasonLabel, note: p.note, since: p.since } : null,
     });
   }

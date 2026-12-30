@@ -8,10 +8,11 @@ import { COMPLETE_RIGHT, FG_RECEIPT, JOB_PLAN, QC_RIGHT, RELEASE_RIGHT, WORK_ORD
 import { CompletionService } from '../../../modules/manufacturing/completion.service';
 import { JobDetailsService } from '../../../modules/manufacturing/job-details.service';
 import { WorkOrderService } from '../../../modules/manufacturing/work-order.service';
+import { FloorReportService } from '../../../modules/manufacturing/floor-report.service';
 import { ScheduleService } from '../../../modules/manufacturing/schedule.service';
 import { CompanyProfileService } from '../../../integration/company-profile.service';
 import { jobPdf } from '../../../integration/pdf/job-pdf';
-import { machines, shifts, suppliers } from '../../../db/schema';
+import { machines, ordersReceived, shifts, suppliers } from '../../../db/schema';
 import { platformId, platformIdIn } from '../../compat-ids';
 import { CompatController, oldOk } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
@@ -34,7 +35,7 @@ type Body = Record<string, unknown> | undefined;
  */
 @CompatController('work-order')
 export class CompatWorkOrderController {
-  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly orders: WorkOrderService, private readonly schedule: ScheduleService, private readonly completion: CompletionService, private readonly details: JobDetailsService, private readonly profiles: CompanyProfileService) {}
+  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly orders: WorkOrderService, private readonly schedule: ScheduleService, private readonly completion: CompletionService, private readonly details: JobDetailsService, private readonly times: FloorReportService, private readonly profiles: CompanyProfileService) {}
 
   /** ?search= (its number, its plan's, Job Sheet's, product's), its tab as ?filter= on status, ?page= / ?limit=, ?order=plan (urgent, then due) */
   @Get()
@@ -79,6 +80,20 @@ export class CompatWorkOrderController {
   @RequirePermission(READ)
   async ofJobPlan(@Auth() who: Principal, @Param('planId') planId: string) {
     return oldOk('Work Order of the Job Plan', mongoIds(await readAs(this.db, who, async (ctx) => this.orders.liveOf(ctx, await docOfType(ctx, planId, JOB_PLAN, 'Job Plan not found')))));
+  }
+
+  /** Time and waste over a period (owner 2026-12-28): ?by= process / machine / operator, ?from= / ?to= YYYY-MM-DD, ?operation= */
+  @Get('time-report')
+  @RequirePermission(READ)
+  async timeReport(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
+    return oldOk('Time and waste', mongoIds(await readAs(this.db, who, (ctx) => this.times.compare(ctx, { by: textOf(query.by), from: textOf(query.from) || null, to: textOf(query.to) || null, operation: textOf(query.operation) || null }))));
+  }
+
+  /** One work order's: each process's Make Ready and Production time, pauses, setup sheets, Sorting and Scrap, and the wait before it */
+  @Get(':id/time-report')
+  @RequirePermission(READ)
+  async jobTimes(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Time and waste', mongoIds(await readAs(this.db, who, async (ctx) => this.times.job(ctx, await docOfType(ctx, id, WORK_ORDER, NOT_FOUND)))));
   }
 
   @Get(':id')
@@ -249,12 +264,16 @@ export class CompatWorkOrderController {
     return oldOk('Completion', mongoIds(await readAs(this.db, who, async (ctx) => this.completion.view(ctx, await docOfType(ctx, id, WORK_ORDER, NOT_FOUND)))));
   }
 
-  /** Finished goods received { quantity? (all that is ready by default), postingDate? } */
+  /** Finished goods received { quantity? (all that is ready by default) or orders: [{ orderId, quantity }], postingDate? } */
   @Post(':id/receive')
   @HttpCode(200)
   @RequirePermission(COMPLETE_RIGHT)
   async receive(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
-    const out = await runAs(this.db, who, async (ctx) => this.completion.receive(ctx, await ownedDoc(this.docs, ctx, who, id, WORK_ORDER, COMPLETE_RIGHT, NOT_FOUND), { quantity: body?.quantity, postingDate: textOf(body?.postingDate) ?? null }));
+    const out = await runAs(this.db, who, async (ctx) => {
+      const orders = [];
+      for (const o of Array.isArray(body?.orders) ? body.orders as { orderId?: unknown; quantity?: unknown }[] : []) orders.push({ orderId: await platformId(ctx.tx, ordersReceived, String(o?.orderId ?? ''), 'Sales order not found'), quantity: o?.quantity });
+      return this.completion.receive(ctx, await ownedDoc(this.docs, ctx, who, id, WORK_ORDER, COMPLETE_RIGHT, NOT_FOUND), { ...(orders.length ? { orders } : {}), quantity: body?.quantity, postingDate: textOf(body?.postingDate) ?? null });
+    });
     const r = out.receipts.at(-1);
     return oldOk(`${r?.number ?? 'Receipt'}: ${r?.quantity ?? 0} pieces received${r?.waitsQc ? ', waiting for Final QC' : ''}`, mongoIds(out));
   }

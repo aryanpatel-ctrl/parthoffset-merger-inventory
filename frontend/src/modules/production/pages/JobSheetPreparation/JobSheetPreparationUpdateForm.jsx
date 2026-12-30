@@ -386,11 +386,6 @@ export default function JobSheetPreparationUpdateForm({ id: propId, isReadOnly =
       ? artworkIds.map((artWorkId) => ({ artWorkId, batchName: "" }))
       : (selection?.selectedBatches || []);
     const incomingArtworks = selection?.selectedArtWorks || [];
-    // Owner 2026-12-02: no gang jobs: a Job Sheet is for one product (one ArtWork; its batches may be several)
-    if (new Set(artworkIds.map((a) => String(normalizeId(a)))).size > 1) {
-      showError("One product a Job Sheet", "A Job Sheet is for one product: pick one ArtWork, and make another Job Sheet for the next product.");
-      return;
-    }
 
     if (artworkIds.length > 0) {
       setErrors((prev) => {

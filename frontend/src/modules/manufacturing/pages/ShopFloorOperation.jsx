@@ -16,6 +16,8 @@ import { useDocAction } from "../../../shared/doc/useFlowDoc";
 import { usePermission } from "../../../hooks/usePermission";
 import OperatorPhone from "../components/OperatorPhone";
 import JobWorkDialog from "../components/JobWorkDialog";
+import SheetFlow from "../components/SheetFlow";
+import { sheetFlowNext } from "../sheetFlowNext";
 import { OperationDetails } from "../components/JobDetails";
 import { floorStateColour, jwoColour, STEP_PAGES } from "../woWords";
 
@@ -43,7 +45,9 @@ const select = { size: "sm", fontSize: "0.8rem" };
  * plan (step 12; PDF pages 23, 26, 29): Extra material asked with why and approved (or rejected) by the extra-issue right,
  * its draft slip made for the store; Return unused back to the store (or quarantine, damaged); Handover to the next
  * operator or shift with the unused material counted, a difference waiting to be resolved (found or lost). Each output
- * entry is posted with a scan ID, so a second click posts nothing again
+ * entry is posted with a scan ID, so a second click posts nothing again. Since 2026-12-28 a machine step is Make Ready
+ * (the sheets it uses, its plate or die, its first sheet), then Production, then one count as Good, Sorting and Scrap
+ * that makes what went in; Blanking counts each sales order's pieces (components/SheetFlow.jsx)
  */
 export default function ShopFloorOperation() {
   const { woId, seq } = useParams();
@@ -199,6 +203,8 @@ export default function ShopFloorOperation() {
   const askWhy = noRight || mt.askWhy || "";
   const returnWhy = noRight || mt.returnWhy || "";
   const handWhy = noRight || mt.handoverWhy || "";
+  const perOrder = c.entries.some((e) => e.sobNumber);
+  const anySheets = c.entries.some((e) => e.sorting > 0 || e.scrap > 0);
   const anyExtra = c.materials.some((m) => m.extra > 0);
   const openExtra = () => { setExtra({ mrLineId: c.materials[0]?.mrLineId || "", quantity: "", entryNo: "" }); setAsk("extra"); };
   const openBack = () => { setBack(Object.fromEntries(mt.unused.map((u) => [u.mrLineId, { quantity: "", to: "stock" }]))); setAsk("return"); };
@@ -235,9 +241,14 @@ export default function ShopFloorOperation() {
   // is next is QC, then its job work order closed, then Finish
   const allRun = run?.status === "paused" && !run.countDue && !(Number(c.inputLeft) > 0);
   const openJwo = (jw.orders || [])[0];
-  const primary = plannedOut ? { label: "Make job work draft", why: goJwWhy, go: () => goJobWork(), testId: "op-job-work-make" }
-    : !run ? { label: "Start", why: startWhy, go: openStart, testId: "op-start" }
-    : open && !allRun && q.firstSheetNeeded && q.firstSheet !== "approved" ? { label: "First sheet QC", why: qcWhy, go: () => openQc("first_sheet"), testId: "op-qc-first-sheet" }
+  // Make Ready, Production and the count come first; then what is QC's or the finish, as before
+  const stepAct = async (path, body) => { const res = await act(() => apiClient.post(`/shop-floor/${woId}/${seq}/${path}`, body), null, "Not done"); if (res?.data) setC(res.data); };
+  const flowNext = sheetFlowNext({ c, noRight, noQcRight, post: stepAct, ask: setAsk, firstSheet: { label: "First sheet QC", why: qcWhy, go: () => openQc("first_sheet"), testId: "op-qc-first-sheet" } });
+  const inFlow = !!c.flow?.phase && c.flow.phase !== "counted";
+  const primary = flowNext ? flowNext : plannedOut ? { label: "Make job work draft", why: goJwWhy, go: () => goJobWork(), testId: "op-job-work-make" }
+    : !run ? { label: !c.flow ? "Start" : c.flow.makeReadyNeeded && (planned || q.firstSheetNeeded) ? "Start Make Ready" : "Start Production", why: startWhy, go: openStart, testId: "op-start" }
+    : inFlow && run.status === "paused" && !downOpen ? { label: "Resume", why: noRight, go: resume, testId: "op-resume", busy: true }
+    : open && !allRun && !inFlow && q.firstSheetNeeded && q.firstSheet !== "approved" ? { label: "First sheet QC", why: qcWhy, go: () => openQc("first_sheet"), testId: "op-qc-first-sheet" }
       : allRun ? (qcNext ? { label: `QC entry ${qcLot.entryNo}`, why: qcWhy, go: () => openQc("lot", qcLot.entryNo), testId: "op-qc-next" }
         : again ? again
         : rejNext ? { label: `Decide rejected (entry ${rejLot.entryNo})`, why: decWhy, go: () => openRej(rejLot.entryNo), testId: "op-qc-decide-next" }
@@ -259,7 +270,7 @@ export default function ShopFloorOperation() {
               : null;
   // What is asked now and then: under Problem
   const problems = [
-    canFinish && run.status === "running" && { label: "Record more output", why: recordWhy, go: openEntry, testId: "op-record" },
+    canFinish && !c.flow && run.status === "running" && { label: "Record more output", why: recordWhy, go: openEntry, testId: "op-record" },
     open && !atJobWorker && run.machineId && !c.downtime?.open && { label: "Machine down", why: downWhy, go: () => { setDown({ reason: c.reasons.downtime[0]?.code || "", fault: "" }); setAsk("down"); }, testId: "op-machine-down" },
     open && !atJobWorker && c.materials.length > 0 && { label: "Extra material", why: askWhy, go: openExtra, testId: "op-extra" },
     (!run || run.status !== "done") && c.materials.some((m) => m.source === "floor") && { label: "Floor supply", why: supplyWhy, go: floorSupply, testId: "op-floor-supply" },
@@ -280,13 +291,13 @@ export default function ShopFloorOperation() {
             {/* Its state on the label's line, so the operation's name keeps the whole box */}
             <FormControl><CustomFormLabel>Operation <Tag size="sm" variant="solid" bg={floorStateColour(op.state || "")} color="white" whiteSpace="nowrap" ml={1} minH="1rem" fontSize="0.65rem" title={op.state} data-testid="op-state">{(op.state || "").split(":")[0]}</Tag></CustomFormLabel>
               <CustomInput value={`${op.seq} ${op.label}`} isReadOnly /></FormControl>
-            <FormControl><CustomFormLabel>Product</CustomFormLabel><CustomInput value={c.wo.productName || "-"} isReadOnly /></FormControl>
+            <FormControl><CustomFormLabel>Product</CustomFormLabel><CustomInput value={op.sobNumber ? `${op.sobNumber} ${op.orderProduct || ""}` : c.wo.productName || "-"} isReadOnly /></FormControl>
             <FormControl><CustomFormLabel>Takes / Gives</CustomFormLabel><CustomInput value={`${n(op.inQty)} ${op.inUnit} / ${n(op.outQty)} ${op.outUnit}`} isReadOnly /></FormControl>
             <FormControl><CustomFormLabel>Due</CustomFormLabel><CustomInput value={formatDate(c.wo.dueDate)} isReadOnly /></FormControl>
             <FormControl><CustomFormLabel>Machine</CustomFormLabel><CustomInput value={run ? run.machineName || "By hand" : op.plannedMachine || "-"} isReadOnly /></FormControl>
             <FormControl><CustomFormLabel>Shift</CustomFormLabel><CustomInput value={run ? run.shiftName || "-" : op.plannedShift || "-"} isReadOnly /></FormControl>
             <FormControl><CustomFormLabel>Operator</CustomFormLabel><CustomInput value={atJobWorker ? "At the job worker" : run?.operatorName || "At the start"} isReadOnly /></FormControl>
-            <FormControl><CustomFormLabel>{`Good / Waste (${op.outUnit})`}</CustomFormLabel><CustomInput value={run ? `${n(run.good)} / ${n(run.waste)}` : "-"} isReadOnly data-testid="op-figures" /></FormControl>
+            <FormControl><CustomFormLabel>{c.flow?.count.sorting ? `Good / Sorting / Scrap / Waste (${op.outUnit})` : `Good / Waste (${op.outUnit})`}</CustomFormLabel><CustomInput value={!run ? "-" : c.flow?.count.sorting ? `${n(run.good)} / ${n(run.sorting)} / ${n(run.scrap)} / ${n(run.waste)}` : `${n(run.good)} / ${n(run.waste)}`} isReadOnly data-testid="op-figures" /></FormControl>
             <FormControl><CustomFormLabel>{`Input used / still ready (${op.inUnit})`}</CustomFormLabel><CustomInput value={`${n(c.inputUsed)} / ${n(c.inputLeft)}`} isReadOnly data-testid="op-input" /></FormControl>
             {run?.wayReason && <FormControl gridColumn={{ lg: "span 2" }}><CustomFormLabel>Why another machine</CustomFormLabel><CustomInput value={run.wayReason} isReadOnly /></FormControl>}
             {run?.shortReasonLabel && <FormControl gridColumn={{ lg: "span 2" }}><CustomFormLabel>Input not used</CustomFormLabel><CustomInput value={`${run.shortReasonLabel}${run.shortNote ? `: ${run.shortNote}` : ""}`} isReadOnly /></FormControl>}
@@ -294,6 +305,8 @@ export default function ShopFloorOperation() {
         </SectionLayout>
         <OperationDetails job={c.job} />
         {!plannedOut && !atJobWorker && <OperatorPhone woId={woId} seq={seq} c={c} may={may} onChange={(next) => (next ? setC(next) : load())} />}
+
+        <SheetFlow c={c} woId={woId} seq={seq} may={may} asked={ask} onAsk={setAsk} onChange={setC} busy={busy} act={act} />
 
         {op.after.length > 0 && (
           <>
@@ -358,12 +371,13 @@ export default function ShopFloorOperation() {
         <Text fontSize="sm" fontWeight="bold" mt={4} mb={1}>Output entries</Text>
         <Box overflowX="auto">
           <Table size="sm" data-testid="op-entries" style={{ width: "100%" }}>
-            <Thead><Tr><Th {...th}>No</Th><Th {...th}>When</Th><Th {...th}>Good</Th><Th {...th}>Waste</Th><Th {...th}>Why waste</Th><Th {...th}>Input</Th><Th {...th}>Operator</Th><Th {...th}>Shift</Th><Th {...th}>Material used</Th>{lotsQc && <Th {...th}>QC</Th>}<Th {...th}>Note</Th><Th {...th}></Th></Tr></Thead>
+            <Thead><Tr><Th {...th}>No</Th><Th {...th}>When</Th>{perOrder && <Th {...th}>Sales order</Th>}<Th {...th}>Good</Th>{anySheets && <Th {...th}>Sorting</Th>}{anySheets && <Th {...th}>Scrap</Th>}<Th {...th}>Waste</Th><Th {...th}>Why waste</Th><Th {...th}>Input</Th><Th {...th}>Operator</Th><Th {...th}>Shift</Th><Th {...th}>Material used</Th>{lotsQc && <Th {...th}>QC</Th>}<Th {...th}>Note</Th><Th {...th}></Th></Tr></Thead>
             <Tbody>
               {c.entries.map((e) => (
                 <Tr key={e.entryNo} color={e.cancelledAt ? "gray.400" : undefined} data-entry={e.entryNo}>
                   <Td {...td}>{e.entryNo}</Td><Td {...td}>{when(e.createdAt)}</Td>
-                  <Td {...td}>{n(e.good)}</Td><Td {...td}>{n(e.waste)}</Td><Td {...td}>{e.wasteReason || "-"}</Td>
+                  {perOrder && <Td {...td}>{e.sobNumber || "-"}</Td>}
+                  <Td {...td}>{n(e.good)}</Td>{anySheets && <Td {...td}>{n(e.sorting)}</Td>}{anySheets && <Td {...td}>{n(e.scrap)}</Td>}<Td {...td}>{n(e.waste)}</Td><Td {...td}>{e.wasteReason || "-"}</Td>
                   <Td {...td}>{n(e.input)} {op.inUnit}</Td><Td {...td}>{e.operatorName || (e.jobWorkNumber ? `Job worker (${e.jobWorkNumber})` : "-")}</Td><Td {...td}>{e.shiftName || "-"}</Td>
                   <Td {...td}>{e.materials.map((m) => `${m.itemName} ${n(m.quantity)} ${m.uom}`).join(", ") || "-"}</Td>
                   {lotsQc && <Td {...td} data-testid={`op-qc-word-${e.entryNo}`}>{e.cancelledAt ? "-" : lotOf(e.entryNo)?.word || "-"}</Td>}
@@ -385,12 +399,12 @@ export default function ShopFloorOperation() {
                           <CustomButton onClick={() => openRej(e.entryNo)} isDisabled={!!decWhy} style={btn} data-testid={`op-qc-decide-${e.entryNo}`}>Decide rejected</CustomButton>
                         </Tooltip>
                       )}
-                      {!e.cancelledAt && run && run.status !== "done" && may && <CustomButton designType={3} onClick={() => setCancelNo(e.entryNo)} style={btn} data-testid={`op-cancel-entry-${e.entryNo}`}>Cancel</CustomButton>}
+                      {!e.cancelledAt && run && (run.status !== "done" || c.flow) && !["completed", "closed", "cancelled"].includes(c.wo.status) && may && <CustomButton designType={3} onClick={() => setCancelNo(e.entryNo)} style={btn} data-testid={`op-cancel-entry-${e.entryNo}`}>Cancel</CustomButton>}
                     </HStack>
                   </Td>
                 </Tr>
               ))}
-              {!c.entries.length && <Tr><Td {...td} colSpan={lotsQc ? 12 : 11} color="gray.500">Nothing recorded yet</Td></Tr>}
+              {!c.entries.length && <Tr><Td {...td} colSpan={15} color="gray.500">Nothing recorded yet</Td></Tr>}
             </Tbody>
           </Table>
         </Box>
@@ -562,7 +576,7 @@ export default function ShopFloorOperation() {
             <CustomButton onClick={primary.go} isLoading={primary.busy && busy} isDisabled={!!primary.why} style={btn} data-testid={primary.testId}>{primary.label}</CustomButton>
           </Tooltip>
         )}
-        {run?.status === "running" && !atJobWorker && !withQc && <CustomButton designType={3} onClick={() => { setPauseReason(""); setAsk("pause"); }} isDisabled={!may} style={btn} data-testid="op-pause">Pause</CustomButton>}
+        {run?.status === "running" && !atJobWorker && !withQc && !["count", "counted"].includes(c.flow?.phase) && <CustomButton designType={3} onClick={() => { setPauseReason(""); setAsk("pause"); }} isDisabled={!may} style={btn} data-testid="op-pause">Pause</CustomButton>}
         {/* Shown when something under it can be used now */}
         {problems.some((x) => !x.why) && (
           <Menu placement="top-start">
@@ -583,7 +597,7 @@ export default function ShopFloorOperation() {
       <ReasonDialog
         isOpen={ask === "start"}
         title={`Start ${op.seq} ${op.label}?`}
-        prompt={firstAtStart ? "Run the first sheet and check it: it starts once the first sheet passes, and its start time is then. Its tools go out to it now." : "Its tools go out to it now."}
+        prompt={c.flow ? "Its Make Ready starts, with its time; its tools go out to it now." : firstAtStart ? "Run the first sheet and check it: it starts once the first sheet passes, and its start time is then. Its tools go out to it now." : "Its tools go out to it now."}
         placeholder={differs ? "Why another machine (e.g. the planned press is down)" : "Note (optional)"}
         confirmLabel={firstAtStart ? "First sheet passed: Start" : "Start"}
         colorScheme="blue"
@@ -891,7 +905,7 @@ export default function ShopFloorOperation() {
       <ReasonDialog
         isOpen={!!qc}
         title={!qc ? "" : qc.kind === "first_sheet" ? `First sheet QC: ${op.seq} ${op.label}` : qc.kind === "lot" ? `QC of entry ${qc.entryNo}: ${op.seq} ${op.label}` : `Check again: entry ${qc.entryNo} ${qc.from}`}
-        prompt={!qc ? "" : qc.kind === "first_sheet" ? "Every point passed: output may be recorded. Any Fail: adjust the setup and send a new sheet." : `${n(qcLeft)} ${op.outUnit} to check${qc.thenJobWork ? " first, then the job work opens" : ""}. Only accepted goes on to the next operation.`}
+        prompt={!qc ? "" : qc.kind === "first_sheet" ? c.flow ? "Any Fail: correct it and check a new sheet." : "Every point passed: output may be recorded. Any Fail: adjust the setup and send a new sheet." : `${n(qcLeft)} ${op.outUnit} to check${qc.thenJobWork ? " first, then the job work opens" : ""}. Only accepted goes on to the next operation.`}
         placeholder="Note (optional)"
         confirmLabel={qc?.thenJobWork ? "Save QC and go on" : "Save QC"}
         colorScheme="blue"
@@ -1031,7 +1045,7 @@ export default function ShopFloorOperation() {
       <ReasonDialog
         isOpen={cancelNo !== null}
         title={`Cancel entry ${cancelNo}?`}
-        prompt="Its material goes back: the board into the work in process, the floor items to the floor. Say why."
+        prompt={c.flow ? "The whole count goes, its material with it, and it is counted again. Say why." : "Its material goes back: the board into the work in process, the floor items to the floor. Say why."}
         placeholder="e.g. Counted twice"
         confirmLabel="Cancel the entry"
         closeLabel="Back"

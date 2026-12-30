@@ -1,6 +1,6 @@
 # Production module
 
-The job before the shop floor: Job Sheets (the plan of one product's paper and print; no gang jobs since 2026-12-02).
+The job before the shop floor: Job Sheets (the plan of a sheet's paper and print; one sheet may carry many sales orders since 2026-12-28, parted at Blanking).
 It also works out a job's ink (from its PDFs) and its coating and lamination. It imports `MastersModule`,
 `SalesModule` and `StockModule` (`production.module.ts`). HTTP routes: `production.controller.ts` (`admin/job-sheets`).
 

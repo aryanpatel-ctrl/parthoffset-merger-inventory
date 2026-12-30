@@ -227,6 +227,7 @@ export const ToolingRequests = lazyPage(() => import("../../modules/manufacturin
 export const ShopFloor = lazyPage(() => import("../../modules/manufacturing/pages/ShopFloor"));
 export const ShopFloorBoard = lazyPage(() => import("../../modules/manufacturing/pages/ShopFloorBoard"));
 export const ShopFloorOperation = lazyPage(() => import("../../modules/manufacturing/pages/ShopFloorOperation"));
+export const TimeReport = lazyPage(() => import("../../modules/manufacturing/pages/TimeReport"));
 export const RejectedGoods = lazyPage(() => import("../../modules/manufacturing/pages/RejectedGoods"));
 export const InProcessQc = lazyPage(() => import("../../modules/manufacturing/pages/InProcessQc"));
 export const JobWork = lazyPage(() => import("../../modules/manufacturing/pages/JobWork"));

@@ -118,6 +118,11 @@ export default function StepFlow({ path, id, plateStatus, words, rightOf, vendor
   } else if (bar >= 5) {
     action = (
       <>
+        {!idOf(step.tool) && (
+          <Tooltip label={noRight} isDisabled={!noRight} hasArrow shouldWrapChildren>
+            <Button size="xs" colorScheme="blue" isLoading={busy} isDisabled={!!noRight} onClick={() => call("add-tool", {}, "Its tool is ready")} data-testid="step-flow-add-tool">Add to tools</Button>
+          </Tooltip>
+        )}
         {tool && <Badge colorScheme={toolColour || "gray"} fontSize="0.65rem" data-testid="step-flow-tool">{`${tool.code}: ${toolWord || tool.condition}`}</Badge>}
         {tool?.condition === "inspect" && (
           <Tooltip label="You do not have the right to move tools (machine_update)" isDisabled={mayMove} hasArrow shouldWrapChildren>

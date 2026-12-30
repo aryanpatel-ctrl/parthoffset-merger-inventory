@@ -10,6 +10,9 @@ export const RUN_STATUSES = ['running', 'paused', 'done'] as const;
 export type RunStatus = (typeof RUN_STATUSES)[number];
 export const RUN_WORDS: Record<RunStatus, string> = { running: 'Running', paused: 'Paused', done: 'Done' };
 
+/** Where a run stands in the new flow (owner 2026-12-28: Make Ready, then Production, then its count) */
+export const PHASE_WORDS = { make_ready: 'Make Ready', ready: 'Make Ready done', production: 'Running', count: 'To count', counted: 'Counted' } as const;
+
 /** What a step's figures read as: its input (in its in unit) for an output (in its out unit) */
 export interface OpFigures { inQty: number; outQty: number }
 
@@ -44,7 +47,7 @@ export interface StartFacts {
    */
   outside: boolean;
   /** The ops it comes after: their labels, their good output so far, whether each is finished */
-  before: { seq: number; label: string; good: number; done: boolean }[];
+  before: { seq: number; label: string; good: number; done: boolean; sorting?: number }[];
   /** When it may start: once those before are finished (owner 2026-12-24), or once they have good output (a setting) */
   nextStarts: 'finished' | 'output';
   /** Its store-kept material lines (board): each issued or not yet */
@@ -75,6 +78,7 @@ export const startWhy = (f: StartFacts): string[] => {
   if (f.outside) { out.push(`${f.label} is placed at a job worker on its card: it runs there (Job Work), not on a machine here. To run it in house, take it back to scheduling and place it on a machine`); return out; }
   for (const b of f.before) {
     if (f.nextStarts === 'finished' ? !b.done : !(b.good > 0)) out.push(f.nextStarts === 'finished' ? `Waiting for ${b.seq} ${b.label}: it starts once ${b.label} is finished` : `Waiting for ${b.seq} ${b.label}: no good output from it yet`);
+    else if (b.sorting) out.push(`Waiting for ${b.seq} ${b.label}: ${b.sorting} Sorting pieces of this sales order are checked first`);
   }
   // Its own store material (the board of the first, the film of a lamination later on) is issued before it starts
   for (const l of f.storeLines) if (!(l.issuedQty > 0)) out.push(`"${l.itemName}" is not issued yet: ask the store (Send for material issue, on its Shop Floor card)`);

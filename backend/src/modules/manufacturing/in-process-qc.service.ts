@@ -9,6 +9,9 @@ import { documents, floorPeople, ordersReceived, products, users, workOrderInspe
 import { OperationTypesService } from '../masters/operation-types.service';
 import { QcCheckListService } from '../masters/qc-check-list.service';
 import { decisionWhy, LotDecision, LotRecord, LotStanding, lotStanding, markPoints, piecesShort, QcKind, qcFinishWhy, RECHECK_FROM, RecheckFrom, splitWhy, TemplatePoint } from './domain/in-process-qc-rules';
+import { NO_SHEETS, totalOf } from './domain/sheet-flow-rules';
+import { GivesOn, QcOp } from './shop-floor-reads';
+import { BLANKING } from './domain/job-plan-rules';
 import { QC_EVERY_PROCESS, WORK_ORDER } from './manufacturing-types';
 import { SettingsService } from '../../core/settings/settings.service';
 
@@ -17,7 +20,7 @@ export interface QcGate { firstSheet: boolean; lots: boolean; reworkAllowed: boo
 export interface QcTemplate { id: string; name: string; version: number; points: TemplatePoint[] }
 
 /** One operation's QC as it stands: its gate, template, the run's first sheet and each lot (output entry) */
-export interface OpQc {
+export interface OpQc extends GivesOn {
   gate: QcGate;
   firstSheet: 'not_needed' | 'waiting' | 'approved' | 'rejected';
   /** Its lots: every entry under lot QC; a receipt from a job worker always (PDF page 13 step 04) */
@@ -60,7 +63,8 @@ export class InProcessQcService {
   async gateOf(ctx: Ctx, operation: string, catalogue?: Awaited<ReturnType<OperationTypesService['catalogue']>>): Promise<QcGate> {
     const kinds = catalogue ?? await this.opTypes.catalogue(ctx);
     // Every process checked (setting, owner 2026-12-25): the first sheet in house and each lot, whatever the Process Master says
-    const every = (await this.settings.get<boolean>(ctx, QC_EVERY_PROCESS)).value === true;
+    // (Blanking only parts the pieces: its Sorting pieces are checked an order each instead)
+    const every = operation !== BLANKING && (await this.settings.get<boolean>(ctx, QC_EVERY_PROCESS)).value === true;
     if (!kinds.has(operation)) return { firstSheet: every, lots: every, reworkAllowed: true };
     const d = kinds.def(operation);
     return { firstSheet: every || !!d.firstPieceCheck, lots: every || !!d.inProcessCheck, reworkAllowed: d.reworkAllowed !== false };
@@ -101,10 +105,11 @@ export class InProcessQcService {
   }
 
   /** Each operation's QC of a work order (key: its seq), for the operations given (seq, operation, its run, its good count) */
-  async figures(ctx: Ctx, woId: string, ops: { seq: number; operation: string; runId: string | null; good: number }[]): Promise<Map<number, OpQc>> {
+  async figures(ctx: Ctx, woId: string, ops: QcOp[]): Promise<Map<number, OpQc>> {
     const out = new Map<number, OpQc>();
     const recs = await ctx.tx.select().from(workOrderInspections).where(and(eq(workOrderInspections.woId, woId), isNull(workOrderInspections.cancelledAt))).orderBy(asc(workOrderInspections.createdAt));
-    const outputs = await ctx.tx.select({ id: workOrderOutputs.id, seq: workOrderOutputs.seq, entryNo: workOrderOutputs.entryNo, good: workOrderOutputs.goodQty, operatorId: workOrderOutputs.operatorId, jobWorkId: workOrderOutputs.jobWorkId })
+    const outputs = await ctx.tx.select({ id: workOrderOutputs.id, seq: workOrderOutputs.seq, entryNo: workOrderOutputs.entryNo, good: workOrderOutputs.goodQty, operatorId: workOrderOutputs.operatorId, jobWorkId: workOrderOutputs.jobWorkId,
+      sorting: workOrderOutputs.sortingQty, scrap: workOrderOutputs.scrapQty, orderId: workOrderOutputs.orderId, sortingGood: workOrderOutputs.sortingGood })
       .from(workOrderOutputs).where(and(eq(workOrderOutputs.woId, woId), isNull(workOrderOutputs.cancelledAt))).orderBy(asc(workOrderOutputs.entryNo));
     const decided = await ctx.tx.select({ outputId: workOrderQcDecisions.outputId, quantity: workOrderQcDecisions.quantity, sorted: workOrderQcDecisions.sortedQty, useAsIs: workOrderQcDecisions.useAsIsQty, rework: workOrderQcDecisions.reworkQty, scrap: workOrderQcDecisions.scrapQty })
       .from(workOrderQcDecisions).where(and(eq(workOrderQcDecisions.woId, woId), isNull(workOrderQcDecisions.cancelledAt)));
@@ -130,7 +135,25 @@ export class InProcessQcService {
       const sum = (k: 'accepted' | 'held' | 'rework' | 'rejected' | 'pending' | 'sorted' | 'useAsIs' | 'scrapped') => lots.reduce((t, l) => t + l.standing[k], 0);
       // What goes on: every good piece, less what of its lots QC has not accepted (yet)
       const notAccepted = lots.reduce((t, l) => t + l.standing.good - l.standing.accepted, 0);
-      out.set(o.seq, { gate, firstSheet, lots, forward: Math.max(0, o.good - notAccepted), accepted: sum('accepted'), held: sum('held'), rework: sum('rework'), rejected: sum('rejected'), pending: sum('pending'),
+      const good = Math.max(0, o.good - notAccepted);
+      // Beside the good (owner 2026-12-28): Sorting and Scrap go on for the next step's setup; Scrap ends at Blanking
+      const mineOut = outputs.filter((x) => x.seq === o.seq);
+      const beside = (k: 'sorting' | 'scrap') => mineOut.filter((x) => !x.orderId).reduce((t, x) => t + x[k], 0);
+      const goes = { ...NO_SHEETS, good, sorting: o.next ? beside('sorting') : 0, scrap: o.next && !o.piecesNext ? beside('scrap') : 0 };
+      // At Blanking an entry a sales order: its good pieces, and of its Sorting ones those found good
+      const named = mineOut.filter((x) => x.orderId);
+      const byOrder = named.length ? new Map<string, { good: number; sorting: number; passed: number; waiting: number }>() : null;
+      for (const x of named) {
+        const b = byOrder!.get(x.orderId as string) ?? { good: 0, sorting: 0, passed: 0, waiting: 0 };
+        const s = lots.find((l) => l.outputId === x.id)?.standing;
+        b.good += s ? s.accepted : x.good;
+        b.sorting += x.sorting;
+        b.passed += x.sortingGood ?? 0;
+        b.waiting += x.sorting > 0 && x.sortingGood === null ? x.sorting : 0;
+        byOrder!.set(x.orderId as string, b);
+      }
+      const passed = byOrder ? [...byOrder.values()].reduce((t, b) => t + b.passed, 0) : 0;
+      out.set(o.seq, { gate, firstSheet, lots, goes, byOrder, forward: totalOf(goes) + passed, accepted: sum('accepted'), held: sum('held'), rework: sum('rework'), rejected: sum('rejected'), pending: sum('pending'),
         sorted: sum('sorted'), useAsIs: sum('useAsIs'), scrapped: sum('scrapped') });
     }
     return out;
@@ -308,14 +331,18 @@ export class InProcessQcService {
    * The job short by QC's scrap, not settled yet (owner 2026-12-26): each decision with scrap neither made up nor closed
    * short, and the finished pieces it leaves the job short (its sheets at the operation as the last operation's output)
    */
-  async shortageOf(ctx: Ctx, woId: string, ops: { seq: number; label: string; outQty: number; outUnit: string }[]) {
+  async shortageOf(ctx: Ctx, woId: string, ops: { seq: number; label: string; outQty: number; outUnit: string; after: number[]; orderId: string | null }[]) {
     const rows = await ctx.tx.select({ id: workOrderQcDecisions.id, seq: workOrderQcDecisions.seq, scrap: workOrderQcDecisions.scrapQty }).from(workOrderQcDecisions)
       .where(and(eq(workOrderQcDecisions.woId, woId), isNull(workOrderQcDecisions.cancelledAt), isNull(workOrderQcDecisions.shortage), sql`${workOrderQcDecisions.scrapQty} > 0`))
       .orderBy(asc(workOrderQcDecisions.createdAt));
     const last = ops.at(-1);
+    // The finished pieces at the end: a sales order's own after Blanking, every order's before it
+    const ends = ops.filter((o) => !ops.some((x) => x.after.includes(o.seq)));
+    const several = ends.some((o) => o.orderId);
+    const lastOut = (orderId: string | null) => (several ? ends.filter((o) => !orderId || o.orderId === orderId).reduce((t, o) => t + o.outQty, 0) : last?.outQty ?? 0);
     const lines = rows.map((r) => {
       const op = ops.find((o) => o.seq === r.seq);
-      return { id: r.id, seq: r.seq, label: op?.label ?? String(r.seq), scrap: r.scrap, unit: op?.outUnit ?? '', pieces: piecesShort(r.scrap, op?.outQty ?? 0, last?.outQty ?? 0) };
+      return { id: r.id, seq: r.seq, label: op?.label ?? String(r.seq), scrap: r.scrap, unit: op?.outUnit ?? '', pieces: piecesShort(r.scrap, op?.outQty ?? 0, lastOut(op?.orderId ?? null)) };
     });
     return { lines, pieces: lines.reduce((t, l) => t + l.pieces, 0), unit: last?.outUnit ?? 'pcs' };
   }

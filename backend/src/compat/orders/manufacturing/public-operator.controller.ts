@@ -45,7 +45,7 @@ export class PublicOperatorController {
     res.end(image.content);
   }
 
-  /** One press on a job { job, … }: start, first-sheet, pause, count, resume, finish, machine, tool, material */
+  /** One press on a job { job, … }: start, use / unuse / tools-ok / make-ready-stop / production-start / production-stop / output (its Make Ready, Production and count), first-sheet, pause, count, resume, finish, machine, tool, material */
   @Public()
   @Post(':company/:token/:action')
   @HttpCode(200)
@@ -55,6 +55,13 @@ export class PublicOperatorController {
     const photo = this.photo(b.photo);
     const on: Record<string, () => Promise<unknown>> = {
       start: () => p.start(company, token, b.job),
+      use: () => p.use(company, token, b.job, b),
+      unuse: () => p.unuse(company, token, b.job, b.id),
+      'tools-ok': () => p.toolsOk(company, token, b.job),
+      'make-ready-stop': () => p.stopMakeReady(company, token, b.job),
+      'production-start': () => p.startProduction(company, token, b.job),
+      'production-stop': () => p.stopProduction(company, token, b.job),
+      output: () => p.output(company, token, b.job, b),
       'first-sheet': () => p.firstSheet(company, token, b.job, b, photo),
       pause: () => p.pause(company, token, b.job, b),
       count: () => p.countDue(company, token, b.job, b),

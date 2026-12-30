@@ -267,8 +267,6 @@ export class JobSheetService {
    */
   private async rowValues(ctx: Ctx, sheet: { id: string | null; plantId: string; onSheet: string[] }, input: JobSheetRowInput[] | undefined): Promise<RowValue[]> {
     if (!Array.isArray(input) || !input.length) throw new DomainError('A Job Sheet needs at least one artwork (rows)', 422);
-    // Owner 2026-12-02: no gang jobs: a Job Sheet is for one product (a sheet made before with several keeps them)
-    if (input.length > Math.max(1, sheet.onSheet.length)) throw new DomainError('A Job Sheet is for one product: make a Job Sheet for each product', 422);
     const maxOver = (await this.settings.get<number>(ctx, MAX_OVER_ORDER, { plantId: sheet.plantId })).value;
     const seen = new Map<string, number>();
     const seenOrders = new Map<string, number>();
@@ -440,8 +438,6 @@ export class JobSheetService {
     if (!rows.length) {
       throw new DomainError(`Sales Order ${label} is not available for production${skipped.length ? ` (${skipped.map((s) => (skipped.length > 1 ? `${s.orderNumber}: ${s.reason}` : s.reason)).join('; ')})` : ''}`, 409);
     }
-    // Owner 2026-12-02: no gang jobs: a Job Sheet is for one product, so one order's ArtWork
-    if (rows.length > 1) throw new DomainError(`${label} has ${rows.length} products to plan (${rows.map((r) => r.orderNumber).join(', ')}): a Job Sheet is for one product, make a Job Sheet from each Order`, 422);
     return { plantId: plantId as string, rows, skipped };
   }
 

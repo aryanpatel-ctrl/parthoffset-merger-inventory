@@ -130,15 +130,17 @@ export class JobDetailsService {
   }
 
   /** What one operation's operator (or its job worker) reads of the job */
-  async forOperation(ctx: Ctx, job: { jobSheetId: string; jobPlanId: string }, operation: string): Promise<{ jobTypeWord: string | null; facts: Fact[] }> {
+  async forOperation(ctx: Ctx, job: { jobSheetId: string; jobPlanId: string }, operation: string, orderId: string | null = null): Promise<{ jobTypeWord: string | null; facts: Fact[] }> {
     const d = await this.of(ctx, job.jobSheetId);
+    // A sales order's own operation reads its own product
+    const products = orderId ? d.products.filter((p) => p.orderId === orderId) : d.products;
     const plan = operation === 'sheeting' ? await this.sheetPlan(ctx, job.jobPlanId) : null;
     return {
       jobTypeWord: d.jobTypeWord,
       facts: operationFacts(operation, {
         front: d.front, back: d.back, processes: d.processes, paper: d.paper.name, sheetSize: d.sheetSizeIn, ups: d.ups, machine: d.machineName,
         paperSize: d.paper.sizeIn, paperCut: plan?.paperCutWords ?? null, trimWaste: plan?.trimWaste ?? null,
-        boxStyles: unique(d.products.map((p) => p.boxStyle)), sizesMm: unique(d.products.map((p) => p.sizeMm)),
+        boxStyles: unique(products.map((p) => p.boxStyle)), sizesMm: unique(products.map((p) => p.sizeMm)),
       }),
     };
   }
@@ -222,7 +224,7 @@ export class JobDetailsService {
       documentsOf.push({ id: f.id, docType: f.docType, label: f.label, status: f.status, depth: f.depth });
     }
     return {
-      jobPlanId: planId, jobPlanNumber: plan.number, jobPlanStatus: plan.status, jobSheetNumber: plan.jobSheetNumber, productName: joined(details.products.map((p) => p.productName)),
+      jobPlanId: planId, jobPlanNumber: plan.number, jobPlanStatus: plan.status, jobSheetNumber: plan.jobSheetNumber, productName: plan.productName,
       clientName: details.clientName, jobTypeWord: details.jobTypeWord, categoryName: details.categoryName, sobNumbers: details.sobNumbers, targetQty: plan.targetQty,
       progress: { percent: overallOf(steps), steps }, materials, documents: documentsOf,
     };

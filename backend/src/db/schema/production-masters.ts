@@ -19,10 +19,10 @@ import { holidayLists } from './holiday-lists';
  * same). Each is a row of every company's operation_types (is_builtin, migration 0214), which every column keeping an
  * operation's code links
  */
-export const OPERATION_CODES = ['sheeting', 'printing', 'coating', 'gang_separation', 'lamination', 'foil', 'spot_uv', 'emboss', 'die_cut', 'die_cut_emboss', 'guillotine', 'stripping',
+export const OPERATION_CODES = ['sheeting', 'printing', 'coating', 'gang_separation', 'lamination', 'foil', 'spot_uv', 'emboss', 'die_cut', 'die_cut_emboss', 'guillotine', 'blanking', 'stripping',
   'pasting', 'folding', 'binding', 'packing'] as const;
 /** The built-in ones the job flow can't do without: always active (domain/operations ALWAYS_ON; a test keeps them the same) */
-export const ALWAYS_ON_CODES = ['sheeting', 'printing', 'die_cut', 'packing'] as const;
+export const ALWAYS_ON_CODES = ['sheeting', 'printing', 'die_cut', 'blanking', 'packing'] as const;
 const codeList = (codes: readonly string[]) => sql.raw(`array[${codes.map((c) => `'${c}'`).join(', ')}]::text[]`);
 
 /** A thing that goes with a process's job work (a sample, a proof): how many, its unit, whether it comes back */

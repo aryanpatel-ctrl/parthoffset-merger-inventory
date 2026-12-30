@@ -29,11 +29,13 @@ const processRows = (p) => [
 /**
  * What the job is made of (owner 2026-12-26: the old Job Card's tables, on the Job Plan and the Work Order alike): the
  * two sides, what comes after printing, and the products with their batches (productsOnly: the Job Plan shows the rest in
- * the old card's look above it). Read from the Job Sheet; nothing is typed here
+ * the old card's look above it; `orders`: what the sheets give each sales order, on the Job Plan). Read from the Job Sheet; nothing is typed here
  */
-export default function JobDetails({ job, productsOnly = false }) {
+export default function JobDetails({ job, productsOnly = false, orders = null }) {
   if (!job) return null;
   const sides = productsOnly ? [] : sideRows(job);
+  // An order in several batches: what the sheets give it, on its first line
+  const givesOf = (p, i) => (job.products.findIndex((x) => x.orderId === p.orderId) === i ? orders.filter((o) => o.orderId === p.orderId) : []);
   const after = productsOnly ? [] : processRows(job.processes);
   return (
     <Box data-testid="job-details">
@@ -63,14 +65,15 @@ export default function JobDetails({ job, productsOnly = false }) {
       <Box overflowX="auto">
         <Table size="sm" data-testid="job-products" style={{ width: "100%", minWidth: "max-content" }}>
           <Thead><Tr>
-            <Th {...th}>Art Work No</Th><Th {...th}>Product</Th><Th {...th}>SOB</Th><Th {...th}>PO No</Th><Th {...th}>Box style</Th><Th {...th}>Size (mm)</Th><Th {...th}>NVZ</Th>
-            <Th {...th}>UPS</Th><Th {...th}>Batch</Th><Th {...th}>Order qty</Th><Th {...th}>Production qty</Th>
+            <Th {...th}>Art Work No</Th><Th {...th}>Product</Th><Th {...th}>Customer</Th><Th {...th}>SOB</Th><Th {...th}>PO No</Th><Th {...th}>Box style</Th><Th {...th}>Size (mm)</Th><Th {...th}>NVZ</Th>
+            <Th {...th}>UPS</Th><Th {...th}>Batch</Th><Th {...th}>Order qty</Th><Th {...th}>Production qty</Th>{orders && <><Th {...th}>Sheets give</Th><Th {...th}>Extra</Th></>}
           </Tr></Thead>
           <Tbody>
             {(job.products || []).map((p, i) => (
               <Tr key={i}>
-                <Td {...td}>{p.artworkNumber || "-"}</Td><Td {...td} maxW="18rem">{p.productName}</Td><Td {...td}>{p.sobNumber || "-"}</Td><Td {...td}>{p.poNo || "-"}</Td><Td {...td}>{p.boxStyle || "-"}</Td>
+                <Td {...td}>{p.artworkNumber || "-"}</Td><Td {...td} maxW="18rem">{p.productName}</Td><Td {...td} maxW="12rem">{p.clientName || "-"}</Td><Td {...td}>{p.sobNumber || "-"}</Td><Td {...td}>{p.poNo || "-"}</Td><Td {...td}>{p.boxStyle || "-"}</Td>
                 <Td {...td}>{p.sizeMm || "-"}</Td><Td {...td}>{p.nvz || "-"}</Td><Td {...td}>{n(p.ups)}</Td><Td {...td}>{p.batch || "-"}</Td><Td {...td}>{n(p.orderQty)}</Td><Td {...td}>{n(p.productionQty)}</Td>
+                {orders && ["gives", "extra"].map((k) => { const of = givesOf(p, i); return <Td key={k} {...td}>{of.length ? n(of.reduce((t, o) => t + o[k], 0)) : ""}</Td>; })}
               </Tr>
             ))}
           </Tbody>

@@ -19,13 +19,14 @@ import { ProcessStepsService } from '../process-steps/process-steps.service';
 import { MrJobCancelled, MrJobCheck, MrJobHooks, MrJobIssuing, MrJobSummary } from '../stock/mr-job-hooks';
 import { MaterialIssueService } from '../stock/material-issue.service';
 import { MrService } from '../stock/mr.service';
+import { fanOut, makesPieces } from './domain/sheet-flow-rules';
 import { linesDiffer, mrLineWord, needByProblem, Priority, PRIORITIES, proposedNeedBy, releaseChecks, RELEASE_LATE_RULES, TOOL_STATES, TOOL_TABS, ToolState, toolState, WO_STEPS } from './domain/work-order-rules';
-import { InProcessQcService } from './in-process-qc.service';
+import { InProcessQcService, OpQc } from './in-process-qc.service';
 import { makeUpShare } from './domain/in-process-qc-rules';
 import { activeReasonsOf, reasonByCode } from '../masters/reason-views';
 import { OPERATION_TOOLS } from './domain/schedule-rules';
 import { JobPlanService } from './job-plan.service';
-import { lineAdjustmentsOf, REJECTED, rejectedSheetsOf, runKey, runsOf, RunSummary } from './shop-floor-reads';
+import { forwardTo, lineAdjustmentsOf, qcOpsOf, REJECTED, rejectedSheetsOf, runKey, runsOf, RunSummary } from './shop-floor-reads';
 import { JOB_PLAN, MADE_AS, NEXT_STEP_STARTS, PLACE_AFTER_DONE, RELEASE_AFTER_DAYS, RELEASE_LATE, RELEASE_TOOLS, STANDARD_PRODUCTION_DAYS, WORK_ORDER } from './manufacturing-types';
 
 /** What a planner changes on a work order while it is Created: the material need-by date (with its reason), the priority, notes */
@@ -66,6 +67,29 @@ const OUTSIDE_NO_ISSUE = 'Its store material goes straight from the store with t
 const WHOLE_UNIT = /^(sheets?|pcs|nos|pieces?)$/i;
 /** A make-up work order's link from the one it makes up (owner 2026-12-26) */
 export const MADE_UP_AS = 'made_up_as';
+/** An operation's sales order, by its SOB's number (its label when the sheet carries several) */
+const sobOfOrder = sql<string | null>`(select d.number from ${jobSheetRows} r join documents d on d.id = r.sob_id where r.sheet_id = ${qualified(workOrders.jobSheetId)} and r.order_id = ${qualified(workOrderOperations.orderId)} order by r.line_no limit 1)`;
+/** What a job makes, in a word: its product, or how many */
+export const productsWord = (rows: { orderId: string; productName: string | null }[]): string | null => {
+  const n = new Set(rows.map((r) => r.orderId)).size;
+  return n > 1 ? `${n} products` : rows[0]?.productName ?? null;
+};
+/** A plan's sales orders, each once with its UPS (an order on two rows of the sheet: together) */
+const ordersOf = (rows: { orderId: string; ups: number }[]) => [...new Set(rows.map((r) => r.orderId))].map((orderId) => ({ orderId, ups: rows.filter((r) => r.orderId === orderId).reduce((t, r) => t + r.ups, 0) }));
+
+/**
+ * Where each sales order ends (they go on by themselves after Blanking): its own last operations, and what they gave on
+ * for it; one with no operation of its own ends at the step that made the pieces
+ */
+export const endsOf = (ops: { seq: number; after: number[]; orderId: string | null; inUnit: string; outUnit: string }[], orders: { orderId: string; ups: number }[], qc: Map<number, OpQc>) => {
+  const convert = ops.find(makesPieces);
+  return new Map(orders.map((o) => {
+    const own = ops.filter((x) => x.orderId === o.orderId);
+    const last = own.length ? own.filter((x) => !own.some((y) => y.after.includes(x.seq))) : convert ? [convert] : [];
+    return [o.orderId, { seqs: last.map((x) => x.seq), forward: last.length ? Math.min(...last.map((x) => forwardTo(qc.get(x.seq), { orderId: x.orderId }, o.orderId, orders))) : 0 }];
+  }));
+};
+
 export interface ShortInput { pieces?: unknown; reason?: unknown; note?: unknown }
 
 @Injectable()
@@ -133,9 +157,12 @@ export class WorkOrderService {
       orderId: orders[0].orderId, targetQty: plan.targetQty, dueDate: due, needBy: need.needBy, needByProposed: need.needBy, standardDays, createdBy: ctx.userId,
     });
     // One process order a route step (PDF page 4 step 03), with the step's input and output as planned
-    await ctx.tx.insert(workOrderOperations).values(plan.steps.map((s) => ({
-      tenantId: ctx.tenantId, woId: id, seq: s.seq, operation: s.operation, after: s.after,
-      inQty: s.inQty ?? 0, inUnit: s.inUnit ?? 'pcs', outQty: s.outQty ?? 0, outUnit: s.outUnit ?? 'pcs',
+    const steps = plan.steps.map((s) => ({ seq: s.seq, operation: s.operation, after: s.after, inQty: s.inQty ?? 0, inUnit: s.inUnit ?? 'pcs', outQty: s.outQty ?? 0, outUnit: s.outUnit ?? 'pcs' }));
+    // After Blanking every sales order goes on by itself: an operation for each (owner 2026-12-28)
+    const ops = await this.plans.sheetFlow(ctx, plan.plantId) ? fanOut(steps, ordersOf(plan.orders), await this.plans.asksOf(ctx, plan)) : steps.map((s) => ({ ...s, planSeq: s.seq, orderId: null }));
+    await ctx.tx.insert(workOrderOperations).values(ops.map((s) => ({
+      tenantId: ctx.tenantId, woId: id, seq: s.seq, operation: s.operation, after: s.after, planSeq: s.planSeq, orderId: s.orderId,
+      inQty: s.inQty, inUnit: s.inUnit, outQty: s.outQty, outUnit: s.outUnit,
     })));
     await this.makeMr(ctx, id);
     return this.get(ctx, id);
@@ -267,16 +294,19 @@ export class WorkOrderService {
   async shortage(ctx: Ctx, id: string) {
     const wo = await this.header(ctx, id);
     const doc = await this.docs.get(ctx, id);
-    const ops = await ctx.tx.select({ seq: workOrderOperations.seq, operation: workOrderOperations.operation, after: workOrderOperations.after, outQty: workOrderOperations.outQty, outUnit: workOrderOperations.outUnit })
-      .from(workOrderOperations).where(eq(workOrderOperations.woId, id)).orderBy(asc(workOrderOperations.seq));
-    const kinds = await this.opTypes.catalogue(ctx);
-    const scrapped = await this.qc.shortageOf(ctx, id, ops.map((o) => ({ ...o, label: kinds.has(o.operation) ? kinds.label(o.operation) : o.operation })));
-    const missing = scrapped.lines.length ? await this.missingOf(ctx, id, wo.targetQty, ops) : null;
+    const ops = await ctx.tx.select().from(workOrderOperations).where(eq(workOrderOperations.woId, id)).orderBy(asc(workOrderOperations.seq));
+    const labels = await this.operationLabels(ctx, [id]);
+    const scrapped = await this.qc.shortageOf(ctx, id, ops.map((o) => ({ ...o, label: labels.get(`${id}:${o.seq}`) as string })));
+    const missing = scrapped.lines.length ? await this.missingOf(ctx, id, wo, ops) : null;
     const lines = missing === null ? scrapped.lines : missing > 0 ? scrapped.lines.reduce<{ left: number; out: typeof scrapped.lines }>((t, l) => {
       const pieces = Math.min(l.pieces, t.left);
       return { left: t.left - pieces, out: [...t.out, { ...l, pieces }] };
     }, { left: missing, out: [] }).out : [];
-    const short = { ...scrapped, lines, pieces: lines.reduce((t, l) => t + l.pieces, 0) };
+    // One sales order's pieces are made again on whole sheets, which carry every order: the pieces those sheets make
+    const { ups, orders } = await this.ordersOf(ctx, wo);
+    const allUps = orders.reduce((t, o) => t + o.ups, 0) || ups;
+    const toMake = lines.reduce((t, l) => { const own = orders.find((o) => o.orderId === ops.find((x) => x.seq === l.seq)?.orderId); return t + (own && orders.length > 1 ? Math.ceil(l.pieces / own.ups) * allUps : l.pieces); }, 0);
+    const short = { ...scrapped, lines, pieces: lines.reduce((t, l) => t + l.pieces, 0), toMake };
     const why = !ISSUING.includes(doc.status) ? `${doc.label} is ${doc.status.replace(/_/g, ' ')}: scrap is settled while it runs` : !short.lines.length ? 'Nothing scrapped by QC is still to settle' : null;
     const made = await ctx.tx.select({ id: workOrders.id, number: documents.number, status: documents.status, targetQty: workOrders.targetQty })
       .from(workOrders).innerJoin(documents, eq(documents.id, workOrders.id)).where(eq(workOrders.makeUpOf, id)).orderBy(asc(workOrders.createdAt));
@@ -287,13 +317,19 @@ export class WorkOrderService {
   }
 
   /** The pieces a work order with every operation done is under its target (0: it made enough); null: still being made */
-  private async missingOf(ctx: Ctx, id: string, target: number, ops: { seq: number; operation: string; after: number[] }[]) {
+  private async missingOf(ctx: Ctx, id: string, wo: typeof workOrders.$inferSelect, ops: { seq: number; operation: string; after: number[]; orderId: string | null; inUnit: string; outUnit: string }[]) {
     const runs = await runsOf(ctx, [id]);
     if (ops.some((o) => runs.get(runKey(id, o.seq))?.status !== 'done')) return null;
-    const qc = await this.qc.figures(ctx, id, ops.map((o) => ({ seq: o.seq, operation: o.operation, runId: runs.get(runKey(id, o.seq))?.id ?? null, good: runs.get(runKey(id, o.seq))?.good ?? 0 })));
+    const qc = await this.qc.figures(ctx, id, qcOpsOf(id, ops, runs));
+    // Each sales order's own, once they went on by themselves: what one makes too many does not cover another
+    if (ops.some((o) => o.orderId)) {
+      const { orders } = await this.ordersOf(ctx, wo);
+      const ends = endsOf(ops, orders, qc);
+      return orders.reduce((t, o) => t + Math.max(0, o.quantity - Math.floor(ends.get(o.orderId)?.forward ?? 0)), 0);
+    }
     const last = ops.filter((o) => !ops.some((x) => x.after.includes(o.seq)));
     const made = Math.min(...last.map((o) => qc.get(o.seq)?.forward ?? 0));
-    return Math.max(0, target - Math.floor(made));
+    return Math.max(0, wo.targetQty - Math.floor(made));
   }
 
   /**
@@ -306,7 +342,7 @@ export class WorkOrderService {
     await ctx.tx.execute(sql`select id from documents where id = ${id} for update`);
     const short = await this.shortage(ctx, id);
     if (short.makeUpWhy) throw new DomainError(short.makeUpWhy, 409);
-    const pieces = input.pieces === undefined || input.pieces === null || input.pieces === '' ? short.pieces : Number(input.pieces);
+    const pieces = input.pieces === undefined || input.pieces === null || input.pieces === '' ? short.toMake : Number(input.pieces);
     if (!Number.isInteger(pieces) || pieces <= 0) throw new DomainError(`The pieces to make up are a whole number above 0 (${short.pieces} short)`, 422);
     const wo = await this.header(ctx, id);
     const label = (await this.docs.get(ctx, id)).label;
@@ -324,8 +360,10 @@ export class WorkOrderService {
     });
     const ops = await ctx.tx.select().from(workOrderOperations).where(eq(workOrderOperations.woId, id)).orderBy(asc(workOrderOperations.seq));
     await ctx.tx.insert(workOrderOperations).values(ops.map((o) => ({
-      tenantId: ctx.tenantId, woId: newId, seq: o.seq, operation: o.operation, after: o.after,
-      inQty: makeUpShare(o.inQty, pieces, plan.targetQty, true), inUnit: o.inUnit, outQty: makeUpShare(o.outQty, pieces, plan.targetQty, true), outUnit: o.outUnit,
+      tenantId: ctx.tenantId, woId: newId, seq: o.seq, operation: o.operation, after: o.after, planSeq: o.planSeq, orderId: o.orderId,
+      inQty: makeUpShare(o.inQty, pieces, plan.targetQty, true), inUnit: o.inUnit, outUnit: o.outUnit,
+      // So many out of each in stays so: 56 sheets of 4 UPS give 224
+      outQty: o.inQty > 0 && o.outQty % o.inQty === 0 ? makeUpShare(o.inQty, pieces, plan.targetQty, true) * (o.outQty / o.inQty) : makeUpShare(o.outQty, pieces, plan.targetQty, true),
     })));
     await this.makeMr(ctx, newId);
     await this.qc.settle(ctx, short.lines.map((l) => l.id), { shortage: 'make_up', makeUpWoId: newId });
@@ -363,8 +401,13 @@ export class WorkOrderService {
     const out = new Map<string, string>();
     if (!woIds.length) return out;
     const kinds = await this.opTypes.catalogue(ctx);
-    const rows = await ctx.tx.select({ woId: workOrderOperations.woId, seq: workOrderOperations.seq, operation: workOrderOperations.operation }).from(workOrderOperations).where(inArray(workOrderOperations.woId, woIds));
-    for (const r of rows) out.set(`${r.woId}:${r.seq}`, kinds.has(r.operation) ? kinds.label(r.operation) : r.operation);
+    const rows = await ctx.tx.select({
+      woId: workOrderOperations.woId, seq: workOrderOperations.seq, operation: workOrderOperations.operation, orderId: workOrderOperations.orderId, sob: sobOfOrder,
+    }).from(workOrderOperations).innerJoin(workOrders, eq(workOrders.id, workOrderOperations.woId)).where(inArray(workOrderOperations.woId, woIds));
+    for (const r of rows) {
+      const several = new Set(rows.filter((x) => x.woId === r.woId && x.orderId).map((x) => x.orderId)).size > 1;
+      out.set(`${r.woId}:${r.seq}`, `${kinds.has(r.operation) ? kinds.label(r.operation) : r.operation}${several && r.orderId && r.sob ? ` · ${r.sob}` : ''}`);
+    }
     return out;
   }
 
@@ -439,7 +482,7 @@ export class WorkOrderService {
     if (op.run) throw new DomainError(`Operation ${seq} (${op.label}) is started on the shop floor: it stays released`, 409);
     const slip = op.issueRequests.find((r) => r.status !== 'cancelled');
     if (slip) throw new DomainError(`${slip.number} is ${slip.status === 'draft' ? 'asked' : 'issued'} for operation ${seq} (${op.label}): ${slip.status === 'draft' ? 'cancel it' : 'return it on the slip'} first`, 409);
-    if (view.mr?.lines.some((l) => l.stepSeq === seq && l.issuedQty > 0)) throw new DomainError(`Operation ${seq} (${op.label}) has material issued to it: it stays released`, 409);
+    if (view.mr?.lines.some((l) => l.stepSeqs.includes(seq) && l.issuedQty > 0)) throw new DomainError(`Operation ${seq} (${op.label}) has material issued to it: it stays released`, 409);
     const later = view.operations.filter((o) => o.released && o.after.includes(seq));
     if (later.length) throw new DomainError(`Take ${later.map((o) => `operation ${o.seq} (${o.label})`).join(', ')} back first: ${later.length > 1 ? 'they come' : 'it comes'} after this one`, 409);
     await ctx.tx.update(workOrderOperations).set({ releasedAt: null, releasedBy: null }).where(and(eq(workOrderOperations.woId, id), eq(workOrderOperations.seq, seq)));
@@ -467,7 +510,7 @@ export class WorkOrderService {
     const open = op.issueRequests.find((r) => r.status === 'draft');
     if (open) throw new DomainError(`${open.number} for operation ${seq} (${op.label}) is still a draft: issue it or cancel it first`, 409);
     if (!view.mr) throw new DomainError(`${view.number} has no MR`, 409);
-    const mine = view.mr.lines.filter((l) => l.stepSeq === seq);
+    const mine = view.mr.lines.filter((l) => l.stepSeqs.includes(seq));
     const lines = mine.filter((l) => !l.atFloor && l.stillToIssue > 0);
     if (!lines.length) {
       throw new DomainError(`Nothing to issue for operation ${seq} (${op.label}): ${!mine.length ? 'it uses no material of the MR'
@@ -505,8 +548,10 @@ export class WorkOrderService {
     const view = await this.get(ctx, e.jobDocId);
     for (const l of view.mr?.lines ?? []) {
       if (!e.mrLineIds.includes(l.id)) continue;
-      const op = view.operations.find((o) => o.seq === l.stepSeq);
-      if (op && !op.released) throw new DomainError(`${l.itemName} on ${e.mrNumber} is for operation ${op.seq} (${op.label}) of ${view.number}: it is issued once that operation is released`, 409);
+      // Shared by the sales orders' own operations: once one of them is released
+      const its = view.operations.filter((o) => l.stepSeqs.includes(o.seq));
+      const op = its.find((o) => !o.released);
+      if (op && !its.some((o) => o.released)) throw new DomainError(`${l.itemName} on ${e.mrNumber} is for operation ${op.seq} (${op.label}) of ${view.number}: it is issued once that operation is released`, 409);
     }
   }
 
@@ -623,7 +668,9 @@ export class WorkOrderService {
       .from(workOrders).innerJoin(documents, eq(documents.id, workOrders.id)).where(inArray(documents.status, OPEN_WO)).orderBy(asc(workOrders.dueDate), desc(workOrders.createdAt));
     const out = [];
     for (const w of open) {
-      const [order] = await ctx.tx.select({ productName: products.name }).from(ordersReceived).leftJoin(products, eq(products.id, ordersReceived.productId)).where(eq(ordersReceived.id, w.orderId)).limit(1);
+      const rows = await ctx.tx.select({ orderId: jobSheetRows.orderId, productName: products.name }).from(jobSheetRows).innerJoin(ordersReceived, eq(ordersReceived.id, jobSheetRows.orderId))
+        .leftJoin(products, eq(products.id, ordersReceived.productId)).where(eq(jobSheetRows.sheetId, w.jobSheetId)).orderBy(asc(jobSheetRows.lineNo));
+      const productName = productsWord(rows);
       const sheet = await this.docs.get(ctx, w.jobSheetId);
       // A tool whose operations have all finished is done with on this order (back to inspection for the next job):
       // not a request of it any more (owner 2026-12-25: PS-2026-3310 "To inspect" after its Printing was done)
@@ -634,12 +681,29 @@ export class WorkOrderService {
       const doneWith = (kind: string) => usedBy(kind).length > 0 && usedBy(kind).every((o) => o.finished);
       for (const t of (await this.toolsOf(ctx, w.jobSheetId)).filter((x) => !doneWith(x.kind))) {
         out.push({
-          id: `${w.id}|${t.kind}|${t.stepId ?? ''}`, woId: w.id, woNumber: this.docs.labelOf(WORK_ORDER, w.number), woStatus: w.status, dueDate: w.dueDate, priority: w.priority, productName: order?.productName ?? null,
+          id: `${w.id}|${t.kind}|${t.stepId ?? ''}`, woId: w.id, woNumber: this.docs.labelOf(WORK_ORDER, w.number), woStatus: w.status, dueDate: w.dueDate, priority: w.priority, productName,
           jobSheetId: w.jobSheetId, jobSheetNumber: sheet.label, ...t, word: TOOL_STATES[t.state],
         });
       }
     }
     return out;
+  }
+
+  /**
+   * Its sales orders (each once, its rows' UPS and pieces together), the sheet's UPS and its paper cut. A make-up work
+   * order asks each order its share of what is made up
+   */
+  private async ordersOf(ctx: Ctx, wo: typeof workOrders.$inferSelect) {
+    const plan = await this.plans.get(ctx, wo.jobPlanId);
+    const orders = ordersOf(plan.orders).map((o) => {
+      const rows = plan.orders.filter((x) => x.orderId === o.orderId);
+      const asked = rows.reduce((t, r) => t + r.productionQty, 0);
+      return {
+        orderId: o.orderId, orderNumber: rows[0].orderNumber, sobId: rows[0].sobId, sobNumber: rows[0].sobNumber, productName: rows[0].productName, clientName: rows[0].clientName, ups: o.ups,
+        quantity: wo.makeUpOf ? makeUpShare(asked, wo.targetQty, plan.targetQty, true) : asked,
+      };
+    });
+    return { orders, ups: plan.ups, paperCut: plan.paperCut };
   }
 
   /** One work order: the job, its dates, its process orders, its MR (status only, no stock), its tools and the next button */
@@ -652,10 +716,17 @@ export class WorkOrderService {
     const slots = await ctx.tx.select({ seq: scheduleSlots.seq, mode: scheduleSlots.mode, machine: machines.name, shift: shifts.name, date: scheduleSlots.slotDate, sendDate: scheduleSlots.sendDate, returnDate: scheduleSlots.returnDate, startsAt: scheduleSlots.startsAt, endsAt: scheduleSlots.endsAt })
       .from(scheduleSlots).leftJoin(machines, eq(machines.id, scheduleSlots.machineId)).leftJoin(shifts, eq(shifts.id, scheduleSlots.shiftId))
       .where(and(eq(scheduleSlots.woId, id), eq(scheduleSlots.status, 'assigned')));
+    // Every sales order on it (owner 2026-12-28): its product, customer, UPS and quantity
+    const { orders, ups, paperCut } = await this.ordersOf(ctx, wo);
+    const labels = await this.operationLabels(ctx, [id]);
     const operations = (await ctx.tx.select().from(workOrderOperations).where(eq(workOrderOperations.woId, id)).orderBy(asc(workOrderOperations.seq))).map((o) => {
       const p = slots.find((x) => x.seq === o.seq);
+      const own = orders.find((x) => x.orderId === o.orderId) ?? null;
       return {
-        seq: o.seq, operation: o.operation, label: kinds.has(o.operation) ? kinds.label(o.operation) : o.operation, after: o.after, inQty: o.inQty, inUnit: o.inUnit, outQty: o.outQty, outUnit: o.outUnit,
+        seq: o.seq, operation: o.operation, label: labels.get(`${id}:${o.seq}`) as string, process: kinds.has(o.operation) ? kinds.label(o.operation) : o.operation,
+        // The plan's step it does, and the sales order it is for after Blanking (none: the whole sheet's)
+        planSeq: o.planSeq ?? o.seq, orderId: o.orderId, orderNumber: own?.orderNumber ?? null, sobNumber: own?.sobNumber ?? null, orderProduct: own?.productName ?? null, orderClient: own?.clientName ?? null,
+        after: o.after, inQty: o.inQty, inUnit: o.inUnit, outQty: o.outQty, outUnit: o.outUnit,
         placed: !!p,
         // Released on its card on the Shop Floor (owner 2026-12-24), and its checklist until then (filled in below)
         released: !!o.releasedAt, releasedAt: o.releasedAt,
@@ -683,7 +754,7 @@ export class WorkOrderService {
     // When the next one may start (owner 2026-12-24: once the one before is finished; a setting)
     const nextStarts = (await this.settings.get<string>(ctx, NEXT_STEP_STARTS, { plantId: wo.plantId })).value === 'output' ? 'output' as const : 'finished' as const;
     // In-process QC (step 9): under lot QC only what QC accepted goes on to the ones after it
-    const qc = ISSUING.includes(doc.status) ? await this.qc.figures(ctx, id, operations.map((o) => ({ seq: o.seq, operation: o.operation, runId: runs.get(runKey(id, o.seq))?.id ?? null, good: runs.get(runKey(id, o.seq))?.good ?? 0 }))) : new Map();
+    const qc = ISSUING.includes(doc.status) ? await this.qc.figures(ctx, id, qcOpsOf(id, operations, runs)) : new Map<number, OpQc>();
     const afterDone = (await this.settings.get<boolean>(ctx, PLACE_AFTER_DONE, { plantId: wo.plantId })).value !== false;
     for (const o of operations) o.run = runs.get(runKey(id, o.seq)) ?? null;
     for (const o of operations) {
@@ -697,6 +768,7 @@ export class WorkOrderService {
       }
       const waiting = o.after.filter((b) => {
         const r = runs.get(runKey(id, b));
+        if (o.orderId && (qc.get(b)?.byOrder?.get(o.orderId)?.waiting ?? 0) > 0) return true;
         return nextStarts === 'finished' ? r?.status !== 'done' : !((qc.get(b)?.forward ?? r?.good ?? 0) > 0);
       });
       // Its first sheet rejected: so it reads until the supervisor has acted (owner 2026-12-27)
@@ -717,15 +789,19 @@ export class WorkOrderService {
     const planLines = (await this.plans.get(ctx, wo.jobPlanId)).lines;
     const firstSeq = operations[0]?.seq ?? 1;
     const atFloor = mr ? await this.issues.usedAtStep(ctx, { mrType: mr.mrType, jobDocId: mr.jobDocId, plantId: mr.plantId, lines: mr.lines }) : new Set<string>();
-    const stepOf = (l: { lineNo: number; itemId: string }) => {
+    // Its operations: after Blanking every sales order's own (a line one order alone uses, its glue: that order's)
+    const stepsOf = (l: { lineNo: number; itemId: string }): number[] => {
       const p = planLines[l.lineNo - 1];
-      return p && p.itemId === l.itemId && p.stepSeq ? p.stepSeq : firstSeq;
+      if (!(p && p.itemId === l.itemId && p.stepSeq)) return [firstSeq];
+      const its = operations.filter((o) => o.planSeq === p.stepSeq);
+      const own = p.orderId ? its.filter((o) => o.orderId === p.orderId) : [];
+      return (own.length ? own : its).map((o) => o.seq).concat(its.length ? [] : [p.stepSeq]);
     };
     // Its issue requests, by operation (the stores' slips, with their status)
     const requests = await ctx.tx.select({ seq: workOrderIssues.seq, id: workOrderIssues.issueId, number: documents.number, status: documents.status })
       .from(workOrderIssues).innerJoin(documents, eq(documents.id, workOrderIssues.issueId)).where(eq(workOrderIssues.woId, id)).orderBy(asc(workOrderIssues.createdAt));
     for (const o of operations) {
-      const used = (mr?.lines ?? []).filter((l) => stepOf(l) === o.seq);
+      const used = (mr?.lines ?? []).filter((l) => stepsOf(l).includes(o.seq));
       const store = used.filter((l) => !atFloor.has(l.itemId));
       const draft = requests.find((r) => r.seq === o.seq && r.status === 'draft');
       Object.assign(o, {
@@ -750,7 +826,7 @@ export class WorkOrderService {
       const placedOps = operations.map((o) => ({ seq: o.seq, label: o.label, placed: o.placed }));
       const woOps = operations.map((x) => x.operation);
       for (const o of operations) {
-        const own = (mr?.lines ?? []).filter((l) => stepOf(l) === o.seq);
+        const own = (mr?.lines ?? []).filter((l) => stepsOf(l).includes(o.seq));
         // A process asking in-process QC needs its form (PDF page 12: a process without a template can't be used)
         const gate = await this.qc.gateOf(ctx, o.operation);
         // Placed at a job worker: what comes back is always checked before it goes on (PDF page 13 step 04)
@@ -772,7 +848,8 @@ export class WorkOrderService {
     return {
       id: wo.id, number: doc.label, status: doc.status, companyId: wo.companyId, plantId: wo.plantId,
       jobPlanId: wo.jobPlanId, jobPlanNumber: planDoc.label, jobSheetId: wo.jobSheetId, jobSheetNumber: sheetDoc.label, sheetRevision: wo.sheetRevision,
-      orderId: wo.orderId, orderNumber: order?.number ?? null, productName: order?.productName ?? null, clientName: order?.clientName ?? null,
+      orderId: wo.orderId, orderNumber: order?.number ?? null, productName: productsWord(orders) ?? order?.productName ?? null, clientName: [...new Set(orders.map((o) => o.clientName).filter(Boolean))].join(', ') || order?.clientName || null,
+      orders, ups, paperCut,
       targetQty: wo.targetQty, dueDate: wo.dueDate, priority: wo.priority, needBy: wo.needBy,
       // A make-up work order (owner 2026-12-26): the one whose QC scrap it makes up
       makeUpOf: wo.makeUpOf ? { id: wo.makeUpOf, number: (await this.docs.get(ctx, wo.makeUpOf)).label } : null, needByProposed: wo.needByProposed, standardDays: wo.standardDays, needByReason: wo.needByReason,
@@ -788,7 +865,7 @@ export class WorkOrderService {
           return {
             id: l.id, itemId: l.itemId, itemName: l.itemName, quantity: l.quantity, uom: l.uom, specification: l.specification, // A closed MR has nothing still to issue: a line it never gave out says so, not Issued
             status: mr.status === 'closed' && l.decision === 'approved' && !(l.issuedQty > 0) ? (atFloor.has(l.itemId) ? 'Not used' : 'Not issued') : lineWords.get(l.id) as string,
-            stepSeq: stepOf(l), atFloor: atFloor.has(l.itemId), issuedQty: l.issuedQty, stillToIssue: l.stillToIssue,
+            stepSeq: stepsOf(l)[0], stepSeqs: stepsOf(l), atFloor: atFloor.has(l.itemId), issuedQty: l.issuedQty, stillToIssue: l.stillToIssue,
             planned: Math.round((l.quantity - a.extra) * 1000) / 1000, extra: a.extra, lostQty: a.lost, disputed: a.disputed,
           };
         }),
@@ -806,11 +883,14 @@ export class WorkOrderService {
     if (query.statuses?.length) where.push(inArray(documents.status, query.statuses));
     const planNo = sql<string | null>`(select d2.number from documents d2 where d2.id = ${qualified(workOrders.jobPlanId)})`;
     const sheetNo = sql<string | null>`(select d2.number from documents d2 where d2.id = ${qualified(workOrders.jobSheetId)})`;
-    const productName = sql<string | null>`(select p.name from ${ordersReceived} o join ${products} p on p.id = o.product_id where o.id = ${qualified(workOrders.orderId)})`;
-    const clientName = sql<string | null>`(select c.name from ${ordersReceived} o join ${clients} c on c.id = o.client_id where o.id = ${qualified(workOrders.orderId)})`;
+    // Several sales orders on its sheet: "13 products", and every customer
+    const rowsOf = sql`${jobSheetRows} r join ${ordersReceived} o on o.id = r.order_id left join ${products} p on p.id = o.product_id left join ${clients} c on c.id = o.client_id where r.sheet_id = ${qualified(workOrders.jobSheetId)}`;
+    const productName = sql<string | null>`(select case when count(distinct r.order_id) > 1 then count(distinct r.order_id) || ' products' else max(p.name) end from ${rowsOf})`;
+    const clientName = sql<string | null>`(select string_agg(distinct c.name, ', ') from ${rowsOf})`;
     if (query.q) {
       const like = likeText(query.q);
-      where.push(or(ilike(documents.number, like), sql`${clientName} ilike ${like}`, sql`${planNo} ilike ${like}`, sql`${sheetNo} ilike ${like}`, sql`${productName} ilike ${like}`) as SQL);
+      where.push(or(ilike(documents.number, like), sql`${clientName} ilike ${like}`, sql`${planNo} ilike ${like}`, sql`${sheetNo} ilike ${like}`,
+        sql`exists (select 1 from ${rowsOf} and (p.name ilike ${like} or exists (select 1 from documents x where x.id in (r.order_id, r.sob_id) and x.number ilike ${like})))`) as SQL);
     }
     const page = Math.max(1, query.page ?? 1);
     const limit = Math.min(100, Math.max(1, query.limit ?? 25));

@@ -118,7 +118,11 @@ export const jobPlanLines = pgTable('job_plan_lines', {
   how: text('how').notNull().default(''),
   status: text('status').notNull().$type<'complete' | 'incomplete'>(),
   missing: text('missing').array().notNull().default(sql`'{}'::text[]`),
+  /** The one sales order that uses it (its glue); null: the whole sheet's */
+  orderId: uuid('order_id'),
 }, (t) => [
+  foreignKey({ name: 'job_plan_lines_order_fk', columns: [t.tenantId, t.orderId], foreignColumns: [ordersReceived.tenantId, ordersReceived.id] }),
+  index('job_plan_lines_order_fk_idx').on(t.tenantId, t.orderId),
   unique('job_plan_lines_tenant_id').on(t.tenantId, t.id),
   uniqueIndex('job_plan_lines_line_no').on(t.planId, t.lineNo),
   check('job_plan_lines_kind', sql`${t.kind} in ('board', 'ink', 'coating', 'film', 'glue')`),
@@ -223,7 +227,13 @@ export const workOrderOperations = pgTable('work_order_operations', {
   /** Released on its card on the Shop Floor (migration 0337): who and when; null while not released */
   releasedAt: timestamp('released_at', { withTimezone: true }),
   releasedBy: uuid('released_by'),
+  /** The plan's step it does (null: its own number): after Blanking a step is an operation for each sales order (0358) */
+  planSeq: integer('plan_seq'),
+  /** The sales order it is for, after Blanking (owner 2026-12-28); null: the whole sheet's */
+  orderId: uuid('order_id'),
 }, (t) => [
+  foreignKey({ name: 'work_order_operations_order_fk', columns: [t.tenantId, t.orderId], foreignColumns: [ordersReceived.tenantId, ordersReceived.id] }),
+  index('work_order_operations_order_fk_idx').on(t.tenantId, t.orderId),
   unique('work_order_operations_tenant_id').on(t.tenantId, t.id),
   uniqueIndex('work_order_operations_seq').on(t.woId, t.seq),
   check('work_order_operations_figures', sql`${t.seq} > 0 and ${t.inQty} >= 0 and ${t.outQty} >= 0 and length(${t.inUnit}) between 1 and 30 and length(${t.outUnit}) between 1 and 30`),
@@ -318,6 +328,10 @@ export const workOrderIssues = pgTable('work_order_issues', {
   index('work_order_issues_issue_fk_idx').on(t.tenantId, t.issueId),
 ]);
 
+export type RunPhase = 'make_ready' | 'ready' | 'production' | 'count' | 'counted';
+/** The sheets as they go from step to step (owner 2026-12-28): Good; Sorting (to check); Scrap (bad, but good for a setup) */
+export type SheetCategory = 'good' | 'sorting' | 'scrap';
+
 /**
  * An operation run on the shop floor (migration 0336; the 40-page PDF pages 10-11): started in house on its machine (none:
  * by hand) by its operator in a shift, a way other than planned with why; running, paused (a downtime) or done (its
@@ -353,7 +367,15 @@ export const workOrderRuns = pgTable('work_order_runs', {
   operatorDoneAt: timestamp('operator_done_at', { withTimezone: true }),
   operatorDoneReason: text('operator_done_reason'),
   operatorDoneNote: text('operator_done_note'),
+  /**
+   * Where it stands (owner 2026-12-28): make_ready, ready (Make Ready done), production, count (stopped, its sheets to
+   * count), counted; null: a run from before this flow, or at a job worker
+   */
+  phase: text('phase').$type<RunPhase>(),
+  /** Its plate, die or block checked OK in this Make Ready */
+  toolsOkAt: timestamp('tools_ok_at', { withTimezone: true }),
 }, (t) => [
+  check('work_order_runs_phase', sql`${t.phase} is null or (${t.phase} in ('make_ready', 'ready', 'production', 'count', 'counted') and ${t.way} = 'in_house')`),
   check('work_order_runs_operator_done', sql`(${t.operatorDoneAt} is not null or (${t.operatorDoneReason} is null and ${t.operatorDoneNote} is null)) and (${t.operatorDoneNote} is null or length(${t.operatorDoneNote}) <= 500)`),
   unique('work_order_runs_tenant_id').on(t.tenantId, t.id),
   check('work_order_runs_state', sql`${t.seq} > 0 and ${t.way} in ('in_house', 'job_work') and ${t.status} in ('running', 'paused', 'done')
@@ -395,6 +417,44 @@ export const workOrderRunPauses = pgTable('work_order_run_pauses', {
   index('work_order_run_pauses_reason_fk_idx').on(t.tenantId, t.reasonId),
 ]);
 
+/** A run's Make Ready or Production from its start to its stop (0358): a second Make Ready after a breakdown is its own row */
+export const workOrderRunPhases = pgTable('work_order_run_phases', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  runId: uuid('run_id').notNull(),
+  kind: text('kind').notNull().$type<'make_ready' | 'production'>(),
+  operatorId: uuid('operator_id'),
+  startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
+  startedBy: uuid('started_by'),
+  endedAt: timestamp('ended_at', { withTimezone: true }),
+  endedBy: uuid('ended_by'),
+}, (t) => [
+  unique('work_order_run_phases_tenant_id').on(t.tenantId, t.id),
+  check('work_order_run_phases_kind', sql`${t.kind} in ('make_ready', 'production') and (${t.endedAt} is null or ${t.endedAt} >= ${t.startedAt})`),
+  foreignKey({ name: 'work_order_run_phases_run_fk', columns: [t.tenantId, t.runId], foreignColumns: [workOrderRuns.tenantId, workOrderRuns.id] }).onDelete('cascade'),
+  foreignKey({ name: 'work_order_run_phases_operator_fk', columns: [t.tenantId, t.operatorId], foreignColumns: [floorPeople.tenantId, floorPeople.id] }),
+  index('work_order_run_phases_run_fk_idx').on(t.tenantId, t.runId),
+  index('work_order_run_phases_operator_fk_idx').on(t.tenantId, t.operatorId),
+  uniqueIndex('work_order_run_phases_one_open').on(t.runId).where(sql`${t.endedAt} is null`),
+]);
+
+/** Sheets a Make Ready used (0358): of which category, and thrown away or kept to use again (then they are Scrap) */
+export const workOrderMakeReadyUses = pgTable('work_order_make_ready_uses', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  runId: uuid('run_id').notNull(),
+  category: text('category').notNull().$type<SheetCategory>(),
+  quantity: integer('quantity').notNull(),
+  again: boolean('again').notNull().default(false),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('work_order_make_ready_uses_tenant_id').on(t.tenantId, t.id),
+  check('work_order_make_ready_uses_figures', sql`${t.category} in ('good', 'sorting', 'scrap') and ${t.quantity} > 0`),
+  foreignKey({ name: 'work_order_make_ready_uses_run_fk', columns: [t.tenantId, t.runId], foreignColumns: [workOrderRuns.tenantId, workOrderRuns.id] }).onDelete('cascade'),
+  index('work_order_make_ready_uses_run_fk_idx').on(t.tenantId, t.runId),
+]);
+
 /**
  * An output entry of a run: good and waste in the operation's out unit (waste with its reason), the input it used in
  * the in unit, who and which shift; cancelled with why (its stock postings reversed)
@@ -423,13 +483,32 @@ export const workOrderOutputs = pgTable('work_order_outputs', {
   cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
   cancelledBy: uuid('cancelled_by'),
   cancelReason: text('cancel_reason'),
+  /** Beside the good (0358): sheets to check (at Blanking: pieces), and bad ones good for the next step's setup */
+  sortingQty: integer('sorting_qty').notNull().default(0),
+  scrapQty: integer('scrap_qty').notNull().default(0),
+  /** At Blanking: the sales order these pieces are of */
+  orderId: uuid('order_id'),
+  /** Its Sorting pieces checked, before the sales order goes on: found good, found bad (with why) */
+  sortingGood: integer('sorting_good'),
+  sortingBad: integer('sorting_bad'),
+  sortingReasonId: uuid('sorting_reason_id'),
+  sortingNote: text('sorting_note'),
+  sortingBy: uuid('sorting_by'),
+  sortingAt: timestamp('sorting_at', { withTimezone: true }),
 }, (t) => [
+  check('work_order_outputs_sorting', sql`(${t.sortingGood} is null) = (${t.sortingBad} is null) and (${t.sortingGood} is null) = (${t.sortingAt} is null)
+		and (${t.sortingGood} is null or (${t.orderId} is not null and ${t.sortingGood} >= 0 and ${t.sortingBad} >= 0 and ${t.sortingGood} + ${t.sortingBad} = ${t.sortingQty}))
+		and (coalesce(${t.sortingBad}, 0) = 0 or ${t.sortingReasonId} is not null) and (${t.sortingNote} is null or length(${t.sortingNote}) <= 500)`),
+  foreignKey({ name: 'work_order_outputs_order_fk', columns: [t.tenantId, t.orderId], foreignColumns: [ordersReceived.tenantId, ordersReceived.id] }),
+  foreignKey({ name: 'work_order_outputs_sorting_reason_fk', columns: [t.tenantId, t.sortingReasonId], foreignColumns: [reasons.tenantId, reasons.id] }),
+  index('work_order_outputs_order_fk_idx').on(t.tenantId, t.orderId),
+  index('work_order_outputs_sorting_reason_fk_idx').on(t.tenantId, t.sortingReasonId),
   unique('work_order_outputs_tenant_id').on(t.tenantId, t.id),
   check('work_order_outputs_who', sql`${t.operatorId} is not null or ${t.jobWorkId} is not null`),
   foreignKey({ name: 'work_order_outputs_job_work_fk', columns: [t.tenantId, t.jobWorkId], foreignColumns: [jobWorkOrders.tenantId, jobWorkOrders.id] }),
   index('work_order_outputs_job_work_fk_idx').on(t.tenantId, t.jobWorkId),
-  check('work_order_outputs_figures', sql`${t.seq} > 0 and ${t.entryNo} > 0 and ${t.goodQty} >= 0 and ${t.wasteQty} >= 0
-		and ${t.goodQty} + ${t.wasteQty} > 0 and ${t.inputQty} > 0 and (${t.wasteQty} = 0 or ${t.wasteReasonId} is not null)`),
+  check('work_order_outputs_figures', sql`${t.seq} > 0 and ${t.entryNo} > 0 and ${t.goodQty} >= 0 and ${t.wasteQty} >= 0 and ${t.sortingQty} >= 0 and ${t.scrapQty} >= 0
+		and ${t.goodQty} + ${t.wasteQty} + ${t.sortingQty} + ${t.scrapQty} > 0 and ${t.inputQty} > 0 and (${t.wasteQty} = 0 or ${t.wasteReasonId} is not null)`),
   check('work_order_outputs_texts', sql`(${t.note} is null or length(${t.note}) <= 500) and (${t.cancelReason} is null or length(${t.cancelReason}) <= 500)
 		and (${t.cancelledAt} is null) = (${t.cancelReason} is null)`),
   foreignKey({ name: 'work_order_outputs_run_fk', columns: [t.tenantId, t.runId], foreignColumns: [workOrderRuns.tenantId, workOrderRuns.id] }).onDelete('cascade'),

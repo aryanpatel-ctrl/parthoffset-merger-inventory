@@ -1,4 +1,4 @@
-import { FiBriefcase, FiCheckSquare, FiClipboard, FiClock, FiColumns, FiPackage, FiTool, FiTruck, FiXCircle } from "react-icons/fi";
+import { FiBriefcase, FiCheckSquare, FiClipboard, FiClock, FiColumns, FiPackage, FiPieChart, FiTool, FiTruck, FiXCircle } from "react-icons/fi";
 
 /**
  * The Manufacturing menu (owner 2026-12-24): every screen of the Job Sheet → Shop Floor flow, in the flow's order
@@ -21,6 +21,7 @@ export const MANUFACTURING_STEPS = [
   { name: "Job Work", icon: FiTruck, link: "/manufacturing/job-work", built: true, step: 7, does: "Operations sent to a job worker: the challan out and the receipt back." },
   { name: "Downtime", icon: FiClock, link: "/manufacturing/downtime", built: true, step: 8, does: "Why a machine stopped, how long, and what it held up." },
   { name: "Rejected Goods", icon: FiXCircle, link: "/manufacturing/rejected-goods", built: true, step: 9, does: "Finished pieces a customer sent back or Final QC rejected: good again, rework or scrap." },
+  { name: "Time and Waste", icon: FiPieChart, link: "/manufacturing/time-report", built: true, step: 9, does: "Make Ready, Production and waiting time, setup sheets, sorting and scrap, by process, machine and operator." },
 ];
 
 export const manufacturingLink = (s) => s.link || `/manufacturing/${s.slug}`;

@@ -397,6 +397,19 @@ const stepController = (kind: StepKind): Type => {
       return oldOk(Number(b.rejected) > 0 ? `${k.model}: sent back for a remake` : `${k.model}: checked, ready`, mongoIds(doc));
     }
 
+    /** The tool of a step finished in the old app, which made none: added, Ready */
+    @Post(':id/add-tool')
+    @RequirePermission(`${right}_update`)
+    @HttpCode(200)
+    async addTool(@Auth() who: Principal, @Param('id') id: string) {
+      const doc = await runAs(this.db, who, async (ctx) => {
+        const uuid = await this.owned(ctx, who, id, 'update');
+        await this.steps.addTool(ctx, uuid);
+        return this.doc(ctx, uuid);
+      });
+      return oldOk(`${k.model}: its tool is ready`, mongoIds(doc));
+    }
+
     /** A wrong Received taken back, with its reason: a completed step, so by who may change completed steps */
     @Post(':id/undo-received')
     @RequirePermission(`${right}_update`)

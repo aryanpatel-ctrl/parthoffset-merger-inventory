@@ -24,6 +24,11 @@ export const RELEASE_LATE = 'manufacturing.release.late';
 export const NEXT_STEP_STARTS = 'manufacturing.floor.next_step_starts';
 /** Owner 2026-12-25: an operation is placed (and released) once every one before it is finished and its QC passed */
 export const PLACE_AFTER_DONE = 'manufacturing.floor.place_after_previous_done';
+/**
+ * Owner 2026-12-28: every machine step is Make Ready, then Production; sheets go on as Good, Sorting and Scrap; Blanking
+ * after the die-cut parts the sales orders. Off: one Start and output entries, the die-cut makes the pieces
+ */
+export const SHEET_FLOW = 'manufacturing.floor.sheet_flow';
 /** Owner 2026-12-25: an operation starts once the floor has its inks, coatings and glue (the floor kept by its Min / Max) */
 export const START_WAITS_FOR_FLOOR = 'manufacturing.floor.start_waits_for_floor';
 /** The right that releases a work order (PDF approval matrix: the production manager) */

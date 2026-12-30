@@ -32,7 +32,7 @@ import { defaultUse, inputFor } from './domain/shop-floor-rules';
 import { InProcessQcService } from './in-process-qc.service';
 import { JOB_WORK, NEXT_STEP_STARTS, WORK_ORDER } from './manufacturing-types';
 import { runKey } from './shop-floor-reads';
-import { ShopFloorService } from './shop-floor.service';
+import { ShopFloorService, plannedOf } from './shop-floor.service';
 
 export interface JobWorkInput {
   woId?: string; seq?: unknown; downtimeId?: string | null; machineId?: string | null; changeReason?: unknown; quantity?: unknown; expectedReturn?: unknown;
@@ -677,7 +677,8 @@ export class JobWorkService {
     for (const k of given.keys()) if (!lines.some((l) => l.mrLineId === k)) throw new DomainError('A material given did not go with this job work order', 422);
     const reason = `${doc.label} receipt (${view.number} operation ${j.seq} ${op.label}, entry ${entryNo})`;
     for (const l of lines) {
-      const planned = view.mr?.lines.find((x) => x.id === l.mrLineId)?.quantity ?? 0;
+      const mrLine = view.mr?.lines.find((x) => x.id === l.mrLineId);
+      const planned = mrLine ? (mrLine.stepSeqs.length > 1 ? plannedOf(view, mrLine, op.seq) : mrLine.quantity) : 0;
       const raw = given.has(l.mrLineId) ? Number(given.get(l.mrLineId)) : defaultUse(planned, op.inQty, uses, 3, l.left);
       if (!Number.isFinite(raw) || raw < 0) throw new DomainError(`"${l.itemName}": the quantity used is 0 or more`, 422);
       const q = roundTo(raw, 3);
@@ -791,7 +792,7 @@ export class JobWorkService {
       wo: { id: f.view.id, number: f.view.number, status: f.view.status, productName: f.view.productName, clientName: f.view.clientName, dueDate: f.view.dueDate, priority: f.view.priority },
       op: { seq: j.seq, operation: f.op.operation, label: f.op.label, inQty: f.op.inQty, inUnit: f.op.inUnit, outQty: f.op.outQty, outUnit: f.op.outUnit, state: f.op.state },
       // What the job worker is to do: this operation's own details (owner 2026-12-26)
-      job: await this.details.forOperation(ctx, f.view, f.op.operation),
+      job: await this.details.forOperation(ctx, f.view, f.op.operation, f.op.orderId),
       source: j.source, downtime: j.downtimeId ? { id: j.downtimeId, number: dt?.number ?? null, status: dt?.status ?? null } : null,
       machineId: j.machineId, jobWorker: m?.name ?? null, supplierCode: sup?.code ?? null, supplierName: sup?.name ?? null, place: loc?.name ?? null, changeReason: j.changeReason,
       quantity, expectedReturn: j.expectedReturn, overdue: doc.status === 'sent' && j.expectedReturn < today, wasteBy: j.wasteBy,
@@ -827,7 +828,8 @@ export class JobWorkService {
    */
   async list(ctx: Ctx, query: { tab?: string | null; q?: string | null; woId?: string | null; page?: number; limit?: number }) {
     const rows = (await ctx.tx.execute<{ id: string; number: string | null; status: string; wo_id: string; wo_number: string | null; seq: number; operation: string; product_name: string | null; job_worker: string | null; supplier_name: string | null; quantity: string; expected_return: string; source: string; created_at: Date; received: string; good: number; waste: number; receipts: number; in_unit: string; out_unit: string }>(sql`
-      select j.id, d.number, d.status, j.wo_id, wd.number as wo_number, j.seq, op.operation, p.name as product_name, m.name as job_worker, s.name as supplier_name, j.quantity, j.expected_return::text, j.source, j.created_at,
+      select j.id, d.number, d.status, j.wo_id, wd.number as wo_number, j.seq, op.operation, (select case when op.order_id is null and count(distinct jr.order_id) > 1 then count(distinct jr.order_id) || ' products' else max(p.name) end
+          from job_sheet_rows jr join orders_received o on o.id = jr.order_id left join products p on p.id = o.product_id where jr.sheet_id = w.job_sheet_id and (op.order_id is null or jr.order_id = op.order_id)) as product_name, m.name as job_worker, s.name as supplier_name, j.quantity, j.expected_return::text, j.source, j.created_at,
         coalesce((select sum(o.input_qty) from work_order_outputs o where o.job_work_id = j.id and o.cancelled_at is null), 0) as received,
         coalesce((select sum(o.good_qty) from work_order_outputs o where o.job_work_id = j.id and o.cancelled_at is null), 0)::int as good,
         coalesce((select sum(o.waste_qty) from work_order_outputs o where o.job_work_id = j.id and o.cancelled_at is null), 0)::int as waste,
@@ -835,7 +837,6 @@ export class JobWorkService {
         op.in_unit, op.out_unit
       from job_work_orders j join documents d on d.id = j.id join documents wd on wd.id = j.wo_id join work_orders w on w.id = j.wo_id
       join work_order_operations op on op.wo_id = j.wo_id and op.seq = j.seq
-      left join orders_received o on o.id = w.order_id left join products p on p.id = o.product_id
       left join machines m on m.id = j.machine_id left join suppliers s on s.id = j.supplier_id
       ${query.woId ? sql`where j.wo_id = ${query.woId}` : sql``}
       order by j.created_at desc`)).rows;

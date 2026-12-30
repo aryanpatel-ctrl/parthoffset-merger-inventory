@@ -133,7 +133,7 @@ export default function JobPlanDoc() {
 
         <PaperTop plan={plan} head={head} setHead={setHead} mayChange={mayChange} bySteps={bySteps} />
         <SidesTop job={job} />
-        <JobDetails job={job} productsOnly />
+        <JobDetails job={job} productsOnly orders={plan.orders} />
 
         <Text fontSize="sm" fontWeight="bold" mt={4} mb={1}>Route</Text>
         <Box overflowX="auto">

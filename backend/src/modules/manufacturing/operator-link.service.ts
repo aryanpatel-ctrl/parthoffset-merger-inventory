@@ -19,6 +19,7 @@ import { DowntimeService } from './downtime.service';
 import { FloorMaterialService } from './floor-material.service';
 import { InProcessQcService } from './in-process-qc.service';
 import { FLOOR_RIGHT, QC_RIGHT, WORK_ORDER } from './manufacturing-types';
+import { SheetFlowService } from './sheet-flow.service';
 import { ShopFloorService } from './shop-floor.service';
 import { ISSUING } from './work-order.service';
 
@@ -70,6 +71,7 @@ export class OperatorLinkService {
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
     private readonly floor: ShopFloorService,
+    private readonly flow: SheetFlowService,
     private readonly material: FloorMaterialService,
     private readonly downtime: DowntimeService,
     private readonly qc: InProcessQcService,
@@ -191,8 +193,10 @@ export class OperatorLinkService {
     const fromId = c.run ? c.run.operatorId : before?.personId ?? null;
     if (fromId !== p.id) {
       if (c.run) {
-        if (c.run.status !== 'paused' || c.run.countDue || (await this.lastPause(ctx, c.run.id)) === SHORT_BREAK) throw new DomainError(`${c.run.operatorName} is still on it: they press Pause (Shift over) with their count first`, 409);
+        if (c.run.status !== 'paused' || c.run.countDue || (!c.flow && (await this.lastPause(ctx, c.run.id)) === SHORT_BREAK)) throw new DomainError(`${c.run.operatorName} is still on it: they press Pause (Shift over)${c.flow ? '' : ' with their count'} first`, 409);
         await ctx.tx.update(workOrderRuns).set({ operatorId: p.id, shiftId: await this.shiftNow(ctx, w.plantId) ?? c.run.shiftId }).where(eq(workOrderRuns.id, c.run.id));
+        // The time from now on is theirs
+        if (c.run.phase === 'make_ready' || c.run.phase === 'production') { await this.floor.closePhase(ctx, c.run.id); await this.floor.openPhase(ctx, c.run.id, c.run.phase, p.id); }
       }
       if (before) await ctx.tx.update(operatorJobs).set({ endedAt: new Date() }).where(eq(operatorJobs.id, before.id));
       await ctx.tx.insert(operatorJobs).values({ tenantId: ctx.tenantId, woId, seq, personId: p.id, assignedBy: ctx.userId });
@@ -304,14 +308,23 @@ export class OperatorLinkService {
     const state = !run ? (rejected ? 'rejected' : c.canStart ? 'ready' : 'wait')
       : run.countDue ? 'count'
         : run.status === 'paused' ? 'paused'
-          : c.qc.firstSheetNeeded && c.qc.firstSheet !== 'approved' ? (rejected ? 'rejected' : waitsQc ? 'wait_qc' : 'first_sheet') : 'running';
+: c.flow ? (rejected ? 'rejected' : run.phase === 'make_ready' ? 'make_ready' : run.phase === 'ready' ? 'make_ready_done' : run.phase === 'production' ? 'production' : 'count_out')
+            : c.qc.firstSheetNeeded && c.qc.firstSheet !== 'approved' ? (rejected ? 'rejected' : waitsQc ? 'wait_qc' : 'first_sheet') : 'running';
     const day = Date.now() - 24 * 3600 * 1000;
     const [sheet] = await ctx.tx.select({ image: jobSheets.frontImageUrl }).from(workOrders).innerJoin(jobSheets, eq(jobSheets.id, workOrders.jobSheetId)).where(eq(workOrders.id, woId)).limit(1);
     return {
-      key: `${woId}.${seq}`, number: c.wo.number, productName: c.wo.productName, operation: c.op.operation, process: c.op.label, machine: run ? run.machineName : c.op.plannedMachine,
+      key: `${woId}.${seq}`, number: c.wo.number, productName: c.wo.productName, operation: c.op.operation, process: c.op.process, machine: run ? run.machineName : c.op.plannedMachine,
       inQty: c.op.inQty, inUnit: c.op.inUnit, outQty: c.op.outQty, outUnit: c.op.outUnit, good: run?.good ?? 0, waste: run?.waste ?? 0, inputLeft: c.inputLeft,
+      // Every sales order on the job; after Blanking the one this operation is for (owner 2026-12-28)
+      orders: c.wo.orders.filter((o) => !c.op.orderId || o.orderId === c.op.orderId).map((o) => ({ id: o.orderId, sob: o.sobNumber, product: o.productName, ups: o.ups, quantity: o.quantity })),
+      flow: !c.flow ? null : {
+        opening: c.flow.opening, left: c.flow.left, uses: c.flow.uses.map(({ id, category, quantity, again }) => ({ id, category, quantity, again })), usedTotal: c.flow.usedTotal, wasted: c.flow.wasted,
+        takesFirst: c.flow.takesFirst, canAgain: c.flow.canAgain, againDefault: c.flow.againDefault, makeReady: run ? run.phase === 'make_ready' : c.flow.makeReadyNeeded && (!!c.start.plannedMachineId || c.qc.firstSheetNeeded),
+        toolsOk: !!c.flow.toolsOkAt, toolsNeeded: c.flow.tools.length > 0, firstSheet: waitsQc ? 'wait_qc' : c.flow.firstSheet, stopWhy: c.flow.stopMakeReadyWhy, seconds: c.flow.seconds, ticking: c.flow.ticking,
+        count: { ...c.flow.count, orders: c.flow.count.orders?.map(({ orderId, sobNumber, productName, ups, must, good, sorting }) => ({ id: orderId, sob: sobNumber, product: productName, ups, must, good, sorting })) ?? null },
+      },
       state, waits: state === 'wait' ? [...new Set(c.startWhy.map(waitOf))] : [], hasPicture: !!sheet?.image.startsWith('files/'),
-      firstSheet: c.qc.firstSheetNeeded && c.qc.firstSheet !== 'approved'
+      firstSheet: c.qc.firstSheetNeeded && c.qc.firstSheet !== 'approved' && !(c.flow && !run)
         ? { points: (c.qc.template?.points ?? []).map(({ parameter, numeric, min, max, unit, expected }) => ({ parameter, numeric, min, max, unit, expected })), failedBefore: c.qc.firstSheet === 'rejected' } : null,
       pause: run?.status === 'paused' ? { code: pauseCode, label: run.pause?.reasonLabel ?? null } : null,
       blocked: run?.status !== 'paused' ? null : c.downtime.open ? 'machine' : toolProblem ? 'tool' : null,
@@ -405,7 +418,7 @@ export class OperatorLinkService {
     return this.act(company, token, key, async (ctx, person, woId, seq, c) => {
       if (c.run) return;
       if (!c.canStart) throw no('wait', c.startWhy.join('; '));
-      if (c.qc.firstSheetNeeded) throw no('first_sheet', 'Check the first sheet first');
+      if (c.qc.firstSheetNeeded && !c.flow) throw no('first_sheet', 'Check the first sheet first');
       await this.begin(ctx, person, woId, seq);
       await this.noted(ctx, person, woId, seq, 'started');
     });
@@ -433,6 +446,7 @@ export class OperatorLinkService {
       if (!c.qc.firstSheetNeeded || c.qc.firstSheet === 'approved') return;
       if (await this.sheetRejected(ctx, woId, seq)) throw no('rejected', 'Its first sheet is rejected: the supervisor checks it first');
       if (!c.run && !c.canStart) throw no('wait', c.startWhy.join('; '));
+      if (c.flow && c.run?.phase !== 'make_ready') throw no('not_started', 'It is checked in the Make Ready');
       if (c.run?.status === 'paused') throw no('paused', 'Press Start again first');
       if (!c.qc.template) throw no('supervisor', `${c.op.label} has no QC template (Master › QC Check Lists)`);
       const points = Array.isArray(input.points) ? input.points as { parameter?: unknown; value?: unknown }[] : [];
@@ -465,9 +479,19 @@ export class OperatorLinkService {
     if (good + waste === 0) return { counted: false, short: null, good, waste };
     const used = inputFor(c.op, good, waste);
     if (roundTo(used - c.inputLeft, 3) > 0) throw no('too_many', `Only ${c.inputLeft} ${c.op.inUnit} are ready for it: ${used} counted`);
+    const { materials, missing } = this.usedOf(c, used, input.materials);
+    if (missing.length) return { counted: false, short: missing.join('; '), good, waste };
+    const wasteReason = waste > 0 ? this.codeOf(await offered(ctx, 'waste'), 'PROCESS') : null;
+    await this.floor.record(ctx, woId, seq, { scanId: input.scanId, good, waste, wasteReason, note: `Counted by ${person.name}, ${FROM_PHONE}`, operatorId: person.id, shiftId: await this.shiftNow(ctx, person.plantId), materials });
+    await this.noted(ctx, person, woId, seq, `counted ${good} good, ${waste} waste ${c.op.outUnit}`);
+    return { counted: true, short: null, good, waste };
+  }
+
+  /** The material a count used, as given or its share, and what the books have too little of */
+  private usedOf(c: Console, used: number, typedAll: unknown) {
     const materials: { mrLineId: string; quantity: number }[] = [];
     const missing: string[] = [];
-    const given = Array.isArray(input.materials) ? input.materials as { id?: unknown; quantity?: unknown }[] : [];
+    const given = Array.isArray(typedAll) ? typedAll as { id?: unknown; quantity?: unknown }[] : [];
     for (const m of c.materials) {
       const g = given.find((x) => x?.id === m.mrLineId);
       const typed = g && g.quantity !== '' && g.quantity !== null && g.quantity !== undefined ? Number(g.quantity) : null;
@@ -476,11 +500,79 @@ export class OperatorLinkService {
       if (roundTo(q - Math.min(m.room, m.there), 3) > 0) missing.push(`${m.itemName}: ${q} ${m.uom} used, ${Math.min(m.room, m.there)} in the books`);
       materials.push({ mrLineId: m.mrLineId, quantity: q });
     }
-    if (missing.length) return { counted: false, short: missing.join('; '), good, waste };
-    const wasteReason = waste > 0 ? this.codeOf(await offered(ctx, 'waste'), 'PROCESS') : null;
-    await this.floor.record(ctx, woId, seq, { scanId: input.scanId, good, waste, wasteReason, note: `Counted by ${person.name}, ${FROM_PHONE}`, operatorId: person.id, shiftId: await this.shiftNow(ctx, person.plantId), materials });
-    await this.noted(ctx, person, woId, seq, `counted ${good} good, ${waste} waste ${c.op.outUnit}`);
-    return { counted: true, short: null, good, waste };
+    return { materials, missing };
+  }
+
+  // ------------------------------------------------------------------ Make Ready, Production and the count (owner 2026-12-28)
+
+  /** One press of the new flow: refused where the operation is not at that step, or its first sheet is rejected */
+  private step(company: string, token: string, key: unknown, text: string, work: (ctx: Ctx, woId: string, seq: number, c: Console) => Promise<unknown>) {
+    return this.act(company, token, key, async (ctx, person, woId, seq, c) => {
+      if (!c.run || !c.flow) throw no('not_started', 'It is not started');
+      if (c.run.status === 'paused') throw no('paused', 'Press Start again first');
+      if (await this.sheetRejected(ctx, woId, seq)) throw no('rejected', 'Its first sheet is rejected: the supervisor checks it first');
+      await work(ctx, woId, seq, c);
+      await this.noted(ctx, person, woId, seq, text);
+    });
+  }
+
+  /** Sheets the Make Ready used */
+  use(company: string, token: string, key: unknown, input: { category?: unknown; quantity?: unknown; again?: unknown }) {
+    return this.step(company, token, key, `Make Ready used ${Number(input.quantity) || 0} sheets`, (ctx, woId, seq) => this.flow.use(ctx, woId, seq, input));
+  }
+
+  unuse(company: string, token: string, key: unknown, id: unknown) {
+    return this.step(company, token, key, 'Make Ready sheets taken off', (ctx, woId, seq) => this.flow.unuse(ctx, woId, seq, String(id ?? '')));
+  }
+
+  toolsOk(company: string, token: string, key: unknown) {
+    return this.step(company, token, key, 'plate or die OK', (ctx, woId, seq) => this.flow.toolsOk(ctx, woId, seq));
+  }
+
+  stopMakeReady(company: string, token: string, key: unknown) {
+    return this.step(company, token, key, 'Make Ready stopped', (ctx, woId, seq) => this.flow.stopMakeReady(ctx, woId, seq));
+  }
+
+  startProduction(company: string, token: string, key: unknown) {
+    return this.step(company, token, key, 'Production started', (ctx, woId, seq) => this.flow.startProduction(ctx, woId, seq));
+  }
+
+  stopProduction(company: string, token: string, key: unknown) {
+    return this.step(company, token, key, 'Production stopped', (ctx, woId, seq) => this.flow.stopProduction(ctx, woId, seq));
+  }
+
+  /** What came out (Good, Sorting, Scrap; at Blanking each sales order's pieces), the material it used, and what is left to take back */
+  output(company: string, token: string, key: unknown, input: { scanId?: unknown; good?: unknown; sorting?: unknown; scrap?: unknown; waste?: unknown; orders?: unknown; materials?: unknown; leftOver?: unknown }) {
+    return this.act(company, token, key, async (ctx, person, woId, seq, c) => {
+      if (!c.run || !c.flow) throw no('not_started', 'It is not started');
+      const { materials, missing } = this.usedOf(c, Number(c.flow.opening.total), input.materials);
+      if (missing.length) {
+        throw no('material_short', missing.join('; '));
+      }
+      const orders = Array.isArray(input.orders) ? (input.orders as { id?: unknown; good?: unknown; sorting?: unknown; waste?: unknown }[]).map((o) => ({ orderId: o?.id, good: o?.good, sorting: o?.sorting, waste: o?.waste })) : undefined;
+      const out = await this.flow.count(ctx, woId, seq, { scanId: input.scanId, good: input.good, sorting: input.sorting, scrap: input.scrap, waste: input.waste, orders, materials, note: `Counted by ${person.name}, ${FROM_PHONE}` });
+      const left = await this.leftOver(ctx, person, woId, seq, out, input.leftOver);
+      const toQc = out.run?.status !== 'done';
+      if (toQc) await this.tell(ctx, person, woId, c, 'Finished: its output waits for in-process QC', QC_RIGHT);
+      if (out.flow?.sorting.some((s) => s.good === null)) await this.tell(ctx, person, woId, c, 'Sorting pieces wait for their check', QC_RIGHT);
+      if (left.length) await this.tell(ctx, person, woId, c, `Material left to take back: ${left.join(', ')}`);
+      await this.noted(ctx, person, woId, seq, `counted${toQc ? ', sent to QC' : ', finished'}`);
+      return { finished: toQc ? 'qc' : 'done' };
+    }, input.scanId);
+  }
+
+  /** Material the operator says is left over: it waits for the store to take it back */
+  private async leftOver(ctx: Ctx, person: Person, woId: string, seq: number, c: Console, typed: unknown): Promise<string[]> {
+    const given = (Array.isArray(typed) ? typed as { id?: unknown; quantity?: unknown }[] : []).filter((x) => Number(x?.quantity) > 0);
+    const left: string[] = [];
+    for (const m of c.materials.filter((x) => x.source === 'wip')) {
+      const q = roundTo(Number(given.find((x) => x.id === m.mrLineId)?.quantity ?? 0), m.decimals);
+      if (!(q > 0)) continue;
+      if (roundTo(q - m.left, 3) > 0) throw no('left_too_many', `"${m.itemName}": ${m.left} ${m.uom} are left in the books, ${q} given`);
+      await ctx.tx.insert(operatorReports).values({ tenantId: ctx.tenantId, woId, seq, personId: person.id, kind: 'left_over', mrLineId: m.mrLineId, quantity: String(q) });
+      left.push(`${q} ${m.uom} ${m.itemName}`);
+    }
+    return left;
   }
 
   /**
@@ -495,7 +587,8 @@ export class OperatorLinkService {
       const reason = reasons.find((r) => r.code === input.reason);
       if (!reason) throw no('reason', 'Why is it paused?');
       let due = false;
-      if (reason.code !== SHORT_BREAK) {
+      // Pausing asks no count in the new flow: it is counted once, when Production is stopped
+      if (reason.code !== SHORT_BREAK && !c.flow) {
         const n = await this.count(ctx, person, woId, seq, c, input);
         if (n.short) {
           due = true;
@@ -538,6 +631,7 @@ export class OperatorLinkService {
   finish(company: string, token: string, key: unknown, input: CountInput & { reason?: unknown; leftOver?: unknown }) {
     return this.act(company, token, key, async (ctx, person, woId, seq, before) => {
       if (!before.run) throw no('not_started', 'It is not started');
+      if (before.flow) throw no('count', 'Stop Production, then count what came out');
       if (before.op.after.some((a) => a.state !== 'Done')) throw no('before_open', 'The process before is not finished: more may still come');
       if (before.run.countDue) throw no('count', 'Count what was made first');
       if (before.downtime.open) throw no('machine_down', 'The machine is being repaired');
@@ -555,15 +649,7 @@ export class OperatorLinkService {
         reason = (await offered(ctx, 'close_short')).find((r) => r.code === input.reason)?.code ?? null;
         if (!reason) throw no('why_less', `${c.inputLeft} ${c.op.inUnit} are not used: why?`);
       }
-      const given = (Array.isArray(input.leftOver) ? input.leftOver as { id?: unknown; quantity?: unknown }[] : []).filter((x) => Number(x?.quantity) > 0);
-      const left: string[] = [];
-      for (const m of c.materials.filter((x) => x.source === 'wip')) {
-        const q = roundTo(Number(given.find((x) => x.id === m.mrLineId)?.quantity ?? 0), m.decimals);
-        if (!(q > 0)) continue;
-        if (roundTo(q - m.left, 3) > 0) throw no('left_too_many', `"${m.itemName}": ${m.left} ${m.uom} are left in the books, ${q} given`);
-        await ctx.tx.insert(operatorReports).values({ tenantId: ctx.tenantId, woId, seq, personId: person.id, kind: 'left_over', mrLineId: m.mrLineId, quantity: String(q) });
-        left.push(`${q} ${m.uom} ${m.itemName}`);
-      }
+      const left = await this.leftOver(ctx, person, woId, seq, c, input.leftOver);
       const out = await this.floor.operatorDone(ctx, woId, seq, { reason, note: reason ? `${person.name}, ${FROM_PHONE}` : null });
       const toQc = out.run?.status !== 'done';
       if (toQc) await this.tell(ctx, person, woId, c, 'Finished: its output waits for in-process QC', QC_RIGHT);
@@ -577,7 +663,7 @@ export class OperatorLinkService {
 
   /** What was made since the last start is counted after a sudden stop; a paused one was counted already, but for a short break */
   private async oweCount(ctx: Ctx, c: Console) {
-    if (!c.run) return;
+    if (!c.run || c.flow) return;
     if (c.run.status === 'running' ? !(c.qc.firstSheetNeeded && c.qc.firstSheet !== 'approved') : (await this.lastPause(ctx, c.run.id)) === SHORT_BREAK) {
       await ctx.tx.update(workOrderRuns).set({ countDue: true }).where(eq(workOrderRuns.id, c.run.id));
     }

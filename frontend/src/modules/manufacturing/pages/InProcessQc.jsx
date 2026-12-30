@@ -49,8 +49,8 @@ export default function InProcessQc() {
           { name: "Due", value: "dueDate", render: (r) => (r.dueDate ? formatDate(r.dueDate) : "-") },
           { name: "Step", value: "seq", render: (r) => `${r.seq} ${r.label}` },
           { name: "Check", value: "what", render: (r) => r.what },
-          { name: "Good", value: "good", render: (r) => (r.entryNo ? n(r.good) : "-") },
-          { name: "Accepted / held / rework / rejected / scrapped", value: "accepted", render: (r) => (r.entryNo ? `${n(r.accepted)} / ${n(r.held)} / ${n(r.rework)} / ${n(r.rejected)} / ${n(r.scrapped)}` : "-") },
+          { name: "To check", value: "good", render: (r) => (r.entryNo || r.good ? n(r.good) : "-") },
+          { name: "Accepted / held / rework / rejected / scrapped", value: "accepted", render: (r) => (r.entryNo || r.good ? `${n(r.accepted)} / ${n(r.held)} / ${n(r.rework)} / ${n(r.rejected)} / ${n(r.scrapped)}` : "-") },
           { name: "Now", value: "word", render: (r) => <Tag size="sm" variant="solid" bg={qcTabColour(r.tab)} color="white" whiteSpace="nowrap" data-state={r.tab}>{r.word}</Tag> },
         ]}
         extraButtons={<StatusTabs tabs={tabs} tab={tab} onTab={setTab} testId="qc-tabs" />}

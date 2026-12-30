@@ -21,7 +21,7 @@ import { companies, plants } from '../../../db/schema';
 import { ARTWORK_LINK_DAYS, ARTWORK_LOCK_REQUIRED, ARTWORK_PREPRESS_REQUIRED } from '../../../modules/artwork/artwork.service';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { INK_COVERAGE_FROM_PDFS, INK_COVERAGE_UNREAD, INK_RATES, MAX_OVER_ORDER, PROCESS_INKS } from '../../../modules/production/production-types';
-import { FINAL_QC, GLUE_RATES, JOB_PLAN_ALLOWANCE, FIRST_SHEET_AT_START, MAKER_MAY_APPROVE, NEXT_STEP_STARTS, PLACE_AFTER_DONE, QC_EVERY_PROCESS, RELEASE_AFTER_DAYS, RELEASE_LATE, RELEASE_TOOLS, STANDARD_PRODUCTION_DAYS, START_WAITS_FOR_FLOOR } from '../../../modules/manufacturing/manufacturing-types';
+import { FINAL_QC, GLUE_RATES, JOB_PLAN_ALLOWANCE, FIRST_SHEET_AT_START, MAKER_MAY_APPROVE, NEXT_STEP_STARTS, PLACE_AFTER_DONE, SHEET_FLOW, QC_EVERY_PROCESS, RELEASE_AFTER_DAYS, RELEASE_LATE, RELEASE_TOOLS, STANDARD_PRODUCTION_DAYS, START_WAITS_FOR_FLOOR } from '../../../modules/manufacturing/manufacturing-types';
 import { TOOL_RECEIVED_INSPECTION } from '../../../modules/masters/tools.service';
 import { PS_LINK_DAYS } from '../../../modules/process-steps/process-steps.service';
 import { VALUE_INCLUDES_CHARGES, GST_INPUT_CREDIT } from '../../../modules/purchasing/po.service';
@@ -107,6 +107,7 @@ export const SHOWN: Record<string, Shown> = {
   [RELEASE_LATE]: { group: PRODUCTION, words: { allow: 'Release it, showing it is late', stop: 'Keep it back' } },
   [QC_EVERY_PROCESS]: { group: PRODUCTION },
   [PLACE_AFTER_DONE]: { group: PRODUCTION },
+  [SHEET_FLOW]: { group: PRODUCTION },
   [FIRST_SHEET_AT_START]: { group: PRODUCTION },
   [NEXT_STEP_STARTS]: { group: PRODUCTION, words: { finished: 'Once the one before is finished', output: 'Once the one before has good output' } },
   [START_WAITS_FOR_FLOOR]: { group: PRODUCTION },

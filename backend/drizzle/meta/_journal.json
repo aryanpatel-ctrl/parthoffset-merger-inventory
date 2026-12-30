@@ -2290,6 +2290,13 @@
       "when": 1798277629170,
       "tag": "0357_paper_cut_pattern",
       "breakpoints": true
+    },
+    {
+      "idx": 358,
+      "version": "7",
+      "when": 1798277689170,
+      "tag": "0358_make_ready_flow",
+      "breakpoints": true
     }
   ]
 }

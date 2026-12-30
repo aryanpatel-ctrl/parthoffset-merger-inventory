@@ -11,13 +11,18 @@ export const WORDS = {
   machineSure: "Has the machine stopped?", told: "Supervisor has been told", sentQc: "Work finished. Sent to QC", saved: "Saved", started: "Work started", firstBad: "Sent to the supervisor", rejectedWait: "First sheet rejected. The supervisor is checking it. Please wait",
   machineDown: "Machine is being repaired. Please wait", toolWait: "Wait for the plate / die", ready: "Ready. Press Start again", countLater: "You will need to write the count again. Supervisor has been told",
   asked: "Material asked. Please wait", approved: "Material approved. Take it from the store", rejected: "Material not approved", given: "Material has come",
+  // Make Ready, Production and the count (owner 2026-12-28)
+  startReady: "Start Make Ready", readyRuns: "Make Ready", useSheets: "Use sheets", useMore: "Use more sheets", usedReady: "Used in Make Ready", whichSheets: "Which sheets?", howSheets: "How many sheets?", there: "there",
+  againAsk: "Can these sheets be used again?", againYes: "Yes, use again (Scrap)", againNo: "No, waste", again2: "use again", takeOff: "Take off", checkTool: "Check", stopReady: "Stop Make Ready", readyDone: "Make Ready done",
+  forProduction: "Left for Production", startProd: "Start Production", prodRuns: "Production", stopProd: "Stop Production", cameOut: "What came out?", good: "Good", sorting: "Sorting", scrap: "Scrap", waste: "Waste",
+  got: "Received", totalOf: "Total", missing: "more to count", tooMany: "too many", orders: "sales orders", min: "min", sheetOk: "First sheet OK", sheetWaits: "QC is checking the first sheet",
   badLink: "This link is closed. Ask the supervisor for a new one", noNet: "No internet. Press again", planned: "Given", onlyLeft: "Only this many left", total: "Total",
 };
 
 /** The processes by their code; one the factory added itself shows its own name */
 const PROCESSES = {
   sheeting: "Sheet cutting", guillotine: "Cutting", printing: "Printing", coating: "Coating", lamination: "Lamination", spot_uv: "Spot UV", foil: "Foil", emboss: "Emboss",
-  die_cut: "Die cutting", die_cut_emboss: "Die cutting + emboss", stripping: "Stripping", folding: "Folding", pasting: "Pasting", binding: "Binding", packing: "Packing",
+  die_cut: "Die cutting", blanking: "Blanking", die_cut_emboss: "Die cutting + emboss", stripping: "Stripping", folding: "Folding", pasting: "Pasting", binding: "Binding", packing: "Packing",
 };
 export const processWord = (j) => PROCESSES[j.operation] || j.process;
 
@@ -45,6 +50,11 @@ const TOOLS = {
   foils: { icon: "🥇", text: "Foil block" }, emboss: { icon: "🔲", text: "Emboss block" },
 };
 export const toolWord = (t) => TOOLS[t.kind] || { icon: "🛠️", text: t.label };
+/** An operation's tools in words, with their codes when asked; many of a kind counted: "13 × Emboss block" */
+export const toolNames = (tools, codes = false) => [...new Set(tools.map((t) => toolWord(t).text))].map((text) => {
+  const own = tools.filter((t) => toolWord(t).text === text);
+  return own.length > 2 ? `${own.length} × ${text}` : own.map((t) => `${text}${codes && t.code ? ` ${t.code}` : ""}`).join(", ");
+}).join(", ");
 
 const UNITS = [[/^(sheet|sht)/i, "sheets"], [/^(pcs|piece|nos|carton|box)/i, "pcs"], [/^(kg|kilo)/i, "kg"], [/^(lit|ltr)/i, "litre"], [/^(m|mtr|met)/i, "metre"]];
 export const unitWord = (u) => UNITS.find(([re]) => re.test(u || ""))?.[1] || u || "";

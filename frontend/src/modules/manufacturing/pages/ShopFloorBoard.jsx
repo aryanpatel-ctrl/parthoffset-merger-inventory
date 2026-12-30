@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Helmet } from "react-helmet";
 import { useNavigate, useParams } from "react-router-dom";
-import { Box, Flex, FormControl, HStack, Link, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay, Select, SimpleGrid, Skeleton, Tag, Text, Tooltip } from "@chakra-ui/react";
+import { Box, Checkbox, Flex, FormControl, HStack, Link, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay, Select, SimpleGrid, Skeleton, Tag, Text, Tooltip } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import FormLayout from "../../../Admin/layouts/FormLayout";
 import SectionLayout from "../../../Admin/layouts/SectionLayout";
@@ -40,12 +40,20 @@ const qcWords = (qc, unit, started) => {
   return out;
 };
 
+/** An operation's tools in one line: each by its number, but many of a kind (13 emboss blocks) counted: "Emboss: 1 of 13 ready" */
+const toolsLine = (tools) => [...new Set(tools.map((t) => t.label))].map((label) => {
+  const own = tools.filter((t) => t.label === label);
+  if (own.length <= 2) return own.map((t) => `${label}: ${t.says}`).join(", ");
+  return `${label}: ${own.filter((t) => t.ready).length} of ${own.length} ready`;
+}).join(", ");
+
 /**
  * One work order on the Shop Floor (owner 2026-12-25: the Schedule Board is merged into it): its operations as cards in
  * their sequence, left to right, each saying where it stands and showing only its next button. To place: where it runs
  * (a machine and its shift, by hand, or a job worker with its send and return days; that day's other work on the
  * machine shown), Place. Placed: Release (its own checks on hover), Take off. Released: Send for material issue, Open
- * operation, Back to scheduling while nothing is started or asked. On the floor: its machine, operator, good and waste,
+ * operation, Back to scheduling while nothing is started or asked. The sheets' operations come first; after Blanking every
+ * sales order has its own row of cards and goes on by itself (owner 2026-12-28), placed or released together when asked. On the floor: its machine, operator, good and waste,
  * pause and in-process QC. Clicking a card (not one of its buttons) opens its operation, where it is started, recorded,
  * checked and finished
  */
@@ -63,6 +71,8 @@ export default function ShopFloorBoard() {
   const [jwFor, setJwFor] = useState(null);
   // The card being placed (owner 2026-12-25: Place asks In house or Job work first, then where and when)
   const [placing, setPlacing] = useState(null);
+  // Placed the same way for the other sales orders too
+  const [forAll, setForAll] = useState(true);
 
   const load = useCallback(() => Promise.all([
     apiClient.get(`/work-order/${id}/schedule`).then((res) => setPlan(res.data)),
@@ -97,19 +107,37 @@ export default function ShopFloorBoard() {
   if (plan === false) return <Text p={4} fontSize="sm">This work order could not be read.</Text>;
   if (!plan || !wo || !floor) return <Skeleton h="200px" m={4} />;
 
+  const woOp = (seq) => (wo.operations || []).find((o) => o.seq === seq) || {};
   const setF = (seq, patch) => setForm((x) => ({ ...x, [seq]: { ...(x[seq] || {}), ...patch } }));
   const reload = async (res) => { if (res?.data) { setForm({}); setDays({}); await load(); } };
+  /** The same process of the other sales orders, those `ok` */
+  const siblings = (op, ok) => {
+    const mine = woOp(op.seq);
+    if (!mine.orderId) return [];
+    return plan.operations.filter((o) => o.seq !== op.seq && woOp(o.seq).orderId && woOp(o.seq).planSeq === mine.planSeq && ok(o));
+  };
+  /** One after the other: those that went stay, the first refused is said */
+  const each = async (list, post) => { let res = null; for (const o of list) res = await post(o); return res; };
+  const others = (op) => siblings(op, (o) => !o.slot && !o.placeWhy);
   const place = async (op) => {
     const f = formOf(op);
     const body = f.mode === "outside"
       ? { mode: "outside", machineId: f.jobWorkerId, sendDate: f.sendDate, returnDate: f.returnDate }
       : { mode: f.mode, machineId: f.mode === "machine" ? f.machineId : null, shiftId: f.shiftId, date: f.date };
-    const res = await act(() => apiClient.post(`/work-order/${id}/schedule/${op.seq}`, body), `Operation ${op.seq} placed ${f.mode === "outside" ? "at the job worker" : "in house"}`, `Operation ${op.seq} not placed`);
+    const list = [op, ...(forAll ? others(op) : [])];
+    const where = f.mode === "outside" ? "at the job worker" : "in house";
+    const res = await act(() => each(list, (o) => apiClient.post(`/work-order/${id}/schedule/${o.seq}`, body)), list.length > 1 ? `${woOp(op.seq).process} placed ${where} for ${list.length} sales orders` : `Operation ${op.seq} placed ${where}`, list.length > 1 ? "Not all placed" : `Operation ${op.seq} not placed`);
     if (res?.data) setPlacing(null);
-    reload(res);
+    if (res?.data || list.length > 1) reload({ data: true });
   };
   const takeOff = async (op) => reload(await act(() => apiClient.post(`/work-order/${id}/schedule/${op.seq}/take-off`, {}), `Operation ${op.seq} taken off`, "Not taken off"));
   const release = async (op) => reload(await act(() => apiClient.post(`/work-order/${id}/release/${op.seq}`, {}), `Operation ${op.seq} released`, `Operation ${op.seq} not released`));
+  const releasable = (op) => siblings(op, (o) => o.slot && !o.released && !(o.releaseWhy || []).length);
+  const releaseAll = async (op) => {
+    const list = [op, ...releasable(op)];
+    await act(() => each(list, (o) => apiClient.post(`/work-order/${id}/release/${o.seq}`, {})), `${woOp(op.seq).process} released for ${list.length} sales orders`, "Not all released");
+    reload({ data: true });
+  };
   const openOp = (op) => navigate(`/admin/manufacturing/shop-floor/${id}/${op.seq}`);
   const askIssue = async (op) => reload(await act(() => apiClient.post(`/work-order/${id}/issue-request/${op.seq}`, {}), `Material issue asked for ${op.label}`, "Not asked"));
 
@@ -137,7 +165,6 @@ export default function ShopFloorBoard() {
   };
 
   const ops = plan.operations;
-  const woOp = (seq) => (wo.operations || []).find((o) => o.seq === seq) || {};
   const cardOf = (seq) => (floor.cards || []).find((c) => c.seq === seq) || {};
   const done = (floor.cards || []).filter((c) => c.tab === "done").length;
   const ends = ops.map((o) => o.slot && (o.slot.mode === "outside" ? o.slot.returnDate : o.slot.date)).filter(Boolean).map((d) => String(d).slice(0, 10)).sort().at(-1);
@@ -145,6 +172,115 @@ export default function ShopFloorBoard() {
   const mayRelease = hasPermission("workOrder_release");
   const mayJw = hasPermission("workOrder_jobwork");
   const releaseWhy = (op) => (!mayRelease ? "You do not have the right to release a Work Order" : (op.releaseWhy || []).length ? `Not released yet:\n${op.releaseWhy.join("\n")}` : "");
+
+  // One operation's card; the last of its row has no arrow after it
+  const card = (op, last) => {
+      const w = woOp(op.seq);
+      const c = cardOf(op.seq);
+      // Not placed, placed, then (released) where it stands on the shop floor
+      const state = !op.slot ? "To place" : !op.released ? "Placed" : c.state || w.state || "Released";
+      const colour = floorStateColour(state);
+      const who = c.way === "job_work" ? "At the job worker" : c.operatorName || (c.givenTo ? `Sent to ${c.givenTo}` : "");
+      const qc = qcWords(c.qc, c.outUnit, !!c.startedAt);
+      const slips = w.issueRequests || [];
+      // Taken off / back only from the end of the route (what comes after it goes first, as the server says)
+      const nextPlaced = ops.some((o) => o.after.includes(op.seq) && o.slot);
+      const nextReleased = ops.some((o) => o.after.includes(op.seq) && o.released);
+      return (
+        <Flex key={op.seq} align="stretch">
+          <Box
+            w="250px" borderWidth="1px" borderColor="#4C585B" borderLeftWidth="4px" borderLeftColor={colour} borderRadius="md" bg="white" fontSize="0.75rem"
+            cursor="pointer" role="button" tabIndex={0} aria-label={`Open operation ${op.seq} ${op.label}`} _hover={{ boxShadow: "md" }} _focusVisible={{ outline: "2px solid #3699FF" }}
+            onClick={(e) => { if (!e.target.closest(OWN_CLICK)) openOp(op); }}
+            onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) openOp(op); }}
+            data-testid={`sf-card-${op.seq}`} data-state={state}
+          >
+            <HStack justify="space-between" align="start" px={2} py={1} bg="gray.50" borderBottomWidth="1px" borderColor="gray.200" borderTopRightRadius="md">
+              <Text fontWeight="bold">{op.seq}. {w.orderId ? w.process : op.label}</Text>
+              <Tag size="sm" variant="solid" bg={colour} color="white" whiteSpace="normal" textAlign="right" data-testid={`sf-state-${op.seq}`}>{state}</Tag>
+            </HStack>
+            <Box px={2} py={1}>
+              <Text>Takes {n(op.inQty)} {op.inUnit}{w.outQty ? `, gives ${n(w.outQty)} ${w.outUnit}` : ""}</Text>
+              {op.tools.length > 0 && !c.startedAt && <Text color={op.tools.every((t) => t.ready) ? "green.700" : "orange.600"}>{toolsLine(op.tools)}</Text>}
+              {op.slot ? (
+                <Box mt={1} data-testid={`sb-slot-${op.seq}`}>
+                  <Text fontWeight="semibold" data-testid={`sb-way-${op.seq}`}>{op.slot.mode === "outside" ? "Job work" : "In house"}: {op.slot.mode === "manual" ? op.slot.modeWord : (op.slot.mode === "outside" && (c.jobWork || []).at(-1)?.worker) || op.slot.machineName}</Text>
+                  <Text>{whenOf(op.slot)}</Text>
+                  {who && <Text>{who}</Text>}
+                  {(c.good > 0 || c.sorting > 0 || c.scrap > 0 || c.waste > 0) && <Text data-testid={`sf-figures-${op.seq}`}>{n(c.good)} good{c.sorting > 0 ? `, ${n(c.sorting)} sorting` : ""}{c.scrap > 0 ? `, ${n(c.scrap)} scrap` : ""}, {n(c.waste)} waste {c.outUnit}</Text>}
+                  {c.pause && <Text color="orange.600">{c.pause}</Text>}
+                  {c.rejectedWhy && <Text color="red.600" data-testid={`sf-rejected-${op.seq}`}>First sheet: {c.rejectedWhy}</Text>}
+                  {qc.map((q) => <Text key={q.text} color={q.colour} data-testid={`sf-qc-${op.seq}`}>{q.text}</Text>)}
+                  {(c.jobWork || []).length > 0 && (
+                    <HStack spacing={2} flexWrap="wrap">
+                      {c.jobWork.map((j) => <Link key={idOf(j)} color="blue.500" onClick={() => navigate(`/admin/manufacturing/job-work/view/${idOf(j)}`)} data-testid={`sf-jwo-${op.seq}`}>{j.number || "Job work"} ({JWO_WORDS[j.status] || j.status})</Link>)}
+                    </HStack>
+                  )}
+                  {op.released && slips.length > 0 && (
+                    <HStack spacing={2} flexWrap="wrap">
+                      {slips.map((r) => <Link key={idOf(r)} color="blue.500" onClick={() => navigate(`/admin/manufacturing/material-issue/${idOf(r)}`)} data-testid={`sb-slip-${op.seq}`}>{r.number} ({r.status.replace(/_/g, " ")})</Link>)}
+                    </HStack>
+                  )}
+                  <HStack mt={1} spacing={1} flexWrap="wrap" rowGap={1}>
+                    {!op.released && (
+                      <Tooltip label={<Box whiteSpace="pre-line">{releaseWhy(op)}</Box>} isDisabled={!releaseWhy(op)} shouldWrapChildren hasArrow>
+                        <CustomButton onClick={() => release(op)} isLoading={busy} isDisabled={!!releaseWhy(op)} style={btn} data-testid={`sb-release-${op.seq}`}>Release</CustomButton>
+                      </Tooltip>
+                    )}
+                    {!op.released && !releaseWhy(op) && releasable(op).length > 0 && (
+                      <CustomButton designType={3} onClick={() => releaseAll(op)} isLoading={busy} style={btn} data-testid={`sb-release-all-${op.seq}`}>{`Release all ${releasable(op).length + 1} orders`}</CustomButton>
+                    )}
+                    {!op.released && may && !nextPlaced && <CustomButton designType={3} onClick={() => takeOff(op)} isLoading={busy} style={btn} data-testid={`sb-take-off-${op.seq}`}>Take off</CustomButton>}
+                    {/* Its store material asked from the store (a draft issue slip); one kept on the floor shows no button; one at
+                        a job worker neither: its material goes on the job work challan (owner 2026-12-25) */}
+                    {op.released && op.slot.mode !== "outside" && w.usesStore && (!w.issueWhy || !slips.length) && (
+                      <Tooltip label={w.issueWhy || (!may ? "You do not have the right to change a Work Order" : "")} isDisabled={!w.issueWhy && may} shouldWrapChildren hasArrow>
+                        <CustomButton onClick={() => askIssue(op)} isLoading={busy} isDisabled={!!w.issueWhy || !may} style={btn} data-testid={`sb-ask-issue-${op.seq}`}>Send for material issue</CustomButton>
+                      </Tooltip>
+                    )}
+                    {/* Placed at a job worker: its job work order is where it goes on (once made, from the operation) */}
+                    {/* At a job worker: Make job work (a draft with the sheets ready and its material from the store), then
+                        Open job work while one is open; in house: Open operation */}
+                    {op.released && op.slot.mode === "outside" && (c.jobWork || []).some((j) => !["closed", "cancelled"].includes(j.status))
+                      ? <CustomButton designType={3} onClick={() => navigate(`/admin/manufacturing/job-work/view/${idOf(c.jobWork.filter((j) => !["closed", "cancelled"].includes(j.status)).at(-1))}`)} style={btn} data-testid={`sf-open-jwo-${op.seq}`}>Open job work</CustomButton>
+                      : op.released && op.slot.mode === "outside" && !c.finishedAt
+                        ? (
+                          <Tooltip label={!mayJw ? "You do not have the right to make job work" : ""} isDisabled={mayJw} shouldWrapChildren hasArrow>
+                            <CustomButton onClick={() => setJwFor(op.seq)} isDisabled={!mayJw} style={btn} data-testid={`sf-make-jwo-${op.seq}`}>Make job work</CustomButton>
+                          </Tooltip>
+                        )
+                        : op.released && <CustomButton designType={3} onClick={() => openOp(op)} style={btn} data-testid={`sb-open-${op.seq}`}>Open operation</CustomButton>}
+                    {op.released && mayRelease && !nextReleased && !w.run && !slips.some((r) => r.status !== "cancelled") && (
+                      <CustomButton designType={3} onClick={() => setBackOp(op)} style={btn} data-testid={`sb-back-${op.seq}`}>Back to scheduling</CustomButton>
+                    )}
+                  </HStack>
+                </Box>
+              ) : plan.canPlace && op.placeWhy ? (
+                // Waits for the ones before it: no form yet, the greyed Place says why on hover
+                <Box mt={1}>
+                  <Tooltip label={op.placeWhy} shouldWrapChildren hasArrow>
+                    <CustomButton isDisabled style={btn} data-testid={`sb-place-${op.seq}`}>Place</CustomButton>
+                  </Tooltip>
+                </Box>
+              ) : plan.canPlace ? (
+                <Box mt={1}>
+                  <Tooltip label={may ? "" : "You do not have the right to change a Work Order"} isDisabled={may} shouldWrapChildren hasArrow>
+                    <CustomButton onClick={() => { setForAll(true); setPlacing(op.seq); }} isDisabled={!may} style={btn} data-testid={`sb-place-${op.seq}`}>Place</CustomButton>
+                  </Tooltip>
+                </Box>
+              ) : (
+                <Tooltip label={plan.placeWhy} isDisabled={!plan.placeWhy} hasArrow><Text mt={1} color="gray.500">Not placed</Text></Tooltip>
+              )}
+              {op.after.length > 0 && <Text mt={1} color="gray.600">After {op.after.map((a) => `${a} ${woOp(a).process || ""}`.trim()).join(", ")}</Text>}
+              {c.finishedAt ? <Text color="gray.600">Finished {formatDate(c.finishedAt)}</Text> : c.startedAt ? <Text color="gray.600">Started {formatDate(c.startedAt)}</Text> : null}
+            </Box>
+          </Box>
+          {!last && <Flex align="center" px={1} color="gray.500" fontSize="lg" aria-hidden>→</Flex>}
+        </Flex>
+      );
+  };
+  // After Blanking: a row for each sales order (owner 2026-12-28)
+  const lanes = (wo.orders || []).map((o) => ({ ...o, ops: ops.filter((x) => woOp(x.seq).orderId === o.orderId) })).filter((o) => o.ops.length);
 
   return (
     <Box data-testid="shop-floor-board">
@@ -171,109 +307,14 @@ export default function ShopFloorBoard() {
         <Text fontSize="sm" fontWeight="bold" mt={4} mb={1}>Operations</Text>
         <Box pb={2}>
           <Flex align="stretch" flexWrap="wrap" rowGap={3} data-testid="sf-board">
-            {ops.map((op, i) => {
-              const w = woOp(op.seq);
-              const c = cardOf(op.seq);
-              // Not placed, placed, then (released) where it stands on the shop floor
-              const state = !op.slot ? "To place" : !op.released ? "Placed" : c.state || w.state || "Released";
-              const colour = floorStateColour(state);
-              const who = c.way === "job_work" ? "At the job worker" : c.operatorName || (c.givenTo ? `Sent to ${c.givenTo}` : "");
-              const qc = qcWords(c.qc, c.outUnit, !!c.startedAt);
-              const slips = w.issueRequests || [];
-              // Taken off / back only from the end of the route (what comes after it goes first, as the server says)
-              const nextPlaced = ops.some((o) => o.after.includes(op.seq) && o.slot);
-              const nextReleased = ops.some((o) => o.after.includes(op.seq) && o.released);
-              return (
-                <Flex key={op.seq} align="stretch">
-                  <Box
-                    w="250px" borderWidth="1px" borderColor="#4C585B" borderLeftWidth="4px" borderLeftColor={colour} borderRadius="md" bg="white" fontSize="0.75rem"
-                    cursor="pointer" role="button" tabIndex={0} aria-label={`Open operation ${op.seq} ${op.label}`} _hover={{ boxShadow: "md" }} _focusVisible={{ outline: "2px solid #3699FF" }}
-                    onClick={(e) => { if (!e.target.closest(OWN_CLICK)) openOp(op); }}
-                    onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) openOp(op); }}
-                    data-testid={`sf-card-${op.seq}`} data-state={state}
-                  >
-                    <HStack justify="space-between" align="start" px={2} py={1} bg="gray.50" borderBottomWidth="1px" borderColor="gray.200" borderTopRightRadius="md">
-                      <Text fontWeight="bold">{op.seq}. {op.label}</Text>
-                      <Tag size="sm" variant="solid" bg={colour} color="white" whiteSpace="normal" textAlign="right" data-testid={`sf-state-${op.seq}`}>{state}</Tag>
-                    </HStack>
-                    <Box px={2} py={1}>
-                      <Text>Takes {n(op.inQty)} {op.inUnit}{w.outQty ? `, gives ${n(w.outQty)} ${w.outUnit}` : ""}</Text>
-                      {op.tools.length > 0 && !c.startedAt && <Text color={op.tools.every((t) => t.ready) ? "green.700" : "orange.600"}>{op.tools.map((t) => `${t.label}: ${t.says}`).join(", ")}</Text>}
-                      {op.slot ? (
-                        <Box mt={1} data-testid={`sb-slot-${op.seq}`}>
-                          <Text fontWeight="semibold" data-testid={`sb-way-${op.seq}`}>{op.slot.mode === "outside" ? "Job work" : "In house"}: {op.slot.mode === "manual" ? op.slot.modeWord : (op.slot.mode === "outside" && (c.jobWork || []).at(-1)?.worker) || op.slot.machineName}</Text>
-                          <Text>{whenOf(op.slot)}</Text>
-                          {who && <Text>{who}</Text>}
-                          {(c.good > 0 || c.waste > 0) && <Text data-testid={`sf-figures-${op.seq}`}>{n(c.good)} good, {n(c.waste)} waste {c.outUnit}</Text>}
-                          {c.pause && <Text color="orange.600">{c.pause}</Text>}
-                          {c.rejectedWhy && <Text color="red.600" data-testid={`sf-rejected-${op.seq}`}>First sheet: {c.rejectedWhy}</Text>}
-                          {qc.map((q) => <Text key={q.text} color={q.colour} data-testid={`sf-qc-${op.seq}`}>{q.text}</Text>)}
-                          {(c.jobWork || []).length > 0 && (
-                            <HStack spacing={2} flexWrap="wrap">
-                              {c.jobWork.map((j) => <Link key={idOf(j)} color="blue.500" onClick={() => navigate(`/admin/manufacturing/job-work/view/${idOf(j)}`)} data-testid={`sf-jwo-${op.seq}`}>{j.number || "Job work"} ({JWO_WORDS[j.status] || j.status})</Link>)}
-                            </HStack>
-                          )}
-                          {op.released && slips.length > 0 && (
-                            <HStack spacing={2} flexWrap="wrap">
-                              {slips.map((r) => <Link key={idOf(r)} color="blue.500" onClick={() => navigate(`/admin/manufacturing/material-issue/${idOf(r)}`)} data-testid={`sb-slip-${op.seq}`}>{r.number} ({r.status.replace(/_/g, " ")})</Link>)}
-                            </HStack>
-                          )}
-                          <HStack mt={1} spacing={1} flexWrap="wrap" rowGap={1}>
-                            {!op.released && (
-                              <Tooltip label={<Box whiteSpace="pre-line">{releaseWhy(op)}</Box>} isDisabled={!releaseWhy(op)} shouldWrapChildren hasArrow>
-                                <CustomButton onClick={() => release(op)} isLoading={busy} isDisabled={!!releaseWhy(op)} style={btn} data-testid={`sb-release-${op.seq}`}>Release</CustomButton>
-                              </Tooltip>
-                            )}
-                            {!op.released && may && !nextPlaced && <CustomButton designType={3} onClick={() => takeOff(op)} isLoading={busy} style={btn} data-testid={`sb-take-off-${op.seq}`}>Take off</CustomButton>}
-                            {/* Its store material asked from the store (a draft issue slip); one kept on the floor shows no button; one at
-                                a job worker neither: its material goes on the job work challan (owner 2026-12-25) */}
-                            {op.released && op.slot.mode !== "outside" && w.usesStore && (!w.issueWhy || !slips.length) && (
-                              <Tooltip label={w.issueWhy || (!may ? "You do not have the right to change a Work Order" : "")} isDisabled={!w.issueWhy && may} shouldWrapChildren hasArrow>
-                                <CustomButton onClick={() => askIssue(op)} isLoading={busy} isDisabled={!!w.issueWhy || !may} style={btn} data-testid={`sb-ask-issue-${op.seq}`}>Send for material issue</CustomButton>
-                              </Tooltip>
-                            )}
-                            {/* Placed at a job worker: its job work order is where it goes on (once made, from the operation) */}
-                            {/* At a job worker: Make job work (a draft with the sheets ready and its material from the store), then
-                                Open job work while one is open; in house: Open operation */}
-                            {op.released && op.slot.mode === "outside" && (c.jobWork || []).some((j) => !["closed", "cancelled"].includes(j.status))
-                              ? <CustomButton designType={3} onClick={() => navigate(`/admin/manufacturing/job-work/view/${idOf(c.jobWork.filter((j) => !["closed", "cancelled"].includes(j.status)).at(-1))}`)} style={btn} data-testid={`sf-open-jwo-${op.seq}`}>Open job work</CustomButton>
-                              : op.released && op.slot.mode === "outside" && !c.finishedAt
-                                ? (
-                                  <Tooltip label={!mayJw ? "You do not have the right to make job work" : ""} isDisabled={mayJw} shouldWrapChildren hasArrow>
-                                    <CustomButton onClick={() => setJwFor(op.seq)} isDisabled={!mayJw} style={btn} data-testid={`sf-make-jwo-${op.seq}`}>Make job work</CustomButton>
-                                  </Tooltip>
-                                )
-                                : op.released && <CustomButton designType={3} onClick={() => openOp(op)} style={btn} data-testid={`sb-open-${op.seq}`}>Open operation</CustomButton>}
-                            {op.released && mayRelease && !nextReleased && !w.run && !slips.some((r) => r.status !== "cancelled") && (
-                              <CustomButton designType={3} onClick={() => setBackOp(op)} style={btn} data-testid={`sb-back-${op.seq}`}>Back to scheduling</CustomButton>
-                            )}
-                          </HStack>
-                        </Box>
-                      ) : plan.canPlace && op.placeWhy ? (
-                        // Waits for the ones before it: no form yet, the greyed Place says why on hover
-                        <Box mt={1}>
-                          <Tooltip label={op.placeWhy} shouldWrapChildren hasArrow>
-                            <CustomButton isDisabled style={btn} data-testid={`sb-place-${op.seq}`}>Place</CustomButton>
-                          </Tooltip>
-                        </Box>
-                      ) : plan.canPlace ? (
-                        <Box mt={1}>
-                          <Tooltip label={may ? "" : "You do not have the right to change a Work Order"} isDisabled={may} shouldWrapChildren hasArrow>
-                            <CustomButton onClick={() => setPlacing(op.seq)} isDisabled={!may} style={btn} data-testid={`sb-place-${op.seq}`}>Place</CustomButton>
-                          </Tooltip>
-                        </Box>
-                      ) : (
-                        <Tooltip label={plan.placeWhy} isDisabled={!plan.placeWhy} hasArrow><Text mt={1} color="gray.500">Not placed</Text></Tooltip>
-                      )}
-                      {op.after.length > 0 && <Text mt={1} color="gray.600">After {op.after.map((a) => `${a} ${ops.find((o) => o.seq === a)?.label || ""}`.trim()).join(", ")}</Text>}
-                      {c.finishedAt ? <Text color="gray.600">Finished {formatDate(c.finishedAt)}</Text> : c.startedAt ? <Text color="gray.600">Started {formatDate(c.startedAt)}</Text> : null}
-                    </Box>
-                  </Box>
-                  {i < ops.length - 1 && <Flex align="center" px={1} color="gray.500" fontSize="lg" aria-hidden>→</Flex>}
-                </Flex>
-              );
-            })}
+            {ops.filter((o) => !woOp(o.seq).orderId).map((op, i, row) => card(op, i === row.length - 1))}
           </Flex>
+          {lanes.map((o) => (
+            <Box key={o.orderId} mt={3} data-testid={`sf-lane-${o.sobNumber}`}>
+              <Text fontSize="0.8rem" mb={1}><b>{o.sobNumber}</b> {[o.productName, o.clientName, `${n(o.quantity)} pcs`, `${n(o.ups)} UPS`].filter(Boolean).join(" · ")}</Text>
+              <Flex align="stretch" flexWrap="wrap" rowGap={3}>{o.ops.map((op, i) => card(op, i === o.ops.length - 1))}</Flex>
+            </Box>
+          ))}
         </Box>
       </FormLayout>
 
@@ -290,6 +331,9 @@ export default function ShopFloorBoard() {
         thatDay={placing ? thatDay(ops.find((o) => o.seq === placing)) : []}
         why={placing ? placeWhy(ops.find((o) => o.seq === placing)) : ""}
         busy={busy}
+        others={placing ? others(ops.find((o) => o.seq === placing)).length : 0}
+        forAll={forAll}
+        setForAll={setForAll}
         onPlace={() => place(ops.find((o) => o.seq === placing))}
         onClose={() => setPlacing(null)}
       />
@@ -327,7 +371,7 @@ function whenOf(slot) {
  * the first of them chosen; none named, it is chosen here. Placed in house it runs on the Shop Floor; at a job worker it
  * goes by Job Work (its draft made from the operation once the one before is finished)
  */
-function PlaceDialog({ op, f, shifts, setF, thatDay, why, busy, onPlace, onClose }) {
+function PlaceDialog({ op, f, shifts, setF, thatDay, why, busy, others, forAll, setForAll, onPlace, onClose }) {
   if (!op || !f) return null;
   const houseMode = op.modes.includes("machine") ? "machine" : "manual";
   const outside = f.mode === "outside";
@@ -390,6 +434,7 @@ function PlaceDialog({ op, f, shifts, setF, thatDay, why, busy, onPlace, onClose
               )}
             </SimpleGrid>
           )}
+          {others > 0 && <Checkbox mt={3} size="sm" isChecked={forAll} onChange={(e) => setForAll(e.target.checked)} data-testid="place-for-all">{`Same for the other ${others} sales order${others > 1 ? "s" : ""}`}</Checkbox>}
         </ModalBody>
         <ModalFooter gap={2}>
           <CustomButton designType={3} onClick={onClose} style={btn}>Back</CustomButton>

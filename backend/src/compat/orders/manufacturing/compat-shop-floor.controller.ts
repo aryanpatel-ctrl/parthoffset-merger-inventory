@@ -4,12 +4,13 @@ import { assertCan, Principal } from '../../../core/authz/authz';
 import { DocumentService } from '../../../core/documents/documents.service';
 import { DomainError } from '../../../core/domain-error';
 import { Ctx, DbService } from '../../../db/db.service';
-import { floorPeople, machines, mrLines, operatorReports, plants, shifts, workOrderExtras, workOrderHandovers, workOrderQcDecisions } from '../../../db/schema';
+import { floorPeople, machines, mrLines, operatorReports, ordersReceived, plants, shifts, workOrderExtras, workOrderHandovers, workOrderMakeReadyUses, workOrderQcDecisions } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { EXTRA_RIGHT, FLOOR_RIGHT, QC_RIGHT, WORK_ORDER } from '../../../modules/manufacturing/manufacturing-types';
 import { FloorMaterialService } from '../../../modules/manufacturing/floor-material.service';
 import { OperatorLinkService } from '../../../modules/manufacturing/operator-link.service';
 import { OutboundService } from '../../../integration/messaging/outbound.service';
+import { SheetFlowService } from '../../../modules/manufacturing/sheet-flow.service';
 import { ShopFloorService } from '../../../modules/manufacturing/shop-floor.service';
 import { platformId } from '../../compat-ids';
 import { CompatController, oldOk } from '../../compat-http';
@@ -32,7 +33,7 @@ const idOr = async (tx: Parameters<typeof platformId>[0], table: Parameters<type
 @CompatController('shop-floor')
 export class CompatShopFloorController {
   constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly floor: ShopFloorService, private readonly material: FloorMaterialService,
-    private readonly phone: OperatorLinkService, private readonly outbound: OutboundService) {}
+    private readonly flow: SheetFlowService, private readonly phone: OperatorLinkService, private readonly outbound: OutboundService) {}
 
   @Get()
   @RequirePermission(READ)
@@ -200,6 +201,80 @@ export class CompatShopFloorController {
       } : null,
     }));
     return oldOk(`${out.op.label} started`, mongoIds(out));
+  }
+
+  // ---------------------------------------------------------------- Make Ready, Production and the count (owner 2026-12-28)
+
+  private step(who: Principal, id: string, seq: string, work: (ctx: Ctx, woId: string, seq: number) => ReturnType<ShopFloorService['console']>, right = FLOOR) {
+    return runAs(this.db, who, async (ctx) => work(ctx, await ownedDoc(this.docs, ctx, who, id, WORK_ORDER, right, NOT_FOUND), Number(seq)));
+  }
+
+  /** Sheets its Make Ready used { category?: good | sorting | scrap, quantity, again? (kept to use again: then they are Scrap) } */
+  @Post(':id/:seq/make-ready/uses')
+  @HttpCode(200)
+  @RequirePermission(FLOOR)
+  async use(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string, @Body() body: Body) {
+    return oldOk('Sheets used', mongoIds(await this.step(who, id, seq, (ctx, woId, n) => this.flow.use(ctx, woId, n, { category: body?.category, quantity: body?.quantity, again: body?.again }))));
+  }
+
+  @Post(':id/:seq/make-ready/uses/:useId/remove')
+  @HttpCode(200)
+  @RequirePermission(FLOOR)
+  async unuse(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string, @Param('useId') useId: string) {
+    return oldOk('Taken off', mongoIds(await this.step(who, id, seq, async (ctx, woId, n) => this.flow.unuse(ctx, woId, n, await platformId(ctx.tx, workOrderMakeReadyUses, useId, 'Those sheets are not on this Make Ready')))));
+  }
+
+  /** Its plate or die checked OK */
+  @Post(':id/:seq/make-ready/tools-ok')
+  @HttpCode(200)
+  @RequirePermission(FLOOR)
+  async toolsOk(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string) {
+    return oldOk('Checked', mongoIds(await this.step(who, id, seq, (ctx, woId, n) => this.flow.toolsOk(ctx, woId, n))));
+  }
+
+  @Post(':id/:seq/make-ready/stop')
+  @HttpCode(200)
+  @RequirePermission(FLOOR)
+  async stopMakeReady(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string) {
+    return oldOk('Make Ready stopped', mongoIds(await this.step(who, id, seq, (ctx, woId, n) => this.flow.stopMakeReady(ctx, woId, n))));
+  }
+
+  @Post(':id/:seq/production/start')
+  @HttpCode(200)
+  @RequirePermission(FLOOR)
+  async startProduction(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string) {
+    return oldOk('Production started', mongoIds(await this.step(who, id, seq, (ctx, woId, n) => this.flow.startProduction(ctx, woId, n))));
+  }
+
+  @Post(':id/:seq/production/stop')
+  @HttpCode(200)
+  @RequirePermission(FLOOR)
+  async stopProduction(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string) {
+    return oldOk('Production stopped', mongoIds(await this.step(who, id, seq, (ctx, woId, n) => this.flow.stopProduction(ctx, woId, n))));
+  }
+
+  /** What came out { good, sorting, scrap, waste (on pieces), orders?: [{ orderId, good, sorting, waste }] (Blanking), materials?, note?, scanId? } */
+  @Post(':id/:seq/count')
+  @HttpCode(200)
+  @RequirePermission(FLOOR)
+  async count(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string, @Body() body: Body) {
+    const out = await this.step(who, id, seq, async (ctx, woId, n) => {
+      const materials = [];
+      for (const m of Array.isArray(body?.materials) ? body.materials as { mrLineId?: unknown; quantity?: unknown }[] : []) materials.push({ mrLineId: await platformId(ctx.tx, mrLines, String(m?.mrLineId ?? ''), 'Material line not found'), quantity: m?.quantity });
+      const orders = [];
+      for (const o of Array.isArray(body?.orders) ? body.orders as { orderId?: unknown; good?: unknown; sorting?: unknown; waste?: unknown }[] : []) orders.push({ ...o, orderId: await platformId(ctx.tx, ordersReceived, String(o?.orderId ?? ''), 'Sales order not found') });
+      return this.flow.count(ctx, woId, n, { scanId: body?.scanId, good: body?.good, sorting: body?.sorting, scrap: body?.scrap, waste: body?.waste, note: body?.note, materials, orders });
+    });
+    return oldOk(`${out.op.label} counted${out.run?.status === 'done' ? ' and finished' : ': QC checks it next'}`, mongoIds(out));
+  }
+
+  /** Blanking's Sorting pieces of one sales order checked { orderId, good, reason? (a QC reject reason's code, when some are bad), note? } */
+  @Post(':id/:seq/sorting')
+  @HttpCode(200)
+  @RequirePermission(QC_RIGHT)
+  async sorting(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string, @Body() body: Body) {
+    const out = await this.step(who, id, seq, async (ctx, woId, n) => this.flow.sorted(ctx, woId, n, { orderId: await platformId(ctx.tx, ordersReceived, String(body?.orderId ?? ''), 'Sales order not found'), good: body?.good, reason: body?.reason, note: body?.note }), QC_RIGHT);
+    return oldOk('Sorting pieces checked', mongoIds(out));
   }
 
   /** Paused { reason: a downtime reason's code, note? } */

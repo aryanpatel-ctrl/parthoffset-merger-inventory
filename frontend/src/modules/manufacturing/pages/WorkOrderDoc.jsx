@@ -15,6 +15,7 @@ import { useDocAction } from "../../../shared/doc/useFlowDoc";
 import { usePermission } from "../../../hooks/usePermission";
 import { StatusBadge } from "../../../shared/list/StatusParts";
 import JobDetails from "../components/JobDetails";
+import JobTimes from "../components/JobTimes";
 import JobTypeBadge from "../components/JobTypeBadge";
 import { JobWholeButton } from "../components/JobWhole";
 import PrintJob from "../components/PrintJob";
@@ -49,7 +50,7 @@ export default function WorkOrderDoc() {
   // Step 13 (PDF pages 26, 37): its finished goods, their Final QC, the reconciliation, Complete and Close
   const [fin, setFin] = useState(null);
   const [finAsk, setFinAsk] = useState(null);
-  const [recv, setRecv] = useState({ quantity: "", postingDate: "" });
+  const [recv, setRecv] = useState({ quantity: "", postingDate: "", orders: {} });
   const [qcLines, setQcLines] = useState({});
   // Short by QC's scrap (owner 2026-12-26): made up (a make-up work order) or closed short with a reason
   const [mu, setMu] = useState({ pieces: "", reason: "" });
@@ -103,6 +104,12 @@ export default function WorkOrderDoc() {
   const receiveWhy = fin ? fin.receiveWhy || may("workOrder_complete") : "";
   const completeWhy = fin ? fin.completeWhy || may("workOrder_complete") : "";
   const closeWhy = fin ? fin.closeWhy || may("workOrder_complete") : "";
+  // One sales order short is short, whatever the others made extra
+  const finShort = !!fin && (fin.orders ? fin.orders.some((o) => o.short > 0) : fin.received < fin.target);
+  // Received per sales order once they go by themselves
+  const recvTotal = (fin?.orders || []).reduce((t, o) => t + (Number(recv.orders[o.orderId]) || 0), 0);
+  const recvOver = (fin?.orders || []).find((o) => !Number.isInteger(Number(recv.orders[o.orderId] || 0)) || Number(recv.orders[o.orderId] || 0) < 0 || Number(recv.orders[o.orderId] || 0) > o.available);
+  const recvWhy = recvOver ? `${recvOver.sobNumber}: 0 to ${n(recvOver.available)}` : recvTotal > 0 ? "" : "Give the pieces received";
   const qcOf = (r) => qcLines[r.id] || {};
   const reached = (wo.steps || []).findIndex((s) => s.status === wo.status);
   // Released or running: each operation where it stands on the shop floor, and its material issue
@@ -132,7 +139,7 @@ export default function WorkOrderDoc() {
               <Link fontSize="0.8rem" color="blue.500" onClick={() => navigate(`/admin/job-plan/view/${wo.jobPlanId}`)} data-testid="wo-job-plan">{wo.jobPlanNumber}</Link></FormControl>
             <FormControl><CustomFormLabel>Job Sheet</CustomFormLabel>
               <Link fontSize="0.8rem" color="blue.500" onClick={() => navigate(`/admin/job-sheet-preparation/update/${wo.jobSheetId}`)}>{wo.jobSheetNumber} (revision {wo.sheetRevision})</Link></FormControl>
-            <FormControl><CustomFormLabel>Order</CustomFormLabel><CustomInput value={wo.orderNumber || "-"} isReadOnly /></FormControl>
+            <FormControl><CustomFormLabel>Order</CustomFormLabel><CustomInput value={(wo.orders || []).length > 1 ? `${wo.orders.length} sales orders` : wo.orderNumber || "-"} isReadOnly /></FormControl>
             <FormControl><CustomFormLabel>Customer</CustomFormLabel><CustomInput value={wo.clientName || "-"} isReadOnly /></FormControl>
             <FormControl><CustomFormLabel>Job</CustomFormLabel><Box pt={1} data-testid="wo-job-type"><JobTypeBadge word={job?.jobTypeWord} /></Box></FormControl>
             <FormControl><CustomFormLabel>Paper</CustomFormLabel><CustomInput value={job ? [job.paper.name, job.sheetSizeIn && `${job.sheetSizeIn} inch`].filter(Boolean).join(", ") : "-"} isReadOnly /></FormControl>
@@ -181,7 +188,7 @@ export default function WorkOrderDoc() {
                     <>
                       <Td {...td} data-testid={`wo-now-${o.seq}`}>
                         <Link color={o.state === "Ready" ? "green.700" : o.state === "Done" ? "gray.600" : "blue.500"} fontWeight={o.state === "Ready" ? "semibold" : undefined} onClick={() => navigate(`/admin/manufacturing/shop-floor/${id}/${o.seq}`)}>
-                          {o.state}{o.run && (o.run.good || o.run.waste) ? ` (${n(o.run.good)} good, ${n(o.run.waste)} waste)` : ""}
+                          {o.state}{o.run && (o.run.good || o.run.sorting || o.run.scrap || o.run.waste) ? ` (${n(o.run.good)} good${o.run.sorting ? `, ${n(o.run.sorting)} sorting` : ""}${o.run.scrap ? `, ${n(o.run.scrap)} scrap` : ""}, ${n(o.run.waste)} waste)` : ""}
                         </Link>
                       </Td>
                       <Td {...td} data-testid={`wo-issue-${o.seq}`}>
@@ -247,10 +254,23 @@ export default function WorkOrderDoc() {
             <HStack mt={4} mb={1} spacing={3} flexWrap="wrap" data-testid="wo-finished">
               <Text fontSize="sm" fontWeight="bold">Finished goods</Text>
               <Text as="span" fontSize="0.75rem" color="gray.600">
-                {n(fin.received)} of {n(fin.target)} received; {n(fin.available)} ready to receive from {(fin.lastOperations || []).map((o) => o.label).join(", ") || "its last step"}
+                {n(fin.received)} of {n(fin.target)} received; {n(fin.available)} ready to receive{fin.orders ? "" : ` from ${(fin.lastOperations || []).map((o) => o.label).join(", ") || "its last step"}`}
                 {fin.finalQc ? `; ${n(fin.accepted)} accepted, ${n(fin.rejected)} rejected, ${n(fin.waitingQc)} waiting for Final QC` : ""}
               </Text>
             </HStack>
+            {/* Each sales order by itself after Blanking (owner 2026-12-28) */}
+            {fin.orders && (
+              <Box overflowX="auto" mb={2}>
+                <Table size="sm" data-testid="wo-fg-orders" style={{ width: "100%", minWidth: "max-content" }}>
+                  <Thead><Tr><Th {...th}>SOB</Th><Th {...th}>Product</Th><Th {...th}>Customer</Th><Th {...th}>To make</Th><Th {...th}>Made</Th><Th {...th}>Received</Th><Th {...th}>Ready to receive</Th></Tr></Thead>
+                  <Tbody>
+                    {fin.orders.map((o) => (
+                      <Tr key={o.orderId}><Td {...td}>{o.sobNumber || "-"}</Td><Td {...td}>{o.productName || "-"}</Td><Td {...td}>{o.clientName || "-"}</Td><Td {...td}>{n(o.quantity)}</Td><Td {...td}>{n(o.forward)}</Td><Td {...td}>{n(o.received)}</Td><Td {...td}>{n(o.available)}</Td></Tr>
+                    ))}
+                  </Tbody>
+                </Table>
+              </Box>
+            )}
             <Box overflowX="auto">
               <Table size="sm" data-testid="wo-receipts" style={{ width: "100%", minWidth: "max-content" }}>
                 <Thead><Tr><Th {...th}>Receipt</Th><Th {...th}>Date</Th><Th {...th}>Pieces</Th><Th {...th}>Order</Th><Th {...th}>Batch</Th><Th {...th}>Accepted</Th><Th {...th}>Rejected</Th><Th {...th}>Status</Th><Th {...th}></Th></Tr></Thead>
@@ -331,6 +351,8 @@ export default function WorkOrderDoc() {
           </>
         )}
 
+        {ends && <JobTimes woId={id} at={wo} />}
+
         <FormControl mt={4}><CustomFormLabel>Notes</CustomFormLabel>
           <CustomInput value={edit.notes} onChange={(e) => setEdit((x) => ({ ...x, notes: e.target.value }))} isReadOnly={!mayChange} maxLength={2000} aria-label="Notes" /></FormControl>
       </FormLayout>
@@ -357,7 +379,7 @@ export default function WorkOrderDoc() {
         {/* Its end, one button at a time: receive what its last step gave, then Complete, then Close after Final QC */}
         {fin && wo.status === "running" && fin.available > 0 && (
           <Tooltip label={receiveWhy} isDisabled={!receiveWhy} shouldWrapChildren hasArrow>
-            <CustomButton onClick={() => { setRecv({ quantity: String(fin.available || ""), postingDate: new Date().toISOString().slice(0, 10) }); setFinAsk({ kind: "receive" }); }} isDisabled={!!receiveWhy} style={btn} data-testid="wo-receive">Receive finished goods</CustomButton>
+            <CustomButton onClick={() => { setRecv({ quantity: String(fin.available || ""), postingDate: new Date().toISOString().slice(0, 10), orders: Object.fromEntries((fin.orders || []).map((o) => [o.orderId, String(o.available)])) }); setFinAsk({ kind: "receive" }); }} isDisabled={!!receiveWhy} style={btn} data-testid="wo-receive">Receive finished goods</CustomButton>
           </Tooltip>
         )}
         {/* Short by QC's scrap: made up or closed short before it completes (owner 2026-12-26) */}
@@ -366,7 +388,7 @@ export default function WorkOrderDoc() {
           return (
             <>
               <Tooltip label={why} isDisabled={!why} shouldWrapChildren hasArrow>
-                <CustomButton onClick={() => { setMu({ pieces: String(fin.shortage.pieces), reason: "" }); setFinAsk({ kind: "makeUp" }); }} isDisabled={!!why} style={btn} data-testid="wo-make-up">Make up</CustomButton>
+                <CustomButton onClick={() => { setMu({ pieces: String(fin.shortage.toMake ?? fin.shortage.pieces), reason: "" }); setFinAsk({ kind: "makeUp" }); }} isDisabled={!!why} style={btn} data-testid="wo-make-up">Make up</CustomButton>
               </Tooltip>
               <Tooltip label={why} isDisabled={!why} shouldWrapChildren hasArrow>
                 <CustomButton designType={3} onClick={() => { setMu({ pieces: "", reason: "" }); setFinAsk({ kind: "closeShort" }); }} isDisabled={!!why} style={btn} data-testid="wo-close-short">Close short</CustomButton>
@@ -411,14 +433,27 @@ export default function WorkOrderDoc() {
         confirmLabel="Receive"
         colorScheme="blue"
         minLength={0}
-        validate={() => (!(Number(recv.quantity) > 0) ? "Give the pieces received" : Number(recv.quantity) > Number(fin?.available) ? `At most ${fin?.available}` : "")}
+        validate={() => (fin?.orders ? recvWhy : !(Number(recv.quantity) > 0) ? "Give the pieces received" : Number(recv.quantity) > Number(fin?.available) ? `At most ${fin?.available}` : "")}
         onClose={() => setFinAsk(null)}
-        onConfirm={() => finish("receive", { quantity: Number(recv.quantity), postingDate: recv.postingDate || undefined }, `${recv.quantity} pieces received`)}
+        onConfirm={() => finish("receive", { ...(fin?.orders ? { orders: fin.orders.map((o) => ({ orderId: o.orderId, quantity: Number(recv.orders[o.orderId]) || 0 })) } : { quantity: Number(recv.quantity) }), postingDate: recv.postingDate || undefined }, `${n(fin?.orders ? recvTotal : recv.quantity)} pieces received`)}
       >
         <SimpleGrid columns={2} spacing={3} mb={2}>
-          <FormControl><CustomFormLabel>Pieces</CustomFormLabel><CustomInput type="number" min={1} step={1} value={recv.quantity} onChange={(e) => setRecv((x) => ({ ...x, quantity: e.target.value }))} aria-label="Pieces received" data-testid="wo-receive-qty" /></FormControl>
+          <FormControl><CustomFormLabel>Pieces</CustomFormLabel><CustomInput type="number" min={1} step={1} isReadOnly={!!fin?.orders} value={fin?.orders ? recvTotal : recv.quantity} onChange={(e) => setRecv((x) => ({ ...x, quantity: e.target.value }))} aria-label="Pieces received" data-testid="wo-receive-qty" /></FormControl>
           <FormControl><CustomFormLabel>Posting date</CustomFormLabel><CustomInput type="date" value={recv.postingDate} onChange={(e) => setRecv((x) => ({ ...x, postingDate: e.target.value }))} aria-label="Posting date" /></FormControl>
         </SimpleGrid>
+        {fin?.orders && (
+          <Box maxH="45vh" overflowY="auto" mb={2}>
+            <Table size="sm" data-testid="wo-receive-orders">
+              <Thead><Tr><Th {...th}>Sales order</Th><Th {...th}>Ready</Th><Th {...th}>Received now</Th></Tr></Thead>
+              <Tbody>
+                {fin.orders.map((o) => (
+                  <Tr key={o.orderId}><Td {...td}>{[o.sobNumber, o.productName].filter(Boolean).join(" ")}</Td><Td {...td}>{n(o.available)}</Td>
+                    <Td {...td}><CustomInput type="number" min={0} step={1} value={recv.orders[o.orderId] ?? ""} isReadOnly={!o.available} onChange={(e) => setRecv((x) => ({ ...x, orders: { ...x.orders, [o.orderId]: e.target.value } }))} aria-label={`${o.sobNumber} received`} /></Td></Tr>
+                ))}
+              </Tbody>
+            </Table>
+          </Box>
+        )}
       </ReasonDialog>
 
       {/* Final QC of one receipt: each order's pieces accepted or rejected (rejected to quarantine, with why) */}
@@ -475,11 +510,11 @@ export default function WorkOrderDoc() {
       <ReasonDialog
         isOpen={finAsk?.kind === "complete"}
         title={`Complete ${wo.number}?`}
-        prompt={fin && fin.received < fin.target ? `${n(fin.received)} of ${n(fin.target)} pieces were made: say why it is completed short. Its MR is closed: what was not issued is not needed.` : "Its MR is closed: what was not issued is not needed."}
-        placeholder={fin && fin.received < fin.target ? "Why fewer pieces (e.g. the sheets ran out)" : "Note (optional)"}
+        prompt={finShort ? `${fin.orders ? fin.orders.filter((o) => o.short > 0).map((o) => `${o.sobNumber}: ${n(o.received)} of ${n(o.quantity)}`).join("; ") : `${n(fin.received)} of ${n(fin.target)}`} pieces were made: say why it is completed short. Its MR is closed: what was not issued is not needed.` : "Its MR is closed: what was not issued is not needed."}
+        placeholder={finShort ? "Why fewer pieces (e.g. the sheets ran out)" : "Note (optional)"}
         confirmLabel="Complete"
         colorScheme="blue"
-        minLength={fin && fin.received < fin.target ? 5 : 0}
+        minLength={finShort ? 5 : 0}
         onClose={() => setFinAsk(null)}
         onConfirm={(note) => finish("complete", { note: note || undefined }, `${wo.number} completed`)}
       />

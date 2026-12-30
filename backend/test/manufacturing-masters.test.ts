@@ -121,7 +121,7 @@ describe('work centres: their operations and job workers', () => {
     });
     expect(gluer.body.data).toMatchObject({ operationKinds: ['pasting', 'folding'], speedUnit: 'pieces', crewSize: 3, runningWastePct: 1.5, labourRatePerHour: 250, capacityHoursPerDay: 16, makeReadyWasteSheets: 40 });
     const refused = async (body: Record<string, unknown>) => (await post('head', '/machines', { name: 'Refused', ...body })).body.message;
-    expect(await refused({ operationKinds: ['printing', 'gluing'] })).toBe('An operation is one of: sheeting, printing, coating, lamination, foil, spot_uv, emboss, die_cut, die_cut_emboss, guillotine, stripping, pasting, folding, binding, packing (not gluing)');
+    expect(await refused({ operationKinds: ['printing', 'gluing'] })).toBe('An operation is one of: sheeting, printing, coating, lamination, foil, spot_uv, emboss, die_cut, die_cut_emboss, guillotine, blanking, stripping, pasting, folding, binding, packing (not gluing)');
     expect(await refused({ maxColours: 14 })).toBe('The most colours in one pass is at most 12');
     expect(await refused({ runningWastePct: 120 })).toBe('The running waste is a share from 0 to 100 %');
     expect(await refused({ capacityHoursPerDay: 25 })).toBe('The capacity is a number of hours a day, more than 0 and at most 24');
@@ -133,7 +133,7 @@ describe('work centres: their operations and job workers', () => {
     expect((await patch('head', `/machines/${t.outsideLam}`, { supplierId: null })).body.data).toMatchObject({ outside: false, supplierId: null });
     // The fixed list, for the forms
     const kinds = (await get('viewer', '/operation-kinds')).body.data;
-    expect(kinds.map((k: { code: string }) => k.code)).toEqual(['sheeting', 'printing', 'coating', 'lamination', 'foil', 'spot_uv', 'emboss', 'die_cut', 'die_cut_emboss', 'guillotine', 'stripping', 'pasting', 'folding', 'binding', 'packing']);
+    expect(kinds.map((k: { code: string }) => k.code)).toEqual(['sheeting', 'printing', 'coating', 'lamination', 'foil', 'spot_uv', 'emboss', 'die_cut', 'die_cut_emboss', 'guillotine', 'blanking', 'stripping', 'pasting', 'folding', 'binding', 'packing']);
     expect(kinds.find((k: { code: string }) => k.code === 'die_cut')).toMatchObject({ stage: 'convert', unitIn: 'Sheets', unitOut: 'Pcs', tools: ['die_drawing'] });
     // The database refuses an outside machine without its supplier; an operation's code is the service's to check (the
     // tenant's process types, owner 2026-11-17: no fixed list in the database)
@@ -530,17 +530,17 @@ describe('standard values, the standard routing and the starting values', () => 
     expect([loaded.status, loaded.body.message]).toEqual([201, 'Starting values loaded']);
     const r = loaded.body.data;
     expect(r.plant.name).toBe('Ahmedabad');
-    expect([r.standards.added.length, r.standards.kept]).toEqual([14, ['Printing']]);
+    expect([r.standards.added.length, r.standards.kept]).toEqual([15, ['Printing']]);
     // The standard routing: every operation; the one machine of an operation its default (lamination the inside one, not the job worker's)
     expect(r.routing.added).toBe(true);
     expect(r.routing.stepsWithoutMachine).toEqual([]);
     // A plain place for each step nothing runs yet; a step a machine runs needs none
-    expect(r.workAreas.added).toEqual(['Cutting', 'Coating', 'Foil Stamping', 'Spot UV', 'Emboss', 'Stripping', 'Pasting', 'Folding', 'Binding', 'Packing']);
+    expect(r.workAreas.added).toEqual(['Cutting', 'Coating', 'Foil Stamping', 'Spot UV', 'Emboss', 'Blanking', 'Stripping', 'Pasting', 'Folding', 'Binding', 'Packing']);
     expect(r.workAreas.kept).toEqual(['Lamination', 'Die Cutting']);
     const routing = (await get('viewer', `/routings/${r.routing.id}`)).body.data;
     expect(routing.steps.filter((s: { workCentreName: string | null }) => s.workCentreName).map((s: { operation: string; workCentreName: string }) => [s.operation, s.workCentreName]))
       .toEqual([['sheeting', 'Cutting'], ['printing', 'Heidelberg CD 102'], ['coating', 'Coating'], ['lamination', 'Thermal Laminator'], ['foil', 'Foil Stamping'], ['spot_uv', 'Spot UV'], ['emboss', 'Emboss'],
-        ['die_cut', 'Bobst SP 102'], ['die_cut_emboss', 'Bobst SP 102'], ['guillotine', 'Cutting'], ['stripping', 'Stripping'], ['pasting', 'Pasting'], ['folding', 'Folding'], ['binding', 'Binding'], ['packing', 'Packing']]);
+        ['die_cut', 'Bobst SP 102'], ['die_cut_emboss', 'Bobst SP 102'], ['guillotine', 'Cutting'], ['blanking', 'Blanking'], ['stripping', 'Stripping'], ['pasting', 'Pasting'], ['folding', 'Folding'], ['binding', 'Binding'], ['packing', 'Packing']]);
     expect([r.reasons.added.length, r.reasons.kept, r.shifts.added]).toEqual([57, [], ['Day', 'Night']]);
     // Its manufacturing places, made as they were missing
     expect([r.places.added, r.places.kept]).toEqual([['Work in process', 'Finished goods store', 'Scrap yard'], []]);
@@ -548,10 +548,10 @@ describe('standard values, the standard routing and the starting values', () => 
     const standards = (await get('viewer', '/operation-standards')).body.data;
     expect(standards.find((s: { operation: string }) => s.operation === 'printing')).toMatchObject({ speedPerHour: 8000, source: 'factory', makeReadyWaste: null });
     expect(standards.find((s: { operation: string }) => s.operation === 'die_cut')).toMatchObject({ speedPerHour: 3000, makeReadyMinutes: 60, makeReadyWaste: 30, runningWastePct: 0.5, source: 'estimate' });
-    expect(standards.filter((s: { source: string }) => s.source === 'estimate').length).toBe(14);
+    expect(standards.filter((s: { source: string }) => s.source === 'estimate').length).toBe(15);
     // Each through its master: its change document
     const [{ n }] = (await owner.query(`select count(*)::int as n from change_log where doc_type in ('OPERATION_STANDARD', 'REASON', 'SHIFT', 'ROUTING') and action = 'create'`)).rows;
-    expect(n).toBe(1 + 1 + 14 + 1 + 57 + 2);
+    expect(n).toBe(1 + 1 + 15 + 1 + 57 + 2);
 
     // Loaded again: nothing added
     const twice = (await post('head', '/manufacturing-baseline', {})).body.data;

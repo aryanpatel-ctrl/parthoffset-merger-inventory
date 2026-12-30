@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { splitByUps } from '../../src/modules/manufacturing/completion.service';
+import { splitByUps } from '../../src/modules/manufacturing/domain/sheet-flow-rules';
 
 describe('finished goods split over a Job Sheet\'s rows by UPS (step 13)', () => {
   it('one row takes everything', () => {

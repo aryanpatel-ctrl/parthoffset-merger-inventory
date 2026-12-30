@@ -42,6 +42,8 @@ const DERIVED: Record<string, string[]> = {
   // Stock at vendors (owner 2026-12-26): read with any of the five Process Approval kinds' read, or supplier read
   "compat/orders/process-steps/compat-vendor-stock.controller.ts: ['supplier_read', 'printingPlate_read', 'coatingPlate_read', 'dieDrawing_read', 'foils_read', 'emboss_read']": ['supplier_read', 'printingPlate_read', 'coatingPlate_read', 'dieDrawing_read', 'foils_read', 'emboss_read'],
   "compat/orders/process-steps/compat-vendor-stock.controller.ts: ['supplier_read', 'printingPlate_read', 'coatingPlate_read', 'dieDrawing_read', 'foils_read', 'emboss_read', 'stock_read', 'purchaseOrder_read']": ['supplier_read', 'printingPlate_read', 'coatingPlate_read', 'dieDrawing_read', 'foils_read', 'emboss_read', 'stock_read', 'purchaseOrder_read'],
+  // The Shop Floor's own steps: the floor's right, and QC's for Blanking's Sorting pieces (owner 2026-12-28)
+  'compat/orders/manufacturing/compat-shop-floor.controller.ts: right': ['workOrder_floor', 'workOrder_qc'],
   // Master Data Check (owner 2026-12-12): who reads the items or the machines it lists
   "compat/orders/masters/compat-master-check.controller.ts: ['item_read', 'machine_read']": ['item_read', 'machine_read'],
   "compat/orders/masters/compat-master-check.controller.ts: ['item_update', 'product_update', 'coating_update', 'lamination_update']": ['item_update', 'product_update', 'coating_update', 'lamination_update'],

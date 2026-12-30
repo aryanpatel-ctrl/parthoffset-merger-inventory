@@ -745,6 +745,20 @@ export class ProcessStepsService {
   }
 
   /**
+   * A step finished before its tool was made by itself (a job moved from the old app): its tool added now, Ready, as a
+   * step that passed its QC (2026-12-30: 260919-E's die said Ready, but its Die-cut had no tool to run with)
+   */
+  async addTool(ctx: Ctx, id: string) {
+    const { row, doc } = await this.locked(ctx, id);
+    if (!['done', 'approved'].includes(doc.status) || row.qcState === 'waiting') throw new DomainError(`${doc.label} is not ready yet: its tool is added once it is received and checked`, 409);
+    if (row.toolId) throw new DomainError(`${doc.label} has its tool already`, 409);
+    await this.toolFromStep(ctx, id);
+    if (!(await this.state(ctx, id)).row.toolId) throw new DomainError(`A tool with the code ${doc.label} is in Master › Tools already`, 409);
+    await this.readyAfterQc(ctx, id, doc.label as string);
+    return this.get(ctx, id);
+  }
+
+  /**
    * A wrong Received taken back, with a reason: not once its tool is kept (registered by hand, or reused by another step).
    * The production check (a job running or complete with it) was the removed Job Card's (2026-12-24): manufacturing is
    * built again step by step

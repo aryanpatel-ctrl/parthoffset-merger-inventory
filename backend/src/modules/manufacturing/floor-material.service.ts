@@ -95,7 +95,7 @@ export class FloorMaterialService {
     if (!run) throw new DomainError(`${op.label} is not started: its planned material is issued first`, 409);
     if (run.status === 'done') throw new DomainError(`${op.label} is finished`, 409);
     if (run.way === 'job_work') throw new DomainError(`${op.label} runs at the job worker: what it needs goes with its job work order`, 409);
-    const line = view.mr?.lines.find((l) => l.id === input.mrLineId && l.stepSeq === seq);
+    const line = view.mr?.lines.find((l) => l.id === input.mrLineId && l.stepSeqs.includes(seq));
     if (!line) throw new DomainError(`Which material of ${op.label}? Pick one of its MR lines`, 422);
     const units = await unitsOf(ctx);
     const quantity = Number(input.quantity);
@@ -188,11 +188,11 @@ export class FloorMaterialService {
     const given = (Array.isArray(input.lines) ? input.lines : []).filter((l) => Number(l?.quantity) > 0);
     if (!given.length) throw new DomainError('Enter what goes back', 422);
     if (new Set(given.map((l) => l.mrLineId)).size !== given.length) throw new DomainError('A material is given twice', 422);
-    const slips = await ctx.tx.select({ id: workOrderIssues.issueId }).from(workOrderIssues).innerJoin(documents, eq(documents.id, workOrderIssues.issueId))
-      .where(and(eq(workOrderIssues.woId, woId), eq(workOrderIssues.seq, seq), inArray(documents.status, ['issued', 'partially_returned']))).orderBy(desc(documents.createdAt));
+    const slips = await ctx.tx.select({ id: workOrderIssues.issueId, seq: workOrderIssues.seq }).from(workOrderIssues).innerJoin(documents, eq(documents.id, workOrderIssues.issueId))
+      .where(and(eq(workOrderIssues.woId, woId), inArray(documents.status, ['issued', 'partially_returned']))).orderBy(desc(documents.createdAt));
     const units = await unitsOf(ctx);
     for (const g of given) {
-      const line = view.mr.lines.find((l) => l.id === g.mrLineId && l.stepSeq === seq);
+      const line = view.mr.lines.find((l) => l.id === g.mrLineId && l.stepSeqs.includes(seq));
       if (!line) throw new DomainError(`That material is not one of ${op.label}'s`, 422);
       if (line.atFloor) throw new DomainError(`"${line.itemName}" is kept on the floor: it stays there for the next job`, 422);
       const quantity = Number(g.quantity);
@@ -205,8 +205,9 @@ export class FloorMaterialService {
         throw new DomainError(`"${line.itemName}": only ${unused} ${line.uom} ${unused === 1 ? 'is' : 'are'} unused in the job's work in process${line.disputed > 0 ? ` (${line.disputed} disputed at a handover)` : ''}: ${quantity} can't go back`, 422);
       }
       let left = roundTo(quantity, 3);
-      for (const { id } of slips) {
+      for (const { id, seq: at } of slips) {
         if (left <= 0) break;
+        if (!line.stepSeqs.includes(at)) continue;
         const mi = await this.issues.get(ctx, id);
         const sl = mi.lines.find((l) => l.mrLineId === line.id && l.outQty > 0);
         if (!sl) continue;
@@ -244,7 +245,7 @@ export class FloorMaterialService {
     if (input.toOperatorId === run.operatorId && (!input.toShiftId || input.toShiftId === run.shiftId)) throw new DomainError('The incoming operator or shift is another than the one running it now', 422);
     const toOperatorId = await this.floor.operatorOf(ctx, view.plantId, input.toOperatorId, { machineId: run.machineId, operation: op.operation }) as string;
     const toShiftId = input.toShiftId ? await this.floor.shiftOf(ctx, view.plantId, input.toShiftId) : run.shiftId;
-    const store = (view.mr?.lines ?? []).filter((l) => l.stepSeq === seq && !l.atFloor);
+    const store = (view.mr?.lines ?? []).filter((l) => l.stepSeqs.includes(seq) && !l.atFloor);
     const given = new Map((Array.isArray(input.counts) ? input.counts : []).filter((c) => c?.mrLineId).map((c) => [String(c.mrLineId), c.counted]));
     for (const k of given.keys()) if (!store.some((l) => l.id === k)) throw new DomainError(`A count given is not one of ${op.label}'s store material`, 422);
     const units = await unitsOf(ctx);
@@ -263,6 +264,8 @@ export class FloorMaterialService {
       meterReading: textOf(input.meterReading, 'The meter reading', 60), note: textOf(input.note, 'The note'), counts, status: differs ? 'open' : 'matched', createdBy: ctx.userId,
     }).returning({ id: workOrderHandovers.id });
     await ctx.tx.update(workOrderRuns).set({ operatorId: toOperatorId, shiftId: toShiftId }).where(eq(workOrderRuns.id, run.id));
+    // The time from now on is the incoming operator's
+    if ((run.phase === 'make_ready' || run.phase === 'production') && toOperatorId !== run.operatorId) { await this.floor.closePhase(ctx, run.id); await this.floor.openPhase(ctx, run.id, run.phase, toOperatorId); }
     const words = counts.filter((c) => c.counted !== c.system).map((c) => `${c.itemName} ${c.counted} counted, ${c.system} in the system`);
     await this.audit.record(ctx, { docType: WORK_ORDER, docId: woId, action: 'update', changes: [{ field: `operation ${seq} handover`, from: null, to: differs ? `difference: ${words.join('; ')}` : 'counts match' }], reason: `Shift handover ${h.id.slice(0, 8)}` });
     return this.floor.console(ctx, woId, seq);
