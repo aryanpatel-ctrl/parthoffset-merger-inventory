@@ -51,6 +51,8 @@ const Note = ({ color = "gray", icon, children, ...rest }) => (
 );
 
 const CATS = ["good", "sorting", "scrap"];
+// What goes into Production: scrap never does
+const RUNS = ["good", "sorting"];
 const CAT_COLOR = { good: "green", sorting: "orange", scrap: "gray", waste: "red" };
 const clock = (s) => `${Math.floor(s / 3600) ? `${Math.floor(s / 3600)}:` : ""}${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 /** The time of this step, going on by itself between two reads of the page */
@@ -65,9 +67,9 @@ function Timer({ seconds, at, goes, label }) {
   );
 }
 /** Good, Sorting and Scrap side by side */
-const Cats = ({ w, of, unit }) => (
+const Cats = ({ w, of, unit, only = CATS }) => (
   <Flex gap={2} justify="center" data-testid="op-cats">
-    {CATS.map((c) => <Box key={c} flex="1" bg={`${CAT_COLOR[c]}.50`} borderWidth="1px" borderColor={`${CAT_COLOR[c]}.300`} borderRadius="lg" py={2} textAlign="center">
+    {only.map((c) => <Box key={c} flex="1" bg={`${CAT_COLOR[c]}.50`} borderWidth="1px" borderColor={`${CAT_COLOR[c]}.300`} borderRadius="lg" py={2} textAlign="center">
       <Text fontSize="md" color="gray.700">{w[c]}</Text><Text fontSize="2xl" fontWeight="bold" aria-label={`${w[c]} ${unit}`}>{n(of[c])}</Text></Box>)}
   </Flex>
 );
@@ -337,35 +339,41 @@ export default function OperatorPage() {
       return count(() => send("pause", { reason: flow.reason, ...counts() }, done));
     }
 
-    // Sheets the Make Ready uses: which, how many, and (while more sheets work follows) whether they can be used again
-    if (flow.kind === "use" && job.flow) {
+    // Make Ready stops: the sheets it used, of the good, the sorting, and (Die cutting, Pasting) each earlier process's scrap
+    if (flow.kind === "stop" && job.flow) {
       const f = job.flow;
-      const give = (again) => send("use", { category: flow.cat, quantity: Number(flow.quantity), again }, { text: w.saved });
-      if (!flow.cat) {
-        return ask(w.whichSheets, ["scrap", "sorting", "good"].filter((c) => f.left[c] > 0).map((c) => (
-          <Pick key={c} borderColor={c === f.takesFirst ? "blue.400" : "gray.300"} onClick={() => step({ cat: c, quantity: "", up: { cat: null, up: null } })} sub={`${n(f.left[c])} ${w.there}`} data-testid={`op-cat-${c}`}>{w[c]}</Pick>)));
+      const own = (k) => f.uses.reduce((t, u) => t + ((u.fromSeq || u.category) === k ? u.quantity : 0), 0);
+      const kinds = [
+        ...["good", "sorting"].map((k) => ({ key: k, name: w[k], color: CAT_COLOR[k], there: f.left[k] + own(k), may: true })),
+        ...f.scraps.map((x) => ({ key: x.seq, name: `${x.label} ${w.scrap.toLowerCase()}`, color: "gray", there: x.there + own(x.seq), may: f.canScrap })),
+      ];
+      const val = (k) => flow.used?.[k] ?? (own(k) ? String(own(k)) : "");
+      const one = kinds.find((k) => k.key === flow.part);
+      if (one) {
+        return ask(unit(job.inUnit) === "pcs" ? w.howPieces : w.howSheets, <>
+          <Pad key={one.key} value={val(one.key)} decimals={0} onChange={(v) => step({ used: { ...flow.used, [one.key]: v } })} />
+          <Big color="green" onClick={() => (Number(val(one.key)) > one.there ? setWrong(`${REFUSALS.too_many} (${w.onlyLeft}: ${n(one.there)})`) : step({ part: null, up: null }))} data-testid="op-next">{w.ok}</Big>
+        </>, `${one.name} · ${n(one.there)} ${w.there}`);
       }
-      if (flow.at === "again") {
-        return ask(w.againAsk, <>
-          <Big color={f.againDefault ? "green" : "gray"} isLoading={busy} onClick={() => give(true)} data-testid="op-again-yes">{w.againYes}</Big>
-          <Big color={f.againDefault ? "gray" : "green"} isLoading={busy} onClick={() => give(false)} data-testid="op-again-no">{w.againNo}</Big>
-        </>, `${n(flow.quantity)} ${w[flow.cat]}`);
-      }
-      const q = Number(flow.quantity) || 0;
-      return ask(w.howSheets, <>
-        <Pad key={flow.cat} value={flow.quantity || ""} decimals={0} onChange={(quantity) => step({ quantity })} />
-        <Big color="green" isDisabled={!(q > 0)} isLoading={busy} onClick={() => {
-          if (q > f.left[flow.cat]) return setWrong(`${REFUSALS.too_many} (${w.onlyLeft}: ${n(f.left[flow.cat])})`);
-          return f.canAgain ? step({ at: "again" }) : give(false);
-        }} data-testid="op-next">{w.next} →</Big>
-      </>, `${w[flow.cat]} · ${n(f.left[flow.cat])} ${w.there}`);
+      const over = kinds.some((k) => Number(val(k.key)) > k.there);
+      const runs = kinds.filter((k) => typeof k.key === "string").reduce((t, k) => t + k.there - (Number(val(k.key)) || 0), 0);
+      return ask(w.usedReady, <>
+        {kinds.map((k) => (
+          <Button key={k.key} h="68px" justifyContent="space-between" bg={`${k.color}.50`} borderWidth="2px" borderColor={`${k.color}.300`} borderRadius="xl" fontSize="xl" isDisabled={!k.may || !(k.there > 0)} onClick={() => step({ part: k.key, up: { part: null, up: null } })} data-testid={`op-stop-${k.key}`}>
+            <Box as="span" textAlign="left">{k.name}<Text as="span" display="block" fontSize="md" fontWeight="normal">{n(k.there)} {w.there}</Text></Box>
+            <Text as="span" fontSize="2xl">{k.may && k.there > 0 ? `${n(val(k.key))} ✏️` : "–"}</Text>
+          </Button>
+        ))}
+        <Text fontSize="xl" fontWeight="bold" textAlign="center" data-testid="op-runs">{w.forProduction}: {n(runs)} {unit(job.inUnit)}</Text>
+        <Big color="red" icon="⏹️" isDisabled={over || runs <= 0} isLoading={busy} onClick={() => send("make-ready-stop", { uses: kinds.filter((k) => k.may && Number(val(k.key)) > 0).map((k) => (typeof k.key === "number" ? { category: "scrap", fromSeq: k.key, quantity: Number(val(k.key)) } : { category: k.key, quantity: Number(val(k.key)) })) }, null)} data-testid="op-stop-save">{w.stopReady}</Big>
+      </>, unit(job.inUnit) === "pcs" ? w.howPieces : w.howSheets);
     }
 
     // What came out: Good, Sorting and Scrap (on pieces Good and Waste), for each sales order at Blanking; it must make what went in
     if (flow.kind === "out" && job.flow) {
       const c = job.flow.count;
       const cats = [...CATS.filter((x) => x === "good" || (x === "sorting" ? c.sorting || c.orders : c.scrap)), ...(c.waste ? ["waste"] : [])];
-      const parts = c.orders ? c.orders.map((o) => ({ key: o.id, must: o.must, name: `${o.sob} · ${o.product}`, starts: { good: o.good, sorting: o.sorting } })) : [{ key: "all", must: c.must, name: null, starts: { scrap: c.scrap ? job.flow.uses.filter((u) => u.again).reduce((t, u) => t + u.quantity, 0) : 0 } }];
+      const parts = c.orders ? c.orders.map((o) => ({ key: o.id, must: o.must, name: `${o.sob} · ${o.product}`, starts: { good: o.good, sorting: o.sorting } })) : [{ key: "all", must: c.must, name: null, starts: {} }];
       const val = (p, x) => flow.out?.[p.key]?.[x] ?? (p.starts[x] ? String(p.starts[x]) : "");
       const total = (p) => cats.reduce((t, x) => t + (Number(val(p, x)) || 0), 0);
       const store = job.materials.filter((m) => m.store && !m.auto && m.left > 0);
@@ -469,7 +477,7 @@ export default function OperatorPage() {
 
   // ---------------------------------------------------------------- the job
   const help = <Big color="orange" variant="outline" bg="white" icon="🆘" onClick={() => open("help")} data-testid="op-help">{w.help}</Big>;
-  const got = job.flow && <Box><Text fontSize="lg" textAlign="center" mb={1}>{w.got}: {n(job.flow.opening.total)} {unit(job.inUnit)}</Text><Cats w={w} of={job.flow.opening} unit={unit(job.inUnit)} /></Box>;
+  const got = job.flow && <Box><Text fontSize="lg" textAlign="center" mb={1}>{w.got}: {n(job.flow.opening.total)} {unit(job.inUnit)}</Text><Cats w={w} of={job.flow.opening} unit={unit(job.inUnit)} only={RUNS} /></Box>;
   /** Make Ready: its time, the sheets it uses, its plate or die, its first sheet, and Stop once they are right */
   const makeReady = () => {
     const f = job.flow;
@@ -477,21 +485,15 @@ export default function OperatorPage() {
     return (
       <>
         <Timer label={w.readyRuns} seconds={f.seconds.makeReady} at={page.at} goes />
-        <Cats w={w} of={f.left} unit={unit(job.inUnit)} />
-        {f.uses.map((u) => (
-          <Flex key={u.id} {...line} data-testid="op-used">
-            <Text>{w[u.category]} {n(u.quantity)}<Text as="span" color="gray.600" fontSize="md">{`  ·  ${u.again ? w.again2 : w.waste}`}</Text></Text>
-            <Button size="md" variant="outline" isDisabled={busy} onClick={() => send("unuse", { id: u.id }, null)} data-testid="op-unuse">{w.takeOff}</Button>
-          </Flex>
-        ))}
-        {f.left.total > 0 && <Big color="blue" variant="outline" bg="white" icon="➕" onClick={() => open("use")} data-testid="op-use-sheets">{f.uses.length ? w.useMore : w.useSheets}</Big>}
+        <Cats w={w} of={f.left} unit={unit(job.inUnit)} only={RUNS} />
+        {f.scraps.some((x) => x.there > 0) && <Text fontSize="lg" textAlign="center" color="gray.700" data-testid="op-scraps">{w.scrap}: {f.scraps.filter((x) => x.there > 0).map((x) => `${x.label} ${n(x.there)}`).join(" · ")}</Text>}
         {f.toolsNeeded && (f.toolsOk ? <Note color="green" py={2}>✓ {toolNames(job.tools)} {w.ok}</Note>
           : <Flex {...line} direction="column" gap={2}><Text fontWeight="bold">{w.checkTool} {toolNames(job.tools, true)}</Text>
             <Flex gap={2} w="100%"><Big color="green" icon="✓" isLoading={busy} onClick={() => send("tools-ok", {}, null)} data-testid="op-tool-ok">{w.ok}</Big><Big color="red" icon="✕" onClick={() => open("tool")} data-testid="op-tool-bad">{w.notOk}</Big></Flex></Flex>)}
         {f.firstSheet === "wait_qc" ? <Note color="blue" icon="⏳" data-testid="op-wait-qc">{w.sheetWaits}</Note>
           : f.firstSheet === "approved" ? <Note color="green" py={2}>✓ {w.sheetOk}</Note>
             : job.firstSheet && <Big color="green" variant="outline" bg="white" icon="🔍" onClick={() => open("first")} data-testid="op-first">{job.firstSheet.failedBefore ? w.checkAgain : w.firstTitle}</Big>}
-        <Big color="red" icon="⏹️" minH="96px" isDisabled={!!f.stopWhy || f.firstSheet === "wait_qc"} isLoading={busy} onClick={() => send("make-ready-stop", {}, null)} data-testid="op-ready-stop">{w.stopReady}</Big>
+        <Big color="red" icon="⏹️" minH="96px" isDisabled={!!f.stopWhy || f.firstSheet === "wait_qc"} isLoading={busy} onClick={() => open("stop")} data-testid="op-ready-stop">{w.stopReady}</Big>
         <Big color="yellow" icon="⏸️" onClick={() => open("pause")} data-testid="op-pause">{w.pause}</Big>
         {help}
       </>
@@ -522,7 +524,7 @@ export default function OperatorPage() {
           <Note color="green" icon="✅" data-testid="op-ready-done">{w.readyDone}
             <Text fontSize="lg" fontWeight="normal">{clock(job.flow.seconds.makeReady)} · {n(job.flow.usedTotal)} {unit(job.inUnit)}</Text></Note>
           <Text fontSize="lg" textAlign="center">{w.forProduction}</Text>
-          <Cats w={w} of={job.flow.left} unit={unit(job.inUnit)} />
+          <Cats w={w} of={job.flow.left} unit={unit(job.inUnit)} only={RUNS} />
           <Big color="green" icon="▶️" minH="110px" fontSize="3xl" isLoading={busy} onClick={() => send("production-start", {}, { text: w.started })} data-testid="op-production">{w.startProd}</Big>
           {help}
         </>}

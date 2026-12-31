@@ -12,7 +12,8 @@ import { openJobWorkOf } from './shop-floor-reads';
 import { EntryInput, ShopFloorService } from './shop-floor.service';
 import { ISSUING, WorkOrderService } from './work-order.service';
 
-export interface UseInput { category?: unknown; quantity?: unknown; again?: unknown }
+/** Sheets a Make Ready used: of which category; scrap: of which process before it (its seq) */
+export interface UseInput { category?: unknown; quantity?: unknown; fromSeq?: unknown }
 export interface CountedInput {
   scanId?: unknown; good?: unknown; sorting?: unknown; scrap?: unknown; waste?: unknown; note?: unknown; materials?: EntryInput['materials'];
   /** Blanking: each sales order's pieces (its waste is what is missing of its UPS) */
@@ -63,17 +64,26 @@ export class SheetFlowService {
     await this.audit.record(ctx, { docType: WORK_ORDER, docId: woId, action: 'update', changes: [{ field: `operation ${seq}`, from, to }], reason });
   }
 
-  /** Sheets the Make Ready used, of what there is: thrown away, or kept to use again (then they are Scrap) */
+  /** Sheets the Make Ready used, thrown away: of its own Good or Sorting, or an earlier process's scrap where it may (owner 2026-12-31) */
   async use(ctx: Ctx, woId: string, seq: number, input: UseInput) {
     const { c, flow, run } = await this.at(ctx, woId, seq, 'make_ready', 'sheets are used in its Make Ready');
     const category = (input.category ? CATEGORIES.find((x) => x === input.category) : flow.takesFirst) as Category | undefined;
     if (!category) throw new DomainError('Which sheets: Good, Sorting or Scrap?', 422);
     const quantity = wholeOf(input.quantity, 'The sheets used');
     if (quantity <= 0) throw new DomainError('How many sheets were used?', 422);
+    const fromSeq = category !== 'scrap' ? null : input.fromSeq === undefined || input.fromSeq === null || input.fromSeq === '' ? (input.category ? null : flow.scrapFirst) : Number(input.fromSeq);
+    if (category === 'scrap') {
+      if (!flow.canScrap) throw new DomainError(`${c.op.label} can't use scrap: only the Make Ready of Die-cut and Pasting uses it`, 409);
+      const s = flow.scraps.find((x) => x.seq === fromSeq);
+      if (!s) throw new DomainError('Which process\'s scrap?', 422);
+      if (quantity > s.there) throw new DomainError(`Only ${s.there} ${s.label} scrap ${flow.unit} ${s.there === 1 ? 'is' : 'are'} there (${quantity} given)`, 422);
+      await ctx.tx.insert(workOrderMakeReadyUses).values({ tenantId: ctx.tenantId, runId: run.id, category, quantity, fromSeq: s.seq, createdBy: ctx.userId });
+      await this.noted(ctx, woId, seq, null, `Make Ready used ${quantity} ${s.label} scrap`, c.op.label);
+      return this.floor.console(ctx, woId, seq);
+    }
     if (quantity > flow.left[category]) throw new DomainError(`Only ${flow.left[category]} ${CATEGORY_WORDS[category]} ${flow.unit} ${flow.left[category] === 1 ? 'is' : 'are'} there (${quantity} given)`, 422);
-    const again = flow.canAgain && (input.again === undefined || input.again === null ? flow.againDefault : input.again === true);
-    await ctx.tx.insert(workOrderMakeReadyUses).values({ tenantId: ctx.tenantId, runId: run.id, category, quantity, again, createdBy: ctx.userId });
-    await this.noted(ctx, woId, seq, null, `Make Ready used ${quantity} ${CATEGORY_WORDS[category]}`, `${c.op.label}: ${again ? 'kept to use again' : 'waste'}`);
+    await ctx.tx.insert(workOrderMakeReadyUses).values({ tenantId: ctx.tenantId, runId: run.id, category, quantity, createdBy: ctx.userId });
+    await this.noted(ctx, woId, seq, null, `Make Ready used ${quantity} ${CATEGORY_WORDS[category]}`, c.op.label);
     return this.floor.console(ctx, woId, seq);
   }
 
@@ -82,7 +92,6 @@ export class SheetFlowService {
     const { flow, run } = await this.at(ctx, woId, seq, 'make_ready', 'its Make Ready is stopped');
     const u = flow.uses.find((x) => x.id === id);
     if (!u) throw new DomainError('Those sheets are not on this Make Ready', 404);
-    if (u.again && flow.left.scrap < u.quantity) throw new DomainError('They were used again since: take that off first', 409);
     await ctx.tx.delete(workOrderMakeReadyUses).where(and(eq(workOrderMakeReadyUses.id, id), eq(workOrderMakeReadyUses.runId, run.id)));
     await this.noted(ctx, woId, seq, `Make Ready used ${u.quantity} ${CATEGORY_WORDS[u.category]}`, 'taken off', 'Given wrong');
     return this.floor.console(ctx, woId, seq);
@@ -107,7 +116,14 @@ export class SheetFlowService {
     return this.floor.console(ctx, woId, seq);
   }
 
-  async stopMakeReady(ctx: Ctx, woId: string, seq: number) {
+  /** Stopped, with the sheets it used when they are given (owner 2026-12-31: asked at the stop): they are then all it used */
+  async stopMakeReady(ctx: Ctx, woId: string, seq: number, input: { uses?: unknown } = {}) {
+    if (Array.isArray(input.uses)) {
+      const at = await this.at(ctx, woId, seq, 'make_ready', 'its Make Ready is stopped');
+      if (at.flow.stopMakeReadyWhy) throw new DomainError(`${at.c.op.label}: ${at.flow.stopMakeReadyWhy}`, 409);
+      await ctx.tx.delete(workOrderMakeReadyUses).where(eq(workOrderMakeReadyUses.runId, at.run.id));
+      for (const u of input.uses as UseInput[]) if (wholeOf(u?.quantity, 'The sheets used') > 0) await this.use(ctx, woId, seq, { category: u.category ?? 'none', quantity: u.quantity, fromSeq: u.fromSeq });
+    }
     const { c, flow, run } = await this.at(ctx, woId, seq, 'make_ready', 'its Make Ready is stopped');
     if (flow.stopMakeReadyWhy) throw new DomainError(`${c.op.label}: ${flow.stopMakeReadyWhy}`, 409);
     if (!(flow.left.total > 0)) throw new DomainError(`The Make Ready used every one of the ${flow.unit}: nothing is left for Production`, 409);
@@ -180,7 +196,7 @@ export class SheetFlowService {
     let first: { id: string; entryNo: number } | null = null;
     for (const [i, r] of rows.entries()) {
       const [out] = await ctx.tx.insert(workOrderOutputs).values({
-        tenantId: ctx.tenantId, runId: run.id, woId, seq, entryNo: n + 1 + i, goodQty: r.good, sortingQty: r.sorting, scrapQty: r.scrap, wasteQty: r.waste, orderId: r.orderId,
+        tenantId: ctx.tenantId, runId: run.id, woId, seq, entryNo: n + 1 + i, goodQty: r.good, sortingQty: r.sorting, scrapQty: r.scrap, wasteQty: r.waste, orderId: r.orderId, sortingQc: r.sorting > 0 && !r.orderId && run.qcLots,
         wasteReasonId: r.waste > 0 ? await waste(r.waste > r.setup ? 'PROCESS' : 'MAKE_READY') : null, inputQty: String(r.input), operatorId: run.operatorId, shiftId: run.shiftId, note,
         scanId: scanId ? (i ? `${scanId}.${i}` : scanId) : null, createdBy: ctx.userId,
       }).returning({ id: workOrderOutputs.id });

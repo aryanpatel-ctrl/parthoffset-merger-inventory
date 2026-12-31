@@ -40,10 +40,13 @@ export class FloorReportService {
         (select max(x.created_at) from work_order_outputs x where x.run_id = r.id and x.cancelled_at is null) as counted_at,
         coalesce((select sum(u.quantity) from work_order_make_ready_uses u where u.run_id = r.id), 0)::int as setup,
         coalesce((select sum(u.quantity) from work_order_make_ready_uses u where u.run_id = r.id and u.again), 0)::int as kept,
-        coalesce(x.input, 0) as input, coalesce(x.good, 0)::int as good, coalesce(x.sorting, 0)::int as sorting, coalesce(x.scrap, 0)::int as scrap, coalesce(x.waste, 0)::int as waste
+        coalesce(x.input, 0) as input, (coalesce(x.good, 0) - q.scrap)::int as good, (coalesce(x.sorting, 0) - s.rejected)::int as sorting, (coalesce(x.scrap, 0) + q.scrap + s.rejected)::int as scrap, coalesce(x.waste, 0)::int as waste
       from work_order_runs r join documents d on d.id = r.wo_id join work_orders w on w.id = r.wo_id join work_order_operations o on o.wo_id = r.wo_id and o.seq = r.seq
       left join machines m on m.id = r.machine_id left join floor_people p on p.id = r.operator_id
       left join lateral (select sum(input_qty) as input, sum(good_qty) as good, sum(sorting_qty) as sorting, sum(scrap_qty) as scrap, sum(waste_qty) as waste from work_order_outputs where run_id = r.id and cancelled_at is null) x on true
+      -- What QC rejected of them is scrap (owner 2026-12-31)
+      cross join lateral (select coalesce(sum(scrap_qty), 0) as scrap from work_order_qc_decisions where run_id = r.id and cancelled_at is null) q
+      cross join lateral (select coalesce(sum(sorting_rejected_qty), 0) as rejected from work_order_inspections where run_id = r.id and cancelled_at is null) s
       where ${where} order by r.started_at, r.seq`)).rows;
     if (!rows.length) return { runs: [], pauses: [] };
     const ids = rows.map((r) => r.id);

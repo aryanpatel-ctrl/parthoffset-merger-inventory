@@ -12,9 +12,9 @@ export const WORDS = {
   machineDown: "Machine is being repaired. Please wait", toolWait: "Wait for the plate / die", ready: "Ready. Press Start again", countLater: "You will need to write the count again. Supervisor has been told",
   asked: "Material asked. Please wait", approved: "Material approved. Take it from the store", rejected: "Material not approved", given: "Material has come",
   // Make Ready, Production and the count (owner 2026-12-28)
-  startReady: "Start Make Ready", readyRuns: "Make Ready", useSheets: "Use sheets", useMore: "Use more sheets", usedReady: "Used in Make Ready", whichSheets: "Which sheets?", howSheets: "How many sheets?", there: "there",
-  againAsk: "Can these sheets be used again?", againYes: "Yes, use again (Scrap)", againNo: "No, waste", again2: "use again", takeOff: "Take off", checkTool: "Check", stopReady: "Stop Make Ready", readyDone: "Make Ready done",
-  forProduction: "Left for Production", startProd: "Start Production", prodRuns: "Production", stopProd: "Stop Production", cameOut: "What came out?", good: "Good", sorting: "Sorting", scrap: "Scrap", waste: "Waste",
+  startReady: "Start Make Ready", readyRuns: "Make Ready", usedReady: "Used in Make Ready", howSheets: "How many sheets?", howPieces: "How many pieces?", there: "there",
+  checkTool: "Check", stopReady: "Stop Make Ready", readyDone: "Make Ready done",
+  forProduction: "For Production", startProd: "Start Production", prodRuns: "Production", stopProd: "Stop Production", cameOut: "What came out?", good: "Good", sorting: "Sorting", scrap: "Scrap", waste: "Waste",
   got: "Received", totalOf: "Total", missing: "more to count", tooMany: "too many", orders: "sales orders", min: "min", sheetOk: "First sheet OK", sheetWaits: "QC is checking the first sheet",
   badLink: "This link is closed. Ask the supervisor for a new one", noNet: "No internet. Press again", planned: "Given", onlyLeft: "Only this many left", total: "Total",
 };

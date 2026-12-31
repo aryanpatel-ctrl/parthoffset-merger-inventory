@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Box, Checkbox, FormControl, HStack, Select, SimpleGrid, Table, Tag, Tbody, Td, Text, Th, Thead, Tooltip, Tr } from "@chakra-ui/react";
+import { Box, FormControl, Select, SimpleGrid, Table, Tag, Tbody, Td, Text, Th, Thead, Tooltip, Tr } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import CustomFormLabel from "../../../shared/components/forms/CustomFormLabel";
 import CustomInput from "../../../shared/components/forms/CustomInput";
@@ -27,10 +27,11 @@ function Clock({ seconds, goes }) {
 }
 
 /** Where its sheets are: received, used by the Make Ready, left, counted; both times; its Make Ready's sheets and checks */
-export default function SheetFlow({ c, woId, seq, may, asked, onAsk, onChange, busy, act }) {
+export default function SheetFlow({ c, woId, seq, asked, onAsk, onChange }) {
   const { hasPermission } = usePermission();
   const f = c.flow;
-  const [use, setUse] = useState({ category: "", quantity: "", again: false });
+  // The sheets its Make Ready used, asked as it stops: good, sorting, and the scrap of each process before it by its step
+  const [used, setUsed] = useState({});
   const [out, setOut] = useState({});
   const [uses, setUses] = useState({});
   const [scanId, setScanId] = useState("");
@@ -38,11 +39,11 @@ export default function SheetFlow({ c, woId, seq, may, asked, onAsk, onChange, b
   const setUp = asked;
   useEffect(() => {
     if (!f || !setUp) return;
-    if (setUp === "use") setUse({ category: f.takesFirst, quantity: "", again: f.againDefault });
+    if (setUp === "stop") setUsed(f.uses.reduce((all, u) => { const k = u.fromSeq || u.category; return { ...all, [k]: String(Number(all[k] || 0) + u.quantity) }; }, {}));
     if (setUp === "count") {
       setScanId(scan());
       setUses({});
-      setOut(f.count.orders ? Object.fromEntries(f.count.orders.map((o) => [o.orderId, { good: String(o.good), sorting: String(o.sorting), waste: "" }])) : { all: { good: "", sorting: "", scrap: f.kept ? String(f.kept) : "", waste: "" } });
+      setOut(f.count.orders ? Object.fromEntries(f.count.orders.map((o) => [o.orderId, { good: String(o.good), sorting: String(o.sorting), waste: "" }])) : { all: { good: "", sorting: "", scrap: "", waste: "" } });
     }
     if (setUp === "sorting") { const first = f.sorting.find((s) => s.good === null); setSort({ orderId: first?.orderId || "", good: "", reason: "" }); }
   }, [setUp]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -61,7 +62,17 @@ export default function SheetFlow({ c, woId, seq, may, asked, onAsk, onChange, b
     onAsk(null);
     if (res?.data) onChange(res.data);
   };
-  const takeOff = async (u) => { const res = await act(() => apiClient.post(`/shop-floor/${woId}/${seq}/make-ready/uses/${idOf(u)}/remove`, {}), "Taken off", "Not taken off"); if (res?.data) onChange(res.data); };
+  // What each kind has for this setup: its own uses so far are given again here
+  const back = (k) => f.uses.reduce((t, u) => t + ((u.fromSeq || u.category) === k ? u.quantity : 0), 0);
+  const kinds = [
+    ...["good", "sorting"].map((k) => ({ key: k, name: WORDS[k], there: f.left[k] + back(k), may: true })),
+    ...(f.scraps || []).map((x) => ({ key: x.seq, name: `${x.label} scrap`, there: x.there + back(x.seq), may: f.canScrap })),
+  ];
+  const usedOf = (k) => Number(used[k]) || 0;
+  const runs = kinds.filter((k) => k.key === "good" || k.key === "sorting").reduce((t, k) => t + k.there - usedOf(k.key), 0);
+  // What QC left of the count, once it checked all of it: its rejects are this process's scrap
+  const qcDone = done && c.qc?.lotsChecked && c.qc.lots.length > 0 && c.qc.lots.every((l) => !(l.pending > 0) && !(l.sortingPending > 0) && !(l.held > 0) && !(l.rework > 0) && !(l.rejected > 0));
+  const qcOf = (k) => c.qc.lots.reduce((t, l) => t + (l[k] || 0), 0);
   const share = (m) => String(Math.max(0, Math.min(Math.round(((m.planned * f.opening.total) / (op.inQty || 1)) * 10 ** m.decimals) / 10 ** m.decimals, m.left)));
   const row = (name, of, extra = null, testId = undefined) => (
     <Tr data-testid={testId}><Td {...td}>{name}</Td>{CATS.map((k) => <Td key={k} {...td}>{of[k] === null || of[k] === undefined ? "-" : n(of[k])}</Td>)}<Td {...td}>{of.waste === undefined ? "-" : n(of.waste)}</Td><Td {...td}>{n(of.total)}{extra}</Td></Tr>
@@ -83,24 +94,33 @@ export default function SheetFlow({ c, woId, seq, may, asked, onAsk, onChange, b
       <Text fontSize="sm" fontWeight="bold" mb={1}>{`Count (${f.unit})`}</Text>
       <Box overflowX="auto">
         <Table size="sm" style={{ width: "100%" }} data-testid="op-flow-table">
-          <Thead><Tr><Th {...th}></Th><Th {...th}>Good</Th><Th {...th}>Sorting</Th><Th {...th}>Scrap (use again)</Th><Th {...th}>Waste</Th><Th {...th}>Total</Th></Tr></Thead>
+          <Thead><Tr><Th {...th}></Th><Th {...th}>Good</Th><Th {...th}>Sorting</Th><Th {...th}>Scrap</Th><Th {...th}>Waste</Th><Th {...th}>Total</Th></Tr></Thead>
           <Tbody>
             {row("Received", f.opening, null, "op-flow-opening")}
             {f.uses.map((u) => (
               <Tr key={idOf(u)} data-testid="op-flow-use">
-                <Td {...td}>Make Ready used</Td>{CATS.map((k) => <Td key={k} {...td}>{k === u.category ? `-${n(u.quantity)}` : u.again && k === "scrap" ? `+${n(u.quantity)}` : "-"}</Td>)}
-                <Td {...td}>{u.again ? "-" : n(u.quantity)}</Td>
-                <Td {...td}><HStack spacing={2}><Text as="span">{u.again ? "Kept to use again" : "Waste"}</Text>{f.phase === "make_ready" && may && <CustomButton designType={3} onClick={() => takeOff(u)} isLoading={busy} style={btn} data-testid="op-flow-unuse">Take off</CustomButton>}</HStack></Td>
+                <Td {...td}>{u.from ? `Make Ready used: ${u.from} scrap` : "Make Ready used"}</Td>{CATS.map((k) => <Td key={k} {...td}>{k === u.category ? `-${n(u.quantity)}` : u.again && k === "scrap" ? `+${n(u.quantity)}` : "-"}</Td>)}
+                <Td {...td}>{u.again || u.fromSeq ? "-" : n(u.quantity)}</Td>
+                <Td {...td}>{u.again ? "Kept to use again" : "Used"}</Td>
               </Tr>
             ))}
-            {f.uses.length > 0 && row("Left for Production", f.left, null, "op-flow-left")}
+            {(f.uses.length > 0 || f.phase === "ready") && row("Goes to Production", f.left, null, "op-flow-left")}
             {done && op.inUnit === op.outUnit && row("Came out", { good: sum("good"), sorting: f.count.sorting ? sum("sorting") : null, scrap: f.count.scrap ? sum("scrap") : null, waste: sum("waste"), total: sum("good") + sum("sorting") + sum("scrap") + sum("waste") }, null, "op-flow-out")}
+            {qcDone && op.inUnit === op.outUnit && f.count.sorting && row("After QC", { good: qcOf("accepted"), sorting: sum("sorting") - qcOf("sortingRejected"), scrap: sum("scrap") + qcOf("scrapped") + qcOf("sortingRejected"), waste: sum("waste"), total: sum("good") + sum("sorting") + sum("scrap") + sum("waste") }, null, "op-flow-qc")}
           </Tbody>
         </Table>
       </Box>
-      {f.phase === "make_ready" && c.run?.status !== "paused" && f.left.total > 0 && (
-        <Box mt={2}><Tooltip label="You do not have the right to run the shop floor (workOrder_floor)" isDisabled={may} shouldWrapChildren hasArrow>
-          <CustomButton onClick={() => onAsk("use")} isDisabled={!may} style={btn} data-testid="op-flow-use-add">{`Use ${f.uses.length ? "more " : ""}${what}`}</CustomButton></Tooltip></Box>
+      {/* The scrap of the processes before it, each its own; only Die-cut and Pasting use it, in their Make Ready */}
+      {f.makeReadyNeeded && (f.scraps || []).length > 0 && (
+        <>
+          <Text fontSize="sm" fontWeight="bold" mt={4} mb={1}>{`Scrap of earlier processes (${f.unit})`}</Text>
+          <Box overflowX="auto">
+            <Table size="sm" style={{ width: "100%" }} data-testid="op-scrap-table">
+              <Thead><Tr><Th {...th}>Process</Th><Th {...th}>Scrap</Th><Th {...th}>Still there</Th><Th {...th}>For this Make Ready</Th></Tr></Thead>
+              <Tbody>{f.scraps.map((x) => <Tr key={x.seq} data-testid={`op-scrap-${x.seq}`}><Td {...td}>{x.label}</Td><Td {...td}>{n(x.made)}</Td><Td {...td}>{n(x.there)}</Td><Td {...td}>{f.canScrap ? "Can be used" : "Shown only"}</Td></Tr>)}</Tbody>
+            </Table>
+          </Box>
+        </>
       )}
 
       {/* At Blanking each sales order's own pieces, and its Sorting ones checked before it goes on */}
@@ -127,21 +147,26 @@ export default function SheetFlow({ c, woId, seq, may, asked, onAsk, onChange, b
       )}
 
       <ReasonDialog
-        isOpen={asked === "use"}
-        title={`Used in Make Ready: ${op.seq} ${op.label}`}
-        confirmLabel="Use" colorScheme="blue" minLength={0} placeholder="Note (optional)"
-        validate={() => (!(Number(use.quantity) > 0) ? `How many ${what} were used?` : Number(use.quantity) > f.left[use.category] ? `Only ${n(f.left[use.category])} ${WORDS[use.category]} are there` : "")}
+        isOpen={asked === "stop"}
+        title={`Stop Make Ready: ${op.seq} ${op.label}`}
+        confirmLabel="Stop Make Ready" colorScheme="blue" minLength={0} hideReason
+        validate={() => {
+          const off = kinds.find((k) => usedOf(k.key) > k.there || usedOf(k.key) < 0 || !Number.isInteger(usedOf(k.key)));
+          return off ? (usedOf(off.key) > off.there ? `Only ${n(off.there)} ${off.name} are there` : `${off.name}: a whole number, 0 or more`) : runs <= 0 ? "Nothing is left for Production" : "";
+        }}
         onClose={() => onAsk(null)}
-        onConfirm={() => post("make-ready/uses", { category: use.category, quantity: Number(use.quantity), again: f.canAgain && use.again })}
+        onConfirm={() => post("make-ready/stop", { uses: kinds.filter((k) => usedOf(k.key) > 0).map((k) => (typeof k.key === "number" ? { category: "scrap", fromSeq: k.key, quantity: usedOf(k.key) } : { category: k.key, quantity: usedOf(k.key) })) })}
       >
-        <SimpleGrid columns={2} spacing={2} mb={2}>
-          <FormControl><CustomFormLabel>{`Which ${what}`}</CustomFormLabel>
-            <Select {...select} value={use.category} onChange={(e) => setUse((x) => ({ ...x, category: e.target.value }))} aria-label={`Which ${what}`} data-testid="use-category">
-              {["scrap", "sorting", "good"].filter((k) => f.left[k] > 0).map((k) => <option key={k} value={k}>{`${WORDS[k]} (${n(f.left[k])} there)`}</option>)}
-            </Select></FormControl>
-          <FormControl><CustomFormLabel>Used</CustomFormLabel><CustomInput type="number" min={0} value={use.quantity} onChange={(e) => setUse((x) => ({ ...x, quantity: e.target.value }))} aria-label="Used" data-testid="use-quantity" /></FormControl>
-        </SimpleGrid>
-        {f.canAgain && <Checkbox size="sm" mb={2} isChecked={use.again} onChange={(e) => setUse((x) => ({ ...x, again: e.target.checked }))} data-testid="use-again">Can be used again (kept as Scrap); else waste</Checkbox>}
+        <Table size="sm" mb={2} data-testid="stop-table">
+          <Thead><Tr><Th {...th}>{`Which ${what}`}</Th><Th {...th}>There</Th><Th {...th}>Used in Make Ready</Th></Tr></Thead>
+          <Tbody>
+            {kinds.map((k) => (
+              <Tr key={k.key}><Td {...td}>{k.name}</Td><Td {...td}>{n(k.there)}</Td>
+                <Td {...td}>{k.may ? <CustomInput type="number" min={0} value={used[k.key] ?? ""} isDisabled={!(k.there > 0)} onChange={(e) => setUsed((x) => ({ ...x, [k.key]: e.target.value }))} aria-label={`${k.name} used`} data-testid={`stop-${k.key}`} /> : "Shown only"}</Td></Tr>
+            ))}
+            <Tr><Td {...td} fontWeight="bold">Goes to Production</Td><Td {...td} colSpan={2} fontWeight="bold" data-testid="stop-runs">{`${n(runs)} ${f.unit}`}</Td></Tr>
+          </Tbody>
+        </Table>
       </ReasonDialog>
 
       <ReasonDialog

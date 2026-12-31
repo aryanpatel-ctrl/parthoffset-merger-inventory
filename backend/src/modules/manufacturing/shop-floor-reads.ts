@@ -24,6 +24,8 @@ export interface RunSummary {
   /** Make Ready, Production … (owner 2026-12-28); null: a run from before, or at a job worker */
   phase: RunPhase | null; toolsOkAt: Date | null;
   sorting: number; scrap: number;
+  /** Scrap stays with the process that made it (owner 2026-12-31); false: a run from before, which took it with its input */
+  scrapApart: boolean;
 }
 
 /** What an operation reads once its operator finished it on the phone and QC still checks its output */
@@ -33,11 +35,11 @@ export const WITH_QC = 'With QC';
 export const REJECTED = 'Rejected';
 
 /** An operation as its QC figures are asked: its run, its good count, and what comes after it */
-export interface QcOp { seq: number; operation: string; runId: string | null; good: number; /** Something comes after it */ next: boolean; /** The step that makes pieces comes after it */ piecesNext: boolean }
+export interface QcOp { seq: number; operation: string; runId: string | null; good: number; /** Something comes after it */ next: boolean; /** The step that makes pieces comes after it */ piecesNext: boolean; /** The one after it ran before 2026-12-31: it took the scrap with its input */ scrapGoes: boolean }
 export const qcOpsOf = (woId: string, ops: { seq: number; operation: string; after: number[]; inUnit: string; outUnit: string }[], runs: Map<string, RunSummary>): QcOp[] => ops.map((o) => {
   const next = ops.filter((x) => x.after.includes(o.seq));
   const run = runs.get(runKey(woId, o.seq));
-  return { seq: o.seq, operation: o.operation, runId: run?.id ?? null, good: run?.good ?? 0, next: next.length > 0, piecesNext: next.some(makesPieces) };
+  return { seq: o.seq, operation: o.operation, runId: run?.id ?? null, good: run?.good ?? 0, next: next.length > 0, piecesNext: next.some(makesPieces), scrapGoes: next.some((x) => runs.get(runKey(woId, x.seq))?.scrapApart === false) };
 });
 
 /** What an operation gives on, as Good, Sorting and Scrap, and to each sales order once they go by themselves */
@@ -74,7 +76,7 @@ export const runsOf = async (ctx: Ctx, woIds: string[]): Promise<Map<string, Run
   const rows = await ctx.tx.select({
     id: workOrderRuns.id, woId: workOrderRuns.woId, seq: workOrderRuns.seq, status: workOrderRuns.status, way: workOrderRuns.way, machineId: workOrderRuns.machineId, machineName: machines.name,
     operatorId: workOrderRuns.operatorId, operatorName: floorPeople.name, shiftId: workOrderRuns.shiftId, shiftName: shifts.name, wayReason: workOrderRuns.wayReason,
-    startedAt: workOrderRuns.startedAt, finishedAt: workOrderRuns.finishedAt, shortNote: workOrderRuns.shortNote, countDue: workOrderRuns.countDue, operatorDoneAt: workOrderRuns.operatorDoneAt, phase: workOrderRuns.phase, toolsOkAt: workOrderRuns.toolsOkAt,
+    startedAt: workOrderRuns.startedAt, finishedAt: workOrderRuns.finishedAt, shortNote: workOrderRuns.shortNote, countDue: workOrderRuns.countDue, operatorDoneAt: workOrderRuns.operatorDoneAt, phase: workOrderRuns.phase, toolsOkAt: workOrderRuns.toolsOkAt, scrapApart: workOrderRuns.scrapApart,
     shortReasonLabel: sql<string | null>`(select r.label from reasons r where r.id = ${qualified(workOrderRuns.shortReasonId)})`,
   }).from(workOrderRuns).leftJoin(floorPeople, eq(floorPeople.id, workOrderRuns.operatorId)).leftJoin(machines, eq(machines.id, workOrderRuns.machineId)).leftJoin(shifts, eq(shifts.id, workOrderRuns.shiftId))
     .where(inArray(workOrderRuns.woId, woIds)).orderBy(asc(workOrderRuns.seq));

@@ -162,11 +162,12 @@ export default function ShopFloorOperation() {
     setQc({
       kind, entryNo, from: kind === "recheck" ? from || (lot.held > 0 ? "held" : "rework") : null, inspectorId: idOf((q.inspectors || []).find((p) => !p.why)) || "",
       points: Object.fromEntries((q.template?.points || []).map((p) => [p.parameter, p.numeric ? "" : "Pass"])),
-      quantity: left, accepted: String(left), held: "0", rework: "0", rejected: "0", holdReason: "", thenJobWork: !!more.thenJobWork,
+      quantity: left, accepted: String(left), held: "0", rework: "0", rejected: "0", sorting: (kind === "lot" && lot?.sortingPending) || 0, sortingRejected: "", cause: "", holdReason: "", thenJobWork: !!more.thenJobWork,
     });
   };
   // Machine down: job work asks QC of what was made first, each lot, then opens (owner 2026-12-27)
-  const lotToCheck = (from) => (jw.downtimeId && !atJobWorker ? (from?.lots || []).find((l) => l.pending > 0) : null);
+  const lotWaits = (l) => l.pending > 0 || l.sortingPending > 0;
+  const lotToCheck = (from) => (jw.downtimeId && !atJobWorker ? (from?.lots || []).find(lotWaits) : null);
   const goJobWork = (from = q) => {
     const lot = lotToCheck(from);
     if (lot) openQc("lot", lot.entryNo, null, { lots: from.lots, thenJobWork: true });
@@ -188,6 +189,8 @@ export default function ShopFloorOperation() {
     if (!lot) return 0;
     return qc.kind === "lot" ? lot.pending : qc.from === "held" ? lot.held : lot.rework;
   })();
+  // What QC rejects of a count is this process's scrap at once: its cause is asked here (owner 2026-12-31)
+  const askCause = !!qc && qc.kind !== "first_sheet" && !!q.rejectsToScrap && Number(qc.rejected) > 0;
   const qcFail = qc && (q.template?.points || []).some((p) => {
     const v = qc.points[p.parameter];
     if (p.numeric) return v !== "" && ((p.min !== null && Number(v) < p.min) || (p.max !== null && Number(v) > p.max));
@@ -227,7 +230,7 @@ export default function ShopFloorOperation() {
   const plannedOut = !!jw.planned && !run;
   const downOpen = c.downtime?.open || null;
   // A lot waits for QC and nothing more is ready to record (or it comes from a job worker): QC is the next step (owner 2026-12-25)
-  const qcLot = lotsQc ? (q.lots || []).find((l) => l.pending > 0) : null;
+  const qcLot = lotsQc ? (q.lots || []).find(lotWaits) : null;
   // The operator finished it on their phone: what is left is QC's
   const withQc = !!run?.operatorDoneAt && run.status !== "done";
   const qcNext = !!qcLot && open && (atJobWorker || withQc || !(Number(c.inputLeft) > 0));
@@ -307,7 +310,7 @@ export default function ShopFloorOperation() {
         <OperationDetails job={c.job} />
         {!plannedOut && !atJobWorker && <OperatorPhone woId={woId} seq={seq} c={c} may={may} onChange={(next) => (next ? setC(next) : load())} />}
 
-        <SheetFlow c={c} woId={woId} seq={seq} may={may} asked={ask} onAsk={setAsk} onChange={setC} busy={busy} act={act} />
+        <SheetFlow c={c} woId={woId} seq={seq} asked={ask} onAsk={setAsk} onChange={setC} />
 
         {op.after.length > 0 && (
           <>
@@ -385,7 +388,7 @@ export default function ShopFloorOperation() {
                   <Td {...td}>{e.cancelledAt ? `Cancelled: ${e.cancelReason}` : e.note || "-"}</Td>
                   <Td {...td}>
                     <HStack spacing={1}>
-                      {!e.cancelledAt && lotsQc && lotOf(e.entryNo)?.pending > 0 && (
+                      {!e.cancelledAt && lotsQc && lotOf(e.entryNo) && lotWaits(lotOf(e.entryNo)) && (
                         <Tooltip label={qcWhy} isDisabled={!qcWhy} shouldWrapChildren hasArrow>
                           <CustomButton onClick={() => openQc("lot", e.entryNo)} isDisabled={!!qcWhy} style={btn} data-testid={`op-qc-lot-${e.entryNo}`}>Inspect</CustomButton>
                         </Tooltip>
@@ -431,7 +434,7 @@ export default function ShopFloorOperation() {
                         <Td {...td}>{r.kind === "first_sheet" ? "First sheet" : r.kind === "lot" ? `Entry ${r.entryNo}` : `Entry ${r.entryNo}: ${r.fromBucket} again`}</Td>
                         <Td {...td} color={r.result === "approved" ? "green.600" : "red.600"}>{r.cancelledAt ? "Cancelled with its entry" : r.result === "approved" ? "Approved" : "Rejected"}</Td>
                         <Td {...td}>{r.kind === "first_sheet" ? "-" : n(r.accepted)}</Td><Td {...td}>{r.kind === "first_sheet" ? "-" : `${n(r.held)}${r.holdReason ? ` (${r.holdReason})` : ""}`}</Td>
-                        <Td {...td}>{r.kind === "first_sheet" ? "-" : n(r.rework)}</Td><Td {...td}>{r.kind === "first_sheet" ? "-" : n(r.rejected)}</Td>
+                        <Td {...td}>{r.kind === "first_sheet" ? "-" : n(r.rework)}</Td><Td {...td}>{r.kind === "first_sheet" ? "-" : `${n(r.rejected)}${r.sorting ? ` (sorting ${n(r.sortingRejected)} of ${n(r.sorting)})` : ""}`}</Td>
                         <Td {...td}>{(r.points || []).map((m) => `${m.parameter}: ${m.value}${m.unit ? ` ${m.unit}` : ""}${m.pass ? "" : " ✗"}`).join(", ")}</Td>
                         <Td {...td}>{r.inspectorName}</Td><Td {...td}>{`${r.templateName} v${r.templateVersion}`}</Td><Td {...td}>{r.note || "-"}</Td>
                       </Tr>
@@ -906,7 +909,7 @@ export default function ShopFloorOperation() {
       <ReasonDialog
         isOpen={!!qc}
         title={!qc ? "" : qc.kind === "first_sheet" ? `First sheet QC: ${op.seq} ${op.label}` : qc.kind === "lot" ? `QC of entry ${qc.entryNo}: ${op.seq} ${op.label}` : `Check again: entry ${qc.entryNo} ${qc.from}`}
-        prompt={!qc ? "" : qc.kind === "first_sheet" ? c.flow ? "Any Fail: correct it and check a new sheet." : "Every point passed: output may be recorded. Any Fail: adjust the setup and send a new sheet." : `${n(qcLeft)} ${op.outUnit} to check${qc.thenJobWork ? " first, then the job work opens" : ""}. Only accepted goes on to the next operation.`}
+        prompt={!qc ? "" : qc.kind === "first_sheet" ? c.flow ? "Any Fail: correct it and check a new sheet." : "Every point passed: output may be recorded. Any Fail: adjust the setup and send a new sheet." : `${n(qcLeft)} good${qc.sorting ? ` and ${n(qc.sorting)} sorting` : ""} ${op.outUnit} to check${qc.thenJobWork ? " first, then the job work opens" : ""}. Only accepted goes on to the next operation${q.rejectsToScrap ? `; rejected is ${op.label} scrap` : ""}.`}
         placeholder="Note (optional)"
         confirmLabel={qc?.thenJobWork ? "Save QC and go on" : "Save QC"}
         colorScheme="blue"
@@ -919,6 +922,8 @@ export default function ShopFloorOperation() {
             const sum = ["accepted", "held", "rework", "rejected"].reduce((t, k) => t + (Number(qc[k]) || 0), 0);
             if (sum !== qcLeft) return `Accepted, held, rework and rejected make ${sum}: they must make ${qcLeft}`;
             if (qcFail && Number(qc.accepted) > 0) return "A check point failed: nothing can be accepted";
+            if (Number(qc.sortingRejected) > qc.sorting || Number(qc.sortingRejected) < 0) return `Only ${n(qc.sorting)} sorting are there`;
+            if (askCause && !qc.cause) return "Whose are the rejected? Choose the cause";
             if (Number(qc.held) > 0 && qc.holdReason.trim().length < 3) return "Say why it is held";
           }
           return "";
@@ -929,6 +934,7 @@ export default function ShopFloorOperation() {
             kind: qc.kind, entryNo: qc.entryNo, from: qc.from, quantity: qcLeft || undefined, inspectorId: qc.inspectorId, note: note || null,
             points: Object.entries(qc.points).map(([parameter, value]) => ({ parameter, value })),
             accepted: Number(qc.accepted) || 0, held: Number(qc.held) || 0, rework: Number(qc.rework) || 0, rejected: Number(qc.rejected) || 0, holdReason: qc.holdReason || null,
+            ...(qc.sorting ? { sortingRejected: Number(qc.sortingRejected) || 0 } : {}), ...(askCause ? { cause: qc.cause } : {}),
           });
           setQc(null);
           if (qc.thenJobWork) goJobWork(saved?.qc);
@@ -973,9 +979,29 @@ export default function ShopFloorOperation() {
               <SimpleGrid columns={4} spacing={2} mb={2}>
                 {[["accepted", "Accepted"], ["held", "Held"], ["rework", "Rework"], ["rejected", "Rejected"]].filter(([k]) => k !== "rework" || q.reworkAllowed).map(([k, label]) => (
                   <FormControl key={k}><CustomFormLabel>{label}</CustomFormLabel>
-                    <CustomInput type="number" min={0} value={qc[k]} onChange={(e) => setQc((x) => ({ ...x, [k]: e.target.value }))} aria-label={label} data-testid={`qc-${k}`} /></FormControl>
+                    <CustomInput type="number" min={0} value={qc[k]} onChange={(e) => setQc((x) => {
+                      // What is held, reworked or rejected comes off the accepted by itself
+                      const y = { ...x, [k]: e.target.value };
+                      return k === "accepted" ? y : { ...y, accepted: String(Math.max(0, qcLeft - (Number(y.held) || 0) - (Number(y.rework) || 0) - (Number(y.rejected) || 0))) };
+                    })} aria-label={label} data-testid={`qc-${k}`} /></FormControl>
                 ))}
               </SimpleGrid>
+            )}
+            {qc.sorting > 0 && (
+              <SimpleGrid columns={2} spacing={2} mb={2}>
+                <FormControl><CustomFormLabel>Sorting stays</CustomFormLabel><CustomInput value={n(qc.sorting - (Number(qc.sortingRejected) || 0))} isReadOnly aria-label="Sorting stays" data-testid="qc-sorting" /></FormControl>
+                <FormControl><CustomFormLabel>Sorting rejected</CustomFormLabel><CustomInput type="number" min={0} value={qc.sortingRejected} onChange={(e) => setQc((x) => ({ ...x, sortingRejected: e.target.value }))} aria-label="Sorting rejected" data-testid="qc-sorting-rejected" /></FormControl>
+              </SimpleGrid>
+            )}
+            {qc.kind === "lot" && q.rejectsToScrap && c.flow?.count.scrap && (
+              <Text fontSize="0.8rem" fontWeight="bold" mb={2} data-testid="qc-after">{`Goes on: ${n(qc.accepted)} good, ${n(qc.sorting - (Number(qc.sortingRejected) || 0))} sorting. ${op.label} scrap: ${n((c.entries.find((e) => e.entryNo === qc.entryNo)?.scrap || 0) + (Number(qc.rejected) || 0) + (Number(qc.sortingRejected) || 0))}`}</Text>
+            )}
+            {askCause && (
+              <FormControl mb={2}><CustomFormLabel>Whose are the rejected</CustomFormLabel>
+                <Select {...select} value={qc.cause} onChange={(e) => setQc((x) => ({ ...x, cause: e.target.value }))} aria-label="Whose are the rejected" data-testid="qc-cause">
+                  <option value="">Choose</option>
+                  {(c.reasons.qcCause || []).map((r) => <option key={r.code} value={r.code}>{r.label}</option>)}
+                </Select></FormControl>
             )}
             {qc.kind !== "first_sheet" && Number(qc.held) > 0 && (
               <FormControl mb={2}><CustomFormLabel>Why held</CustomFormLabel><CustomInput value={qc.holdReason} onChange={(e) => setQc((x) => ({ ...x, holdReason: e.target.value }))} aria-label="Why held" /></FormControl>

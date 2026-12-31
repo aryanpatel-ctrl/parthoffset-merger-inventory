@@ -3,8 +3,9 @@ import { roundTo } from '../../../common/numbers';
 /**
  * The shop floor's sheet flow (owner 2026-12-28), pure so it is tested alone: one Job Sheet runs many sales orders
  * together; every machine step is Make Ready, then Production; the sheets go from step to step as Good, Sorting (to
- * check) and Scrap (bad, but good for the next setup); Blanking turns them into pieces, and every sales order goes on
- * by itself from there
+ * check) and Scrap (bad). Scrap stays with the process that made it and never goes into Production; only the Make Ready of
+ * Die-cut and Pasting uses it (owner 2026-12-31). Blanking turns the sheets into pieces, and every sales order goes on by
+ * itself from there
  */
 
 export interface Sheets { good: number; sorting: number; scrap: number }
@@ -100,7 +101,11 @@ export const splitByUps = (rows: { ups: number }[], before: number[], total: num
 
 // ------------------------------------------------------------------ Make Ready and the count
 
-export interface MakeReadyUse { category: Category; quantity: number; again: boolean }
+/** The operations whose Make Ready may use the scrap of those before them (owner 2026-12-31) */
+export const SCRAP_USERS = ['die_cut', 'die_cut_emboss', 'pasting'];
+
+/** fromSeq: the operation whose scrap it is (not of this one's input); again: kept as scrap (a run from before 2026-12-31) */
+export interface MakeReadyUse { category: Category; quantity: number; again: boolean; fromSeq?: number | null }
 
 /** What a step has: what the one before gave, less what is no longer there (at a job worker, or done already), the good first */
 export const openingOf = (gave: Sheets, ready: number): Sheets => {
@@ -116,16 +121,17 @@ export const openingOf = (gave: Sheets, ready: number): Sheets => {
   return out;
 };
 
-/** What is left of it after the Make Ready: a sheet used and kept is Scrap, for the next setup */
+/** What is left of it for Production after the Make Ready: an earlier process's scrap takes nothing of it */
 export const leftAfter = (opening: Sheets, uses: MakeReadyUse[]): Sheets => {
   const out = { ...opening };
   for (const u of uses) {
+    if (u.fromSeq) continue;
     out[u.category] = roundTo(out[u.category] - u.quantity, 3);
     if (u.again) out.scrap = roundTo(out.scrap + u.quantity, 3);
   }
   return out;
 };
-export const wastedIn = (uses: MakeReadyUse[]) => uses.filter((u) => !u.again).reduce((t, u) => t + u.quantity, 0);
+export const wastedIn = (uses: MakeReadyUse[]) => uses.filter((u) => !u.again && !u.fromSeq).reduce((t, u) => t + u.quantity, 0);
 
 /** Which sheets a setup takes first: scrap, then sorting, then good ones */
 export const setupTakes = (left: Sheets): Category => (left.scrap > 0 ? 'scrap' : left.sorting > 0 ? 'sorting' : 'good');

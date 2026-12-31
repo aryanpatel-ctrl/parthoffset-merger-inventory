@@ -32,6 +32,7 @@ import { getErrorMessage } from "../../api/query";
  * @param {Function} onConfirm - async (reason) => void; throw to show the error in the dialog
  * @param {Function} onClose
  * @param {boolean} isLoading
+ * @param {boolean} hideReason - only the extra inputs, no text asked
  */
 export default function ReasonDialog({
   isOpen,
@@ -47,6 +48,7 @@ export default function ReasonDialog({
   onConfirm,
   onClose,
   isLoading = false,
+  hideReason = false,
 }) {
   const cancelRef = useRef();
   const [reason, setReason] = useState("");
@@ -103,7 +105,7 @@ export default function ReasonDialog({
             {prompt && (typeof prompt === "string" ? <Text fontSize="xs" mb={2}>{prompt}</Text> : prompt)}
             {children}
             <FormControl isInvalid={!!error} isRequired={minLength > 0}>
-              <Textarea
+              {!hideReason && <Textarea
                 size="sm"
                 rows={3}
                 autoFocus
@@ -115,7 +117,7 @@ export default function ReasonDialog({
                   setReason(e.target.value);
                   if (error) setError("");
                 }}
-              />
+              />}
               {!error && minLength > 0 && <Text mt={1} fontSize="xs" color="fg.subtle">{`At least ${minLength} characters`}</Text>}
               <FormErrorMessage fontSize="12px" lineHeight="short">{error}</FormErrorMessage>
             </FormControl>

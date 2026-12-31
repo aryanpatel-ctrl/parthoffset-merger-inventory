@@ -27,12 +27,14 @@ describe('one operation a sales order after Blanking', () => {
 });
 
 describe('Make Ready and the count', () => {
-  test('a setup takes scrap, then sorting, then good; kept sheets are scrap for the next one', () => {
+  test('a setup takes scrap, then sorting, then good; an earlier process\'s scrap takes nothing of what runs (owner 2026-12-31)', () => {
     expect([setupTakes({ good: 9, sorting: 1, scrap: 1 }), setupTakes({ good: 9, sorting: 1, scrap: 0 }), setupTakes({ good: 9, sorting: 0, scrap: 0 })]).toEqual(['scrap', 'sorting', 'good']);
     const printing = [{ category: 'good' as const, quantity: 20, again: true }];
     expect([leftAfter({ good: 1000, sorting: 0, scrap: 0 }, printing), wastedIn(printing)]).toEqual([{ good: 980, sorting: 0, scrap: 20 }, 0]);
     const uv = [{ category: 'sorting' as const, quantity: 20, again: false }, { category: 'scrap' as const, quantity: 20, again: false }];
     expect([leftAfter({ good: 900, sorting: 80, scrap: 20 }, uv), wastedIn(uv)]).toEqual([{ good: 900, sorting: 60, scrap: 0 }, 40]);
+    const die = [{ category: 'scrap' as const, quantity: 5, again: false, fromSeq: 3 }];
+    expect([leftAfter({ good: 920, sorting: 20, scrap: 0 }, die), wastedIn(die)]).toEqual([{ good: 920, sorting: 20, scrap: 0 }, 0]);
   });
   test('what is gone comes off the good first; what is issued on top is good', () => {
     expect(openingOf({ good: 900, sorting: 80, scrap: 20 }, 1000)).toEqual({ good: 900, sorting: 80, scrap: 20 });

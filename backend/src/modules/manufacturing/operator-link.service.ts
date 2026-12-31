@@ -318,8 +318,8 @@ export class OperatorLinkService {
       // Every sales order on the job; after Blanking the one this operation is for (owner 2026-12-28)
       orders: c.wo.orders.filter((o) => !c.op.orderId || o.orderId === c.op.orderId).map((o) => ({ id: o.orderId, sob: o.sobNumber, product: o.productName, ups: o.ups, quantity: o.quantity })),
       flow: !c.flow ? null : {
-        opening: c.flow.opening, left: c.flow.left, uses: c.flow.uses.map(({ id, category, quantity, again }) => ({ id, category, quantity, again })), usedTotal: c.flow.usedTotal, wasted: c.flow.wasted,
-        takesFirst: c.flow.takesFirst, canAgain: c.flow.canAgain, againDefault: c.flow.againDefault, makeReady: run ? run.phase === 'make_ready' : c.flow.makeReadyNeeded && (!!c.start.plannedMachineId || c.qc.firstSheetNeeded),
+        opening: c.flow.opening, left: c.flow.left, uses: c.flow.uses.map(({ id, category, quantity, fromSeq, from }) => ({ id, category, quantity, fromSeq, from })), scraps: c.flow.scraps, canScrap: c.flow.canScrap, usedTotal: c.flow.usedTotal, wasted: c.flow.wasted,
+        takesFirst: c.flow.takesFirst, makeReady: run ? run.phase === 'make_ready' : c.flow.makeReadyNeeded && (!!c.start.plannedMachineId || c.qc.firstSheetNeeded),
         toolsOk: !!c.flow.toolsOkAt, toolsNeeded: c.flow.tools.length > 0, firstSheet: waitsQc ? 'wait_qc' : c.flow.firstSheet, stopWhy: c.flow.stopMakeReadyWhy, seconds: c.flow.seconds, ticking: c.flow.ticking,
         count: { ...c.flow.count, orders: c.flow.count.orders?.map(({ orderId, sobNumber, productName, ups, must, good, sorting }) => ({ id: orderId, sob: sobNumber, product: productName, ups, must, good, sorting })) ?? null },
       },
@@ -517,7 +517,7 @@ export class OperatorLinkService {
   }
 
   /** Sheets the Make Ready used */
-  use(company: string, token: string, key: unknown, input: { category?: unknown; quantity?: unknown; again?: unknown }) {
+  use(company: string, token: string, key: unknown, input: { category?: unknown; quantity?: unknown; fromSeq?: unknown }) {
     return this.step(company, token, key, `Make Ready used ${Number(input.quantity) || 0} sheets`, (ctx, woId, seq) => this.flow.use(ctx, woId, seq, input));
   }
 
@@ -529,8 +529,9 @@ export class OperatorLinkService {
     return this.step(company, token, key, 'plate or die OK', (ctx, woId, seq) => this.flow.toolsOk(ctx, woId, seq));
   }
 
-  stopMakeReady(company: string, token: string, key: unknown) {
-    return this.step(company, token, key, 'Make Ready stopped', (ctx, woId, seq) => this.flow.stopMakeReady(ctx, woId, seq));
+  /** Stopped, with the sheets it used: { uses: [{ category, quantity, fromSeq? (scrap: whose) }] } */
+  stopMakeReady(company: string, token: string, key: unknown, input: { uses?: unknown } = {}) {
+    return this.step(company, token, key, 'Make Ready stopped', (ctx, woId, seq) => this.flow.stopMakeReady(ctx, woId, seq, { uses: input.uses }));
   }
 
   startProduction(company: string, token: string, key: unknown) {

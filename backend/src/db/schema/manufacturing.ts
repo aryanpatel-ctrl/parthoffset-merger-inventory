@@ -374,6 +374,8 @@ export const workOrderRuns = pgTable('work_order_runs', {
   phase: text('phase').$type<RunPhase>(),
   /** Its plate, die or block checked OK in this Make Ready */
   toolsOkAt: timestamp('tools_ok_at', { withTimezone: true }),
+  /** Scrap stays with the process that made it (0359); false: a run from before, which took it with its input */
+  scrapApart: boolean('scrap_apart').notNull().default(true),
 }, (t) => [
   check('work_order_runs_phase', sql`${t.phase} is null or (${t.phase} in ('make_ready', 'ready', 'production', 'count', 'counted') and ${t.way} = 'in_house')`),
   check('work_order_runs_operator_done', sql`(${t.operatorDoneAt} is not null or (${t.operatorDoneReason} is null and ${t.operatorDoneNote} is null)) and (${t.operatorDoneNote} is null or length(${t.operatorDoneNote}) <= 500)`),
@@ -446,11 +448,14 @@ export const workOrderMakeReadyUses = pgTable('work_order_make_ready_uses', {
   category: text('category').notNull().$type<SheetCategory>(),
   quantity: integer('quantity').notNull(),
   again: boolean('again').notNull().default(false),
+  /** Scrap: the operation whose scrap it is (0359); empty: sheets of its own input */
+  fromSeq: integer('from_seq'),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('work_order_make_ready_uses_tenant_id').on(t.tenantId, t.id),
   check('work_order_make_ready_uses_figures', sql`${t.category} in ('good', 'sorting', 'scrap') and ${t.quantity} > 0`),
+  check('work_order_make_ready_uses_from', sql`${t.fromSeq} is null or (${t.fromSeq} > 0 and ${t.category} = 'scrap' and not ${t.again})`),
   foreignKey({ name: 'work_order_make_ready_uses_run_fk', columns: [t.tenantId, t.runId], foreignColumns: [workOrderRuns.tenantId, workOrderRuns.id] }).onDelete('cascade'),
   index('work_order_make_ready_uses_run_fk_idx').on(t.tenantId, t.runId),
 ]);
@@ -486,6 +491,8 @@ export const workOrderOutputs = pgTable('work_order_outputs', {
   /** Beside the good (0358): sheets to check (at Blanking: pieces), and bad ones good for the next step's setup */
   sortingQty: integer('sorting_qty').notNull().default(0),
   scrapQty: integer('scrap_qty').notNull().default(0),
+  /** Its Sorting waits for QC with its good (0359) */
+  sortingQc: boolean('sorting_qc').notNull().default(false),
   /** At Blanking: the sales order these pieces are of */
   orderId: uuid('order_id'),
   /** Its Sorting pieces checked, before the sales order goes on: found good, found bad (with why) */
@@ -583,6 +590,9 @@ export const workOrderInspections = pgTable('work_order_inspections', {
   heldQty: integer('held_qty').notNull().default(0),
   reworkQty: integer('rework_qty').notNull().default(0),
   rejectedQty: integer('rejected_qty').notNull().default(0),
+  /** A lot's Sorting checked with its good, and what of it is rejected (0359) */
+  sortingQty: integer('sorting_qty').notNull().default(0),
+  sortingRejectedQty: integer('sorting_rejected_qty').notNull().default(0),
   holdReason: text('hold_reason'),
   inspectorId: uuid('inspector_id').notNull(),
   note: text('note'),
@@ -596,7 +606,8 @@ export const workOrderInspections = pgTable('work_order_inspections', {
 		and (${t.fromBucket} is null or ${t.fromBucket} in ('held', 'rework'))`),
   check('work_order_inspections_figures', sql`${t.quantity} >= 0 and ${t.acceptedQty} >= 0 and ${t.heldQty} >= 0 and ${t.reworkQty} >= 0 and ${t.rejectedQty} >= 0
 		and ${t.acceptedQty} + ${t.heldQty} + ${t.reworkQty} + ${t.rejectedQty} = ${t.quantity}
-		and (${t.kind} <> 'first_sheet' or ${t.quantity} = 0) and (${t.kind} = 'first_sheet' or ${t.quantity} > 0)
+		and ${t.sortingRejectedQty} >= 0 and ${t.sortingQty} >= ${t.sortingRejectedQty} and (${t.kind} = 'lot' or ${t.sortingQty} = 0)
+		and (${t.kind} <> 'first_sheet' or ${t.quantity} = 0) and (${t.kind} = 'first_sheet' or ${t.quantity} + ${t.sortingQty} > 0)
 		and (${t.result} = 'approved' or ${t.acceptedQty} = 0) and (${t.heldQty} = 0 or ${t.holdReason} is not null)`),
   check('work_order_inspections_texts', sql`(${t.note} is null or length(${t.note}) <= 500) and (${t.holdReason} is null or length(${t.holdReason}) <= 500)`),
   foreignKey({ name: 'work_order_inspections_run_fk', columns: [t.tenantId, t.runId], foreignColumns: [workOrderRuns.tenantId, workOrderRuns.id] }).onDelete('cascade'),

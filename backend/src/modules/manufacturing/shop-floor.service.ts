@@ -27,7 +27,7 @@ import { conditionLabel, TOOL_MOVES, ToolMove } from '../masters/domain/tool-cyc
 import { OPERATION_TOOLS } from './domain/schedule-rules';
 import { JobDetailsService } from './job-details.service';
 import { defaultUse, inputFor, inputReady, PHASE_WORDS, startWhy } from './domain/shop-floor-rules';
-import { Category, leftAfter, makesPieces, NO_SHEETS, openingOf, perUnit, setupTakes, Sheets, totalOf, wastedIn, workedSeconds } from './domain/sheet-flow-rules';
+import { Category, SCRAP_USERS, leftAfter, makesPieces, NO_SHEETS, openingOf, perUnit, setupTakes, Sheets, totalOf, wastedIn, workedSeconds } from './domain/sheet-flow-rules';
 import { BLANKING } from './domain/job-plan-rules';
 import { DecideInput, InspectInput, InProcessQcService, OpQc, QueueRow } from './in-process-qc.service';
 import { FIRST_SHEET_AT_START, SHEET_FLOW, START_WAITS_FOR_FLOOR, WORK_ORDER } from './manufacturing-types';
@@ -317,7 +317,7 @@ export class ShopFloorService {
       const inputs = next.map((x) => runs.get(runKey(woId, x.seq))?.input ?? 0);
       const used = !o.orderId && next.some((x) => x.orderId) ? inputs.reduce((t, x) => t + x, 0) : Math.max(...inputs);
       const unsorted = [...(q?.byOrder?.values() ?? [])].reduce((t, b) => t + b.waiting, 0);
-      const quantity = Math.max(0, Math.floor(this.forwardOf(view, o.seq, qc) - used)) + (q ? q.pending + q.held + q.rework + q.rejected : 0) + unsorted;
+      const quantity = Math.max(0, Math.floor(this.forwardOf(view, o.seq, qc) - used)) + (q ? q.pending + q.held + q.rework + q.rejected + q.sortingPending : 0) + unsorted;
       if (quantity > 0) out.push({ seq: o.seq, label: o.label, quantity, unit: o.outUnit });
     }
     return out;
@@ -427,6 +427,33 @@ export class ShopFloorService {
   }
 
   /**
+   * The scrap of the processes before one (owner 2026-12-31), each its own: what it made (at its count, and what QC
+   * rejected), less what setups used of it. In the unit this one takes; after Blanking its own sales order's pieces: the
+   * waste of the steps before it, their setups' apart, and the Sorting pieces found bad
+   */
+  private async scrapBefore(ctx: Ctx, view: View, op: Op, qc: Map<number, OpQc>): Promise<{ seq: number; label: string; made: number; there: number }[]> {
+    const before = new Set<number>();
+    const walk = (seqs: number[]) => { for (const s of seqs) if (!before.has(s)) { before.add(s); walk(this.opOf(view, s).after); } };
+    walk(op.after);
+    const from = view.operations.filter((o) => before.has(o.seq) && o.outUnit === op.inUnit && (!o.orderId || o.orderId === op.orderId));
+    if (!from.length) return [];
+    const uses = await ctx.tx.select({ seq: workOrderRuns.seq, fromSeq: workOrderMakeReadyUses.fromSeq, quantity: workOrderMakeReadyUses.quantity, again: workOrderMakeReadyUses.again }).from(workOrderMakeReadyUses)
+      .innerJoin(workOrderRuns, eq(workOrderRuns.id, workOrderMakeReadyUses.runId)).where(eq(workOrderRuns.woId, view.id));
+    const pieces = op.inUnit === 'pcs';
+    const outs = pieces ? await ctx.tx.select({ seq: workOrderOutputs.seq, orderId: workOrderOutputs.orderId, waste: workOrderOutputs.wasteQty, bad: workOrderOutputs.sortingBad }).from(workOrderOutputs)
+      .where(and(eq(workOrderOutputs.woId, view.id), isNull(workOrderOutputs.cancelledAt), isNull(workOrderOutputs.jobWorkId))) : [];
+    return from.map((o) => {
+      let made = qc.get(o.seq)?.scrapMade ?? 0;
+      if (pieces) {
+        for (const x of outs) if (x.seq === o.seq && (o.orderId || !op.orderId || x.orderId === op.orderId)) made += x.waste + (x.bad ?? 0);
+        made -= Math.floor(uses.filter((u) => u.seq === o.seq && !u.fromSeq && !u.again).reduce((t, u) => t + u.quantity, 0) * perUnit(o, { ups: view.ups, paperCut: view.paperCut }));
+      }
+      const used = uses.filter((u) => u.fromSeq === o.seq && (this.opOf(view, u.seq).orderId ?? null) === (op.orderId ?? null)).reduce((t, u) => t + u.quantity, 0);
+      return { seq: o.seq, label: o.label, made: Math.max(0, made), there: Math.max(0, made - used) };
+    });
+  }
+
+  /**
    * Where an operation stands in the new flow, for the page and the operator's phone: what it received as Good, Sorting
    * and Scrap, what its Make Ready used and what is left for Production, its checks, both times, and its count as it
    * would be saved. Null: it runs the flow before this one, or at a job worker
@@ -438,8 +465,13 @@ export class ShopFloorService {
     // What the ones before gave: from the one that gave the least, when several come together here
     const gave = op.after.map((b) => (op.orderId ? { ...NO_SHEETS, good: this.forwardOf(view, b, qc, op) } : qc.get(b)?.goes ?? NO_SHEETS)).sort((a, b) => totalOf(a) - totalOf(b))[0] ?? { ...NO_SHEETS, good: here };
     const opening = openingOf(gave, here);
-    const uses = run ? await ctx.tx.select().from(workOrderMakeReadyUses).where(eq(workOrderMakeReadyUses.runId, run.id)).orderBy(asc(workOrderMakeReadyUses.createdAt)) : [];
+    const allUses = run ? await ctx.tx.select().from(workOrderMakeReadyUses).where(eq(workOrderMakeReadyUses.runId, run.id)).orderBy(asc(workOrderMakeReadyUses.createdAt)) : [];
+    // Its own sheets, thrown away once used; a run counted before 2026-12-31 as it was then
+    const uses = !run || !run.scrapApart ? allUses : allUses.filter((u) => u.category !== 'scrap' || u.fromSeq).map((u) => ({ ...u, again: false }));
     const left = leftAfter(opening, uses);
+    const scraps = run && !run.scrapApart ? [] : await this.scrapBefore(ctx, view, op, qc);
+    const canScrap = SCRAP_USERS.includes(op.operation);
+    const scrapFirst = canScrap ? scraps.find((s) => s.there > 0) : undefined;
     const phases = run ? await ctx.tx.select().from(workOrderRunPhases).where(eq(workOrderRunPhases.runId, run.id)).orderBy(asc(workOrderRunPhases.startedAt)) : [];
     const pauses = run ? (await ctx.tx.select({ from: workOrderRunPauses.pausedAt, to: workOrderRunPauses.resumedAt }).from(workOrderRunPauses).where(eq(workOrderRunPauses.runId, run.id))) : [];
     const now = new Date();
@@ -452,7 +484,6 @@ export class ShopFloorService {
     const next = view.operations.filter((o) => o.after.includes(op.seq));
     // Its Sorting and Scrap are counted only while something after it takes sheets
     const onSheets = op.outUnit !== 'pcs' && next.length > 0;
-    const again = op.inUnit === op.outUnit && onSheets;
     const kinds = OPERATION_TOOLS[op.operation] ?? [];
     const toolsNeeded = view.tools.filter((t) => kinds.includes(t.kind)).map((t) => ({ kind: t.kind, label: t.label, code: t.toolCode, toolId: t.toolId }));
     const mine = qc.get(op.seq) as OpQc;
@@ -465,10 +496,11 @@ export class ShopFloorService {
     return {
       phase: run?.phase ?? null, makeReadyNeeded: op.operation !== BLANKING, unit: op.inUnit, outUnit: op.outUnit, perUnit: per,
       opening: { ...opening, total: totalOf(opening) },
-      uses: uses.map((u) => ({ id: u.id, category: u.category as Category, quantity: u.quantity, again: u.again, at: u.createdAt })),
+      uses: uses.map((u) => ({ id: u.id, category: u.category as Category, quantity: u.quantity, again: u.again, fromSeq: u.fromSeq, from: u.fromSeq ? this.opOf(view, u.fromSeq).label : null, at: u.createdAt })),
       left: { ...left, total: totalOf(left) }, usedTotal: uses.reduce((t, u) => t + u.quantity, 0), wasted, kept: uses.filter((u) => u.again).reduce((t, u) => t + u.quantity, 0),
-      // A setup takes scrap first, then sorting, then good; Printing's sheets may set up the next step again (owner 2026-12-28)
-      takesFirst: setupTakes(left), canAgain: again, againDefault: again && op.operation === 'printing',
+      // The scrap of the processes before it, each its own; only the Make Ready of Die-cut and Pasting may use it (owner 2026-12-31)
+      scraps, canScrap, scrapApart: !run || run.scrapApart,
+      takesFirst: scrapFirst ? 'scrap' as const : setupTakes({ ...left, scrap: 0 }), scrapFirst: scrapFirst?.seq ?? null,
       tools: toolsNeeded, toolsOkAt: run?.toolsOkAt ?? null, firstSheet: mine.firstSheet, stopMakeReadyWhy: waits.join('; ') || null,
       seconds: { makeReady: makeReady.worked, production: production.worked, paused: makeReady.paused + production.paused },
       ticking: run?.status === 'running' && (run.phase === 'make_ready' || run.phase === 'production') ? run.phase : null,
@@ -560,7 +592,8 @@ export class ShopFloorService {
         firstSheetAtStart: !run && !flow && myQc.gate.firstSheet && slot?.mode !== 'outside' && await this.firstSheetAtStart(ctx, view.plantId),
         template, firstSheet: myQc.firstSheet,
         lots: myQc.lots.map((l) => ({ entryNo: l.entryNo, ...l.standing })),
-        totals: { accepted: myQc.accepted, held: myQc.held, rework: myQc.rework, rejected: myQc.rejected, pending: myQc.pending, sorted: myQc.sorted, useAsIs: myQc.useAsIs, scrapped: myQc.scrapped },
+        totals: { accepted: myQc.accepted, held: myQc.held, rework: myQc.rework, rejected: myQc.rejected, pending: myQc.pending, sorted: myQc.sorted, useAsIs: myQc.useAsIs, scrapped: myQc.scrapped, sortingPending: myQc.sortingPending, sortingRejected: myQc.sortingRejected },
+        rejectsToScrap: myQc.rejectsToScrap,
         lotsChecked: myQc.gate.lots || myQc.lots.length > 0,
         records: qcAsked ? await this.qc.recordsOf(ctx, woId, seq) : [],
         // QC's decisions on rejected sheets (owner 2026-12-26), and why a new one can't be made
@@ -1255,6 +1288,12 @@ export class ShopFloorService {
     // The operator's first sheet beside it: passed by QC, it is answered; rejected, the operation is held for the supervisor
     if (made.kind === 'first_sheet') await ctx.tx.update(operatorReports).set(made.result === 'approved' ? { status: 'done', answeredBy: ctx.userId, answeredAt: new Date() }
       : { result: 'rejected', note: `QC: ${(typeof input.note === 'string' && input.note.trim()) || 'first sheet not OK'}`.slice(0, 500) }).where(and(eq(operatorReports.woId, woId), eq(operatorReports.seq, seq), eq(operatorReports.kind, 'first_sheet'), eq(operatorReports.status, 'open')));
+    // What QC rejects is this process's scrap at once, with its cause (owner 2026-12-31): nothing to decide
+    if (made.rejected > 0 && qc.rejectsToScrap && !qc.lots.find((l) => l.entryNo === made.entryNo)?.jobWorkId) {
+      const cause = await this.reasonOf(ctx, 'qc_cause', input.cause, input.note, 'Whose are the rejected sheets?');
+      const now = (await this.qcOf(ctx, view, runs)).get(seq) as OpQc;
+      await this.qc.decide(ctx, { id: view.id, number: view.number, status: view.status }, op, now, { entryNo: made.entryNo, quantity: made.rejected, scrap: made.rejected, note: input.note }, cause);
+    }
     await this.finishDone(ctx, woId, seq);
     return { ...(await this.console(ctx, woId, seq)), inspected: made };
   }
@@ -1299,6 +1338,11 @@ export class ShopFloorService {
       const usedNext = runs.get(runKey(woId, next.seq))?.input ?? 0;
       if (goes > 0 && roundTo(usedNext - (forwardTo(qc, op, next.orderId, view.orders) - goes), 3) > 0) throw new DomainError(`${next.seq} ${next.label} used ${usedNext} ${next.inUnit} of ${op.label}'s accepted output: the ${goes} it let go on stay`, 409);
     }
+    if (d.scrapQty > 0) {
+      const [{ used }] = await ctx.tx.select({ used: sql<number>`coalesce(sum(${workOrderMakeReadyUses.quantity}), 0)::int` }).from(workOrderMakeReadyUses).innerJoin(workOrderRuns, eq(workOrderRuns.id, workOrderMakeReadyUses.runId))
+        .where(and(eq(workOrderRuns.woId, woId), eq(workOrderMakeReadyUses.fromSeq, seq)));
+      if (used > 0 && used > qc.scrapMade - d.scrapQty) throw new DomainError(`A later Make Ready used ${used} of ${op.label}'s scrap: the decision stays`, 409);
+    }
     await this.qc.cancelDecision(ctx, woId, d, lot.entryNo, why);
     return this.console(ctx, woId, seq);
   }
@@ -1332,8 +1376,8 @@ export class ShopFloorService {
         }
         for (const l of q.lots) {
           const st = l.standing;
-          const tab = st.pending > 0 ? 'waiting' : st.held > 0 ? 'held' : st.rework > 0 ? 'rework' : st.rejected > 0 ? 'rejected' : 'done';
-          out.push({ ...base, id: `${id}|${o.seq}|${l.entryNo}`, what: `Entry ${l.entryNo}`, entryNo: l.entryNo, good: st.good, pending: st.pending, accepted: st.accepted, held: st.held, rework: st.rework, rejected: st.rejected, scrapped: st.scrapped, word: st.word, tab });
+          const tab = st.pending > 0 || st.sortingPending > 0 ? 'waiting' : st.held > 0 ? 'held' : st.rework > 0 ? 'rework' : st.rejected > 0 ? 'rejected' : 'done';
+          out.push({ ...base, id: `${id}|${o.seq}|${l.entryNo}`, what: `Entry ${l.entryNo}`, entryNo: l.entryNo, good: st.good, pending: st.pending + st.sortingPending, accepted: st.accepted, held: st.held, rework: st.rework, rejected: st.rejected, scrapped: st.scrapped, word: st.word, tab });
         }
       }
     }

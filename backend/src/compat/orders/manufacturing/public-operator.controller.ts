@@ -58,7 +58,7 @@ export class PublicOperatorController {
       use: () => p.use(company, token, b.job, b),
       unuse: () => p.unuse(company, token, b.job, b.id),
       'tools-ok': () => p.toolsOk(company, token, b.job),
-      'make-ready-stop': () => p.stopMakeReady(company, token, b.job),
+      'make-ready-stop': () => p.stopMakeReady(company, token, b.job, b),
       'production-start': () => p.startProduction(company, token, b.job),
       'production-stop': () => p.stopProduction(company, token, b.job),
       output: () => p.output(company, token, b.job, b),

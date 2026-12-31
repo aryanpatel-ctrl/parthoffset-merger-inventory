@@ -49,7 +49,7 @@ export const markPoints = (points: TemplatePoint[], given: { parameter?: unknown
 };
 
 /** A QC record on a lot as its standing reads it */
-export interface LotRecord { kind: 'lot' | 'recheck'; fromBucket: RecheckFrom | null; quantity: number; accepted: number; held: number; rework: number; rejected: number }
+export interface LotRecord { kind: 'lot' | 'recheck'; fromBucket: RecheckFrom | null; quantity: number; accepted: number; held: number; rework: number; rejected: number; sorting?: number; sortingRejected?: number }
 
 /**
  * A decision on rejected sheets (owner 2026-12-26): what it takes up of the lot's rejected, split into sorted good
@@ -61,9 +61,11 @@ export interface LotDecision { quantity: number; sorted: number; useAsIs: number
  * Where a lot stands: not inspected yet, accepted (with what sorting found good and what is used as is), held, in rework,
  * rejected and not decided yet, scrapped; and its word
  */
-export interface LotStanding { good: number; pending: number; accepted: number; held: number; rework: number; rejected: number; sorted: number; useAsIs: number; scrapped: number; word: string }
+export interface LotStanding { good: number; pending: number; accepted: number; held: number; rework: number; rejected: number; sorted: number; useAsIs: number; scrapped: number; word: string;
+  /** Its Sorting, checked with its good (owner 2026-12-31): how many, still to check, rejected (scrap at once) */
+  sorting: number; sortingPending: number; sortingRejected: number }
 
-export const lotStanding = (good: number, records: LotRecord[], decisions: LotDecision[] = []): LotStanding => {
+export const lotStanding = (good: number, records: LotRecord[], decisions: LotDecision[] = [], sorting = 0): LotStanding => {
   let pending = good; let accepted = 0; let held = 0; let rework = 0; let rejected = 0; let sorted = 0; let useAsIs = 0; let scrapped = 0;
   for (const r of records) {
     if (r.kind === 'lot') pending -= r.quantity;
@@ -71,6 +73,9 @@ export const lotStanding = (good: number, records: LotRecord[], decisions: LotDe
     else rework -= r.quantity;
     accepted += r.accepted; held += r.held; rework += r.rework; rejected += r.rejected;
   }
+  const sorts = records.filter((r) => (r.sorting ?? 0) > 0);
+  const sortingPending = sorts.length ? 0 : sorting;
+  const sortingRejected = sorts.reduce((t, r) => t + (r.sortingRejected ?? 0), 0);
   // What was decided of the rejected (owner 2026-12-26): sorted good and used as is go on, rework is checked again
   for (const d of decisions) {
     rejected -= d.quantity;
@@ -80,10 +85,11 @@ export const lotStanding = (good: number, records: LotRecord[], decisions: LotDe
   const parts = [
     accepted && `${accepted} accepted${useAsIs ? ` (${useAsIs} used as is)` : ''}`, held && `${held} held`, rework && `${rework} in rework`,
     rejected && `${rejected} rejected`, scrapped && `${scrapped} scrapped`,
+    sorts.length && `${sorting - sortingRejected} sorting${sortingRejected ? `, ${sortingRejected} of the sorting scrapped` : ''}`,
   ].filter(Boolean);
-  const word = pending > 0 ? 'Waiting for QC' : held > 0 ? `Held (${parts.join(', ')})` : rework > 0 ? `Rework (${parts.join(', ')})`
+  const word = pending > 0 || sortingPending > 0 ? 'Waiting for QC' : held > 0 ? `Held (${parts.join(', ')})` : rework > 0 ? `Rework (${parts.join(', ')})`
     : rejected > 0 ? `Rejected: decide (${parts.join(', ')})` : parts.join(', ') || 'Nothing good to inspect';
-  return { good, pending, accepted, held, rework, rejected, sorted, useAsIs, scrapped, word };
+  return { good, pending, accepted, held, rework, rejected, sorted, useAsIs, scrapped, word, sorting, sortingPending, sortingRejected };
 };
 
 /** A split asked of QC: how much it takes up, and how it is split */
@@ -117,12 +123,14 @@ export const splitWhy = (a: SplitAsk): string | null => {
 /** Why an operation under QC can't be finished yet (PDF page 11 step 05: complete only after every quantity is accounted for) */
 export const qcFinishWhy = (lots: { entryNo: number; standing: LotStanding }[]): string | null => {
   const waiting = lots.filter((l) => l.standing.pending > 0);
+  const sorting = lots.filter((l) => l.standing.sortingPending > 0);
   const held = lots.filter((l) => l.standing.held > 0);
   const rework = lots.filter((l) => l.standing.rework > 0);
   // Rejected sheets wait for QC's decision (owner 2026-12-26): sort, rework, use as is or scrap
   const rejected = lots.filter((l) => l.standing.rejected > 0);
   const parts = [
     waiting.length && `${waiting.reduce((t, l) => t + l.standing.pending, 0)} wait for QC (entry ${waiting.map((l) => l.entryNo).join(', ')})`,
+    sorting.length && `${sorting.reduce((t, l) => t + l.standing.sortingPending, 0)} sorting wait for QC (entry ${sorting.map((l) => l.entryNo).join(', ')})`,
     held.length && `${held.reduce((t, l) => t + l.standing.held, 0)} held (entry ${held.map((l) => l.entryNo).join(', ')})`,
     rework.length && `${rework.reduce((t, l) => t + l.standing.rework, 0)} in rework (entry ${rework.map((l) => l.entryNo).join(', ')})`,
     rejected.length && `${rejected.reduce((t, l) => t + l.standing.rejected, 0)} rejected wait for a decision (entry ${rejected.map((l) => l.entryNo).join(', ')})`,

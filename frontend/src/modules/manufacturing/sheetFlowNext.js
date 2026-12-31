@@ -10,7 +10,7 @@ export const sheetFlowNext = ({ c, noRight, noQcRight, post, ask, firstSheet }) 
     // Its plate or die, then its first sheet, then Stop
     if (f.tools.length && !f.toolsOkAt) return { label: `${[...new Set(f.tools.map((t) => t.label))].join(", ")} OK`, why: noRight, go: () => post("make-ready/tools-ok", {}), testId: "op-tools-ok", busy: true };
     if (["waiting", "rejected"].includes(f.firstSheet)) return firstSheet;
-    return { label: "Stop Make Ready", why: noRight || f.stopMakeReadyWhy || "", go: () => post("make-ready/stop", {}), testId: "op-make-ready-stop", busy: true };
+    return { label: "Stop Make Ready", why: noRight || f.stopMakeReadyWhy || "", go: () => ask("stop"), testId: "op-make-ready-stop" };
   }
   if (f.phase === "ready") return { label: "Start Production", why: noRight, go: () => post("production/start", {}), testId: "op-production-start", busy: true };
   if (f.phase === "production") return { label: "Stop Production", why: noRight, go: () => post("production/stop", {}), testId: "op-production-stop", busy: true };

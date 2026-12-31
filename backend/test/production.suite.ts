@@ -2122,7 +2122,7 @@ describe('the Work Order made once from an approved Job Plan, with its process o
     await qc({ kind: 'recheck', entryNo: 1, from: 'held', accepted: 60, rework: 30, rejected: 10 });
     expect(await refusal(qc({ kind: 'recheck', entryNo: 1, from: 'held', accepted: 1 }))).toBe('Nothing of it is left to check again');
     const reworked = await qc({ kind: 'recheck', entryNo: 1, from: 'rework', accepted: 28, rejected: 2 });
-    expect([reworked.qc.lots[0].word, reworked.qc.totals]).toEqual(['Rejected: decide (988 accepted, 12 rejected)', { accepted: 988, held: 0, rework: 0, rejected: 12, pending: 0, sorted: 0, useAsIs: 0, scrapped: 0 }]);
+    expect([reworked.qc.lots[0].word, reworked.qc.totals]).toEqual(['Rejected: decide (988 accepted, 12 rejected)', { accepted: 988, held: 0, rework: 0, rejected: 12, pending: 0, sorted: 0, useAsIs: 0, scrapped: 0, sortingPending: 0, sortingRejected: 0 }]);
 
     // A second lot cancelled with its entry: its QC goes with it, and what goes on drops back
     await inT((ctx) => floor().record(ctx, wo.id, op2.seq, { good: 50 }));
@@ -2159,7 +2159,7 @@ describe('the Work Order made once from an approved Job Plan, with its process o
     // 12 rejected: 4 found good on sorting, 2 used as is (the customer's OK), 3 to rework, 3 scrap; our machine
     let d = await decide({ sorted: 4, useAsIs: 2, rework: 3, scrap: 3, cause: 'MACHINE', concession: 'Customer accepts a light shade' });
     expect([d.decided.words, d.qc.lots[0].word, d.qc.totals, d.qc.decideWhy]).toEqual(['4 sorted good, 2 used as is, 3 rework, 3 scrap', 'Rework (994 accepted (2 used as is), 3 in rework, 3 scrapped)',
-      { accepted: 994, held: 0, rework: 3, rejected: 0, pending: 0, sorted: 4, useAsIs: 2, scrapped: 3 }, 'Nothing rejected waits for a decision']);
+      { accepted: 994, held: 0, rework: 3, rejected: 0, pending: 0, sorted: 4, useAsIs: 2, scrapped: 3, sortingPending: 0, sortingRejected: 0 }, 'Nothing rejected waits for a decision']);
     expect(d.qc.decisions.map((x) => [x.entryNo, x.quantity, x.cause, x.concession, x.shortage])).toEqual([[1, 12, 'Our machine', 'Customer accepts a light shade', null]]);
     expect((await inT((ctx) => floor().console(ctx, wo.id, op3.seq))).beforeForward[0].forward).toBe(994);
     expect(await refusal(decide({ scrap: 1, cause: 'MACHINE' }))).toBe('Nothing rejected on this lot waits for a decision');
@@ -3278,11 +3278,11 @@ describe('many sales orders on one Job Sheet: Make Ready, then Production; Good,
     }
     const day = (await owner.query(`insert into shifts (tenant_id, plant_id, name, starts_at, ends_at) values ($1, $2, 'Day', '08:00', '23:00') returning id`, [t.tenantId, t.ahd])).rows[0].id as string;
     const machineOf: Record<string, string> = {};
-    for (const [code, kind] of [['MR-C', 'sheeting'], ['MR-P', 'printing'], ['MR-U', drip.code], ['MR-D', 'die_cut']]) {
+    for (const [code, kind] of [['MR-C', 'sheeting'], ['MR-P', 'printing'], ['MR-U', drip.code], ['MR-D', 'die_cut'], ['MR-G', 'pasting']]) {
       machineOf[kind] = (await inT((ctx) => app.get(MachinesService).create(ctx, { code, name: `Machine ${code}`, plantId: t.ahd, operationKinds: [kind], speedPerHour: 10000, makeReadyMinutes: 15, ...(kind === 'printing' ? { maxColours: 4 } : {}) }))).id;
     }
     const ops = (await inT((ctx) => orders().get(ctx, wo.id))).operations;
-    const skills = [...new Set(ops.map((o) => o.operation))].map((operation) => ({ operation }));
+    const skills = [...new Set([...ops.map((o) => o.operation), 'pasting'])].map((operation) => ({ operation }));
     const person = (code: string, name: string) => inT((ctx) => app.get(FloorPeopleService).create(ctx, admin, { code, name, plantId: t.ahd, workCentreIds: Object.values(machineOf), skills }));
     const ravi = await person('MR-1', 'Ravi');
     const mohan = await person('MR-2', 'Mohan');
@@ -3302,7 +3302,7 @@ describe('many sales orders on one Job Sheet: Make Ready, then Production; Good,
   const start = (j: Job, seq: number) => inT((ctx) => floor().start(ctx, j.wo.id, seq, { operatorId: j.ravi.id }));
   const see = (j: Job, seq: number) => inT((ctx) => floor().console(ctx, j.wo.id, seq));
   /** Make Ready with these sheets, its checks, Production, stopped: at its count */
-  const toCount = async (j: Job, seq: number, uses: { category: string; quantity: number; again?: boolean }[] = []) => {
+  const toCount = async (j: Job, seq: number, uses: { category: string; quantity: number; fromSeq?: number }[] = []) => {
     let c = await start(j, seq);
     if (c.flow?.phase === 'make_ready') {
       for (const u of uses) await inT((ctx) => flowSvc().use(ctx, j.wo.id, seq, u));
@@ -3334,17 +3334,17 @@ describe('many sales orders on one Job Sheet: Make Ready, then Production; Good,
     c = await count(j, 1, { good: 1000 });
     expect(c.run?.status).toBe('done');
 
-    // Printing: nothing else is there, so its setup takes Good sheets, kept to use again: they are Scrap for the next setup
+    // Printing: nothing else is there, so its setup takes Good sheets; used, they are gone
     c = await start(j, 2);
-    expect([c.flow?.phase, c.flow?.opening, c.flow?.takesFirst, c.flow?.againDefault, c.flow?.tools.map((x) => x.kind)]).toEqual(['make_ready', { good: 1000, sorting: 0, scrap: 0, total: 1000 }, 'good', true, ['printing_plate']]);
-    expect(await refusal(inT((ctx) => flowSvc().use(ctx, j.wo.id, 2, { category: 'scrap', quantity: 1 })))).toBe('Only 0 Scrap sheets are there (1 given)');
+    expect([c.flow?.phase, c.flow?.opening, c.flow?.takesFirst, c.flow?.tools.map((x) => x.kind)]).toEqual(['make_ready', { good: 1000, sorting: 0, scrap: 0, total: 1000 }, 'good', ['printing_plate']]);
+    expect(await refusal(inT((ctx) => flowSvc().use(ctx, j.wo.id, 2, { category: 'scrap', quantity: 1, fromSeq: 1 })))).toMatch(/^Printing can't use scrap: only the Make Ready of Die-cut and Pasting uses it$/);
     c = await inT((ctx) => flowSvc().use(ctx, j.wo.id, 2, { quantity: 20 }));
-    expect([c.flow?.left, c.flow?.wasted]).toEqual([{ good: 980, sorting: 0, scrap: 20, total: 1000 }, 0]);
+    expect([c.flow?.left, c.flow?.wasted]).toEqual([{ good: 980, sorting: 0, scrap: 0, total: 980 }, 20]);
     // A wrong one taken off again
-    c = await inT((ctx) => flowSvc().use(ctx, j.wo.id, 2, { category: 'good', quantity: 5, again: false }));
-    expect(c.flow?.left.total).toBe(995);
+    c = await inT((ctx) => flowSvc().use(ctx, j.wo.id, 2, { category: 'good', quantity: 5 }));
+    expect(c.flow?.left.total).toBe(975);
     c = await inT((ctx) => flowSvc().unuse(ctx, j.wo.id, 2, c.flow!.uses[1].id));
-    expect(c.flow?.left.total).toBe(1000);
+    expect(c.flow?.left.total).toBe(980);
     // Its plate first; Production only after the Make Ready
     expect(await refusal(inT((ctx) => flowSvc().stopMakeReady(ctx, j.wo.id, 2)))).toMatch(/^Printing: Check the .*plate.* first$/i);
     expect(await refusal(inT((ctx) => flowSvc().startProduction(ctx, j.wo.id, 2)))).toMatch(/^Printing is at "Make Ready"/);
@@ -3357,30 +3357,30 @@ describe('many sales orders on one Job Sheet: Make Ready, then Production; Good,
     expect(await refusal(inT((ctx) => flowSvc().stopProduction(ctx, j.wo.id, 2)))).toBe('Printing is paused: resume it first');
     await inT((ctx) => floor().resume(ctx, j.wo.id, 2));
     await inT((ctx) => flowSvc().stopProduction(ctx, j.wo.id, 2));
-    // It must make 1,000
-    expect(await refusal(count(j, 2, { good: 900, sorting: 80, scrap: 10 }))).toBe('the count makes 990, it must make 1000 sheets: 10 missing');
-    expect(await refusal(count(j, 2, { good: 950, sorting: 80, scrap: 20 }))).toBe('the count makes 1050, it must make 1000 sheets: 50 too many');
+    // It must make 980
+    expect(await refusal(count(j, 2, { good: 900, sorting: 60, scrap: 10 }))).toBe('the count makes 970, it must make 980 sheets: 10 missing');
+    expect(await refusal(count(j, 2, { good: 950, sorting: 60, scrap: 20 }))).toBe('the count makes 1030, it must make 980 sheets: 50 too many');
     // Pressed twice: counted once
-    await count(j, 2, { good: 910, sorting: 70, scrap: 20, scanId: 'P1' });
-    c = await count(j, 2, { good: 910, sorting: 70, scrap: 20, scanId: 'P1' });
+    await count(j, 2, { good: 910, sorting: 70, scrap: 0, scanId: 'P1' });
+    c = await count(j, 2, { good: 910, sorting: 70, scrap: 0, scanId: 'P1' });
     expect([c.entries.length, c.run?.status]).toEqual([1, 'done']);
     // Counted wrong: cancelled, counted again
     c = await inT((ctx) => floor().cancelEntry(ctx, j.wo.id, 2, 1, 'counted wrong'));
     expect([c.flow?.phase, c.run?.status]).toEqual(['count', 'running']);
-    c = await count(j, 2, { good: 900, sorting: 80, scrap: 20, scanId: 'P2' });
+    c = await count(j, 2, { good: 900, sorting: 80, scrap: 0, scanId: 'P2' });
     expect(c.run?.status).toBe('done');
 
-    // UV Drip Off: 1,000 in, its setup the 20 sorting and the 20 scrap: 40 waste, 960 on
+    // UV Drip Off: 980 in, its setup 20 of the sorting: 960 on
     c = await start(j, 3);
-    expect([c.flow?.opening, c.flow?.takesFirst, c.flow?.againDefault]).toEqual([{ good: 900, sorting: 80, scrap: 20, total: 1000 }, 'scrap', false]);
-    await inT((ctx) => flowSvc().use(ctx, j.wo.id, 3, { quantity: 20 }));
+    expect([c.flow?.opening, c.flow?.takesFirst]).toEqual([{ good: 900, sorting: 80, scrap: 0, total: 980 }, 'sorting']);
+    expect(await refusal(inT((ctx) => flowSvc().use(ctx, j.wo.id, 3, { category: 'sorting', quantity: 81 })))).toBe('Only 80 Sorting sheets are there (81 given)');
     c = await inT((ctx) => flowSvc().use(ctx, j.wo.id, 3, { quantity: 20 }));
-    expect([c.flow?.uses.map((u) => [u.category, u.quantity, u.again]), c.flow?.wasted, c.flow?.left]).toEqual([[['scrap', 20, false], ['sorting', 20, false]], 40, { good: 900, sorting: 60, scrap: 0, total: 960 }]);
+    expect([c.flow?.uses.map((u) => [u.category, u.quantity]), c.flow?.wasted, c.flow?.left]).toEqual([[['sorting', 20]], 20, { good: 900, sorting: 60, scrap: 0, total: 960 }]);
     await inT((ctx) => flowSvc().stopMakeReady(ctx, j.wo.id, 3));
     await inT((ctx) => flowSvc().startProduction(ctx, j.wo.id, 3));
     await inT((ctx) => flowSvc().stopProduction(ctx, j.wo.id, 3));
     c = await count(j, 3, { good: 900, sorting: 60, scrap: 0 });
-    expect([c.run?.status, c.entries[0].good, c.entries[0].waste]).toEqual(['done', 900, 40]);
+    expect([c.run?.status, c.entries[0].good, c.entries[0].waste]).toEqual(['done', 900, 20]);
 
     // Die-cut: 960 in, 20 sorting for its setup, 940 on
     c = await toCount(j, 4, [{ category: 'sorting', quantity: 20 }]);
@@ -3428,12 +3428,12 @@ describe('many sales orders on one Job Sheet: Make Ready, then Production; Good,
     // The report: every process with its Make Ready and Production, setup sheets, what came out
     const report = await inT((ctx) => app.get(FloorReportService).job(ctx, j.wo.id));
     expect(report.rows.map((r) => [r.seq, r.setup, r.good, r.sorting, r.scrap, r.waste])).toEqual([
-      [1, 0, 1000, 0, 0, 0], [2, 20, 900, 80, 20, 0], [3, 40, 900, 60, 0, 40], [4, 20, 900, 40, 0, 20], [5, 0, 3600, 160, 0, 0], [6, 0, 1860, 0, 0, 10], [7, 0, 940, 0, 0, 0], [8, 0, 940, 0, 0, 0],
+      [1, 0, 1000, 0, 0, 0], [2, 20, 900, 80, 0, 20], [3, 20, 900, 60, 0, 20], [4, 20, 900, 40, 0, 20], [5, 0, 3600, 160, 0, 0], [6, 0, 1860, 0, 0, 10], [7, 0, 940, 0, 0, 0], [8, 0, 940, 0, 0, 0],
     ]);
-    expect([report.rows[1].setupKept, report.pauses.map((p) => p.times)]).toEqual([20, [1]]);
+    expect([report.rows[1].setupKept, report.pauses.map((p) => p.times)]).toEqual([0, [1]]);
     for (const by of ['process', 'machine', 'operator']) {
       const all = await inT((ctx) => app.get(FloorReportService).compare(ctx, { by }));
-      expect([all.by, all.runs, all.rows.reduce((s, r) => s + r.setup, 0)]).toEqual([by, 8, 80]);
+      expect([all.by, all.runs, all.rows.reduce((s, r) => s + r.setup, 0)]).toEqual([by, 8, 60]);
     }
   });
 
@@ -3450,9 +3450,8 @@ describe('many sales orders on one Job Sheet: Make Ready, then Production; Good,
     expect([p.state, p.orders.length]).toEqual(['ready', 3]);
     p = await act('start');
     expect([p.state, p.flow.opening.total]).toEqual(['make_ready', 1000]);
-    p = await act('use', { category: 'good', quantity: 20 });
-    expect(p.flow.left).toMatchObject({ good: 980, scrap: 20 });
-    expect(typeof await act('make-ready-stop')).toBe('string');
+    const used = { uses: [{ category: 'good', quantity: 20 }] };
+    expect(typeof await act('make-ready-stop', used)).toBe('string');
     p = await act('tools-ok');
     const jpg = `data:image/jpeg;base64,${Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64')}`;
     p = await act('first-sheet', { points: [{ parameter: 'Colour', value: 'Fail' }], reason: 'COLOUR', photo: jpg });
@@ -3460,9 +3459,10 @@ describe('many sales orders on one Job Sheet: Make Ready, then Production; Good,
     expect(await act('make-ready-stop')).toBe('rejected');
     await inT(async (ctx) => phone().answer(ctx, j.wo.id, 2, (await phone().panel(ctx, j.wo.id, 2)).reports[0].id, 'recheck'));
     p = await act('first-sheet', { points: [{ parameter: 'Colour', value: 'Pass' }] });
-    expect(p.state).toBe('make_ready');
-    p = await act('make-ready-stop');
-    expect(p.state).toBe('make_ready_done');
+    expect([p.state, p.flow.uses]).toEqual(['make_ready', []]);
+    // The sheets it used are given as it stops
+    p = await act('make-ready-stop', used);
+    expect([p.state, p.flow.left]).toEqual(['make_ready_done', { good: 980, sorting: 0, scrap: 0, total: 980 }]);
     p = await act('production-start');
     expect(p.state).toBe('production');
     p = await act('pause', { reason: 'BREAK' });
@@ -3471,17 +3471,107 @@ describe('many sales orders on one Job Sheet: Make Ready, then Production; Good,
     expect(p.state).toBe('production');
     p = await act('production-stop');
     expect(p.state).toBe('count_out');
-    expect(typeof await act('output', { good: 900, sorting: 80, scrap: 0, scanId: 'A' })).toBe('string');
-    await act('output', { good: 900, sorting: 80, scrap: 20, scanId: 'B' });
+    expect(typeof await act('output', { good: 900, sorting: 60, scrap: 0, scanId: 'A' })).toBe('string');
+    await act('output', { good: 900, sorting: 60, scrap: 20, scanId: 'B' });
     let c = await see(j, 2);
     expect([c.flow?.phase, c.op.state, c.entries.map((e) => e.good)]).toEqual(['counted', 'With QC', [900]]);
-    // Only what QC accepted goes on as Good; what it rejected is QC's to decide
+    // Only what QC accepted goes on; its Sorting is checked with it, its scrap stays with Printing
     expect((await see(j, 3)).canStart).toBe(false);
     await inT((ctx) => floor().inspect(ctx, j.wo.id, 2, { kind: 'lot', entryNo: 1, inspectorId: j.mohan.id, points: [{ parameter: 'Colour', value: 'Pass' }], accepted: 900 }));
     c = await see(j, 2);
     expect(c.run?.status).toBe('done');
     c = await see(j, 3);
-    expect([c.canStart, c.flow?.opening]).toEqual([true, { good: 900, sorting: 80, scrap: 20, total: 1000 }]);
+    expect([c.canStart, c.flow?.opening]).toEqual([true, { good: 900, sorting: 60, scrap: 0, total: 960 }]);
+    expect(c.flow?.scraps).toEqual([{ seq: 1, label: 'Sheeting', made: 0, there: 0 }, { seq: 2, label: 'Printing', made: 20, there: 20 }]);
+  });
+
+  test('the owner\'s flow of 2026-12-31, sheet for sheet: scrap stays with its process and never runs in Production; QC checks good and sorting, its rejects scrap at once; only Die-cut and Pasting set up with scrap', async () => {
+    const j = await job();
+    // Each order's last step pastes instead of packing
+    await owner.query(`update work_order_operations set operation = 'pasting' where wo_id = $1 and operation = 'packing'`, [j.wo.id]);
+    for (const operation of ['printing', j.drip.code, 'die_cut', 'pasting']) {
+      await inT((ctx) => app.get(QcCheckListService).create(ctx, { name: `Check ${operation}`, stage: 'in_process', operation, parameters: [{ parameter: 'As asked', expected: 'Pass' }] }));
+      await inT((ctx) => app.get(OperationTypesService).setNeeds(ctx, operation, { inProcessCheck: true, firstPieceCheck: operation === 'pasting' }));
+    }
+    const qc = (seq: number, more: Record<string, unknown>) => inT((ctx) => floor().inspect(ctx, j.wo.id, seq, { kind: 'lot', entryNo: 1, inspectorId: j.mohan.id, points: [{ parameter: 'As asked', value: 'Pass' }], ...more }));
+    const sheetOk = (seq: number) => inT((ctx) => floor().inspect(ctx, j.wo.id, seq, { kind: 'first_sheet', inspectorId: j.mohan.id, points: [{ parameter: 'As asked', value: 'Pass' }] }));
+    /** Stopped with the sheets its Make Ready used, given at the stop */
+    const run = async (seq: number, uses: Record<string, unknown>[]) => {
+      const s = await start(j, seq);
+      if (s.flow?.tools.length) await inT((ctx) => flowSvc().toolsOk(ctx, j.wo.id, seq));
+      if (s.flow?.firstSheet === 'waiting') await sheetOk(seq);
+      const left = (await inT((ctx) => flowSvc().stopMakeReady(ctx, j.wo.id, seq, { uses }))).flow?.left;
+      await inT((ctx) => flowSvc().startProduction(ctx, j.wo.id, seq));
+      await inT((ctx) => flowSvc().stopProduction(ctx, j.wo.id, seq));
+      return left;
+    };
+    await toCount(j, 1);
+    await count(j, 1, { good: 1000 });
+
+    // Printing: 20 good for its setup, 980 run: 950 / 20 / 10; QC rejects 10 good and 10 sorting: 940 / 10, scrap 30
+    expect(await run(2, [{ category: 'good', quantity: 20 }])).toEqual({ good: 980, sorting: 0, scrap: 0, total: 980 });
+    let c = await count(j, 2, { good: 950, sorting: 20, scrap: 10 });
+    expect([c.op.state, c.qc.lots[0].pending, c.qc.lots[0].sortingPending, c.qc.rejectsToScrap]).toEqual(['With QC', 950, 20, true]);
+    expect((await see(j, 3)).inputLeft).toBe(0);
+    expect(await refusal(qc(2, { accepted: 940, rejected: 10, sortingRejected: 21, cause: 'MACHINE' }))).toBe('Only 20 Sorting are waiting for this check (21 given)');
+    expect(await refusal(qc(2, { accepted: 940, rejected: 10, sortingRejected: 1.5, cause: 'MACHINE' }))).toMatch(/whole number/);
+    expect(await refusal(qc(2, { accepted: 940, rejected: 10, sortingRejected: 10 }))).toMatch(/^Whose are the rejected sheets\?/);
+    c = await qc(2, { accepted: 940, rejected: 10, sortingRejected: 10, cause: 'MACHINE' });
+    expect([c.run?.status, c.qc.totals.rejected, c.qc.totals.scrapped, c.qc.lots[0].word, c.qc.decideWhy]).toEqual(['done', 0, 10, '940 accepted, 10 scrapped, 10 sorting, 10 of the sorting scrapped', 'Nothing rejected waits for a decision']);
+
+    // UV Drip Off: 940 / 10, scrap 30 shown, not used; 5 sorting for its setup, 945 run: 920 / 20 / 5; QC takes all
+    c = await start(j, 3);
+    expect([c.flow?.opening, c.flow?.scraps.map((s) => [s.seq, s.there]), c.flow?.canScrap]).toEqual([{ good: 940, sorting: 10, scrap: 0, total: 950 }, [[1, 0], [2, 30]], false]);
+    if (c.flow?.firstSheet === 'waiting') await sheetOk(3);
+    expect(await refusal(inT((ctx) => flowSvc().stopMakeReady(ctx, j.wo.id, 3, { uses: [{ category: 'scrap', quantity: 5, fromSeq: 2 }] })))).toMatch(/can't use scrap/);
+    c = await inT((ctx) => flowSvc().stopMakeReady(ctx, j.wo.id, 3, { uses: [{ category: 'sorting', quantity: 5 }] }));
+    expect(c.flow?.left).toEqual({ good: 940, sorting: 5, scrap: 0, total: 945 });
+    await inT((ctx) => flowSvc().startProduction(ctx, j.wo.id, 3));
+    await inT((ctx) => flowSvc().stopProduction(ctx, j.wo.id, 3));
+    await count(j, 3, { good: 920, sorting: 20, scrap: 5 });
+    await qc(3, { accepted: 920 });
+
+    // Die-cut: 920 / 20, scrap of Cutting 0, Printing 30, UV 5; its setup takes the 5 of UV: all 940 run
+    c = await start(j, 4);
+    expect([c.flow?.opening, c.flow?.scraps.map((s) => [s.seq, s.there]), c.flow?.canScrap, c.flow?.takesFirst, c.flow?.scrapFirst]).toEqual([{ good: 920, sorting: 20, scrap: 0, total: 940 }, [[1, 0], [2, 30], [3, 5]], true, 'scrap', 2]);
+    if (c.flow?.tools.length) await inT((ctx) => flowSvc().toolsOk(ctx, j.wo.id, 4));
+    if (c.flow?.firstSheet === 'waiting') await sheetOk(4);
+    const stop = (uses: Record<string, unknown>[]) => inT((ctx) => flowSvc().stopMakeReady(ctx, j.wo.id, 4, { uses }));
+    expect(await refusal(stop([{ category: 'scrap', quantity: 6, fromSeq: 3 }]))).toMatch(/^Only 5 UV Drip Off scrap sheets are there \(6 given\)/);
+    expect(await refusal(stop([{ category: 'scrap', quantity: 3, fromSeq: 3 }, { category: 'scrap', quantity: 3, fromSeq: 3 }]))).toMatch(/^Only 2 UV Drip Off scrap/);
+    expect(await refusal(stop([{ category: 'scrap', quantity: 1 }]))).toBe('Which process\'s scrap?');
+    expect(await refusal(stop([{ category: 'scrap', quantity: 1, fromSeq: 5 }]))).toBe('Which process\'s scrap?');
+    expect(await refusal(stop([{ category: 'scrap', quantity: -1, fromSeq: 3 }]))).toMatch(/whole number/);
+    expect(await refusal(stop([{ quantity: 4 }]))).toBe('Which sheets: Good, Sorting or Scrap?');
+    // Refused, nothing of it stays
+    expect((await see(j, 4)).flow?.uses).toEqual([]);
+    c = await stop([{ category: 'scrap', quantity: 5, fromSeq: 3 }]);
+    expect([c.flow?.left, c.flow?.wasted, c.flow?.usedTotal, c.flow?.scraps.map((s) => s.there)]).toEqual([{ good: 920, sorting: 20, scrap: 0, total: 940 }, 0, 5, [0, 30, 0]]);
+    await inT((ctx) => flowSvc().startProduction(ctx, j.wo.id, 4));
+    await inT((ctx) => flowSvc().stopProduction(ctx, j.wo.id, 4));
+    await count(j, 4, { good: 900, sorting: 30, scrap: 10 });
+    await qc(4, { accepted: 900 });
+
+    // Blanking: 930 sheets; SO-001 (2 UPS) has 20 waste and 10 of its sorting bad: scrap pieces for its own Pasting only
+    c = await toCount(j, 5);
+    expect(c.flow?.opening.total).toBe(930);
+    const parts = c.flow!.count.orders!;
+    await count(j, 5, { orders: parts.map((o, i) => (i ? { orderId: o.orderId, good: o.good, sorting: o.sorting } : { orderId: o.orderId, good: o.good - 20, sorting: o.sorting, waste: 20 })) });
+    for (const o of parts) await inT((ctx) => flowSvc().sorted(ctx, j.wo.id, 5, { orderId: o.orderId, good: o.sorting - (o === parts[0] ? 10 : 0), reason: 'CUTTING' }));
+    const pasting = j.ops.slice(5);
+    c = await start(j, pasting[0].seq);
+    await sheetOk(pasting[0].seq);
+    expect([c.flow?.unit, c.flow?.scraps.map((s) => [s.seq, s.there]), c.flow?.canScrap]).toEqual(['pcs', [[5, 30]], true]);
+    const all = c.flow!.opening.total;
+    c = await inT((ctx) => flowSvc().stopMakeReady(ctx, j.wo.id, pasting[0].seq, { uses: [{ category: 'scrap', quantity: 25, fromSeq: 5 }] }));
+    expect([c.flow?.left.total, c.flow?.scraps[0].there]).toEqual([all, 5]);
+    expect((await see(j, pasting[1].seq)).flow?.scraps).toEqual([{ seq: 5, label: 'Blanking', made: 0, there: 0 }]);
+
+    // The report after QC; every sheet of the 1,000 accounted for: 930 on, 30 + 0 + 10 scrap left, 20 + 5 + 5 set up with
+    const report = await inT((ctx) => app.get(FloorReportService).job(ctx, j.wo.id));
+    expect(report.rows.slice(0, 4).map((r) => [r.seq, r.setup, r.good, r.sorting, r.scrap])).toEqual([[1, 0, 1000, 0, 0], [2, 20, 940, 10, 30], [3, 5, 920, 20, 5], [4, 5, 900, 30, 10]]);
+    // A count changed after a later setup started stays
+    expect(await refusal(inT((ctx) => floor().cancelEntry(ctx, j.wo.id, 2, 1, 'counted wrong')))).toMatch(/started already: the count stays/);
   });
 
   test('back from a job worker as good, sorting and waste (owner 2026-12-30): sorting stays apart from the good, for the next step; only the good goes to QC', async () => {
@@ -3497,8 +3587,8 @@ describe('many sales orders on one Job Sheet: Make Ready, then Production; Good,
     await inT((ctx) => board().releaseOperation(ctx, j.wo.id, 3));
     await toCount(j, 1);
     await count(j, 1, { good: 1000 });
-    await toCount(j, 2, [{ category: 'good', quantity: 20, again: true }]);
-    await count(j, 2, { good: 900, sorting: 80, scrap: 20 });
+    await toCount(j, 2);
+    await count(j, 2, { good: 900, sorting: 100 });
     const order = await inT((ctx) => jw().create(ctx, { woId: j.wo.id, seq: 3, quantity: 1000 }));
     expect(order.takesSorting).toBe(true);
     await inT((ctx) => jw().send(ctx, order.id));
@@ -3518,7 +3608,7 @@ describe('many sales orders on one Job Sheet: Make Ready, then Production; Good,
     r = await inT((ctx) => jw().get(ctx, order.id));
     expect([r.received.good, r.received.sorting, r.received.waste, r.outside]).toEqual([400, 20, 0, 580]);
     r = await back({ good: 500, sorting: 50, back: 580 });
-    expect([r.received.good, r.received.sorting, r.received.waste, r.outside, r.before[0].sorting, r.before[0].scrap]).toEqual([900, 70, 30, 0, 80, 20]);
+    expect([r.received.good, r.received.sorting, r.received.waste, r.outside, r.before[0].sorting, r.before[0].scrap]).toEqual([900, 70, 30, 0, 100, 0]);
     // QC sees the good only
     let c = await see(j, 3);
     expect(c.qc.lots.map((l) => l.good)).toEqual([400, 500]);

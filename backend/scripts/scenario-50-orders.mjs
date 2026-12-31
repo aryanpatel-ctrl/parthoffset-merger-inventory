@@ -954,15 +954,24 @@ const faultyLot = async (key, s, seq, qcId, c, lot, f) => {
 };
 const qcLots = async (key, s, seq, qcId) => {
   const c = await asMe((ctx) => svc.floor.console(ctx, s.woId, seq));
-  for (const lot of (c.qc?.lots ?? []).filter((l) => l.pending > 0)) {
+  for (const lot of (c.qc?.lots ?? []).filter((l) => l.pending > 0 || l.sortingPending > 0)) {
     const f = FOUR && SHEET_FAULTS[key];
     if (f && !s.sheetFault && f.where === (c.op.plannedMode === 'outside' ? 'job' : 'house') && lot.pending > 100) {
       s.sheetFault = seq; save();
       if (!(await step(`${key}: ${c.op.label} with rejected sheets`, () => faultyLot(key, s, seq, qcId, c, lot, f).then(() => ({ summary: 'decided' }))))) return false;
       continue;
     }
-    const ok = await step(`${key}: QC of ${c.op.label} entry ${lot.entryNo} (${lot.pending})`, () => asMe((ctx) => svc.floor.inspect(ctx, s.woId, seq, { kind: 'lot', entryNo: lot.entryNo, inspectorId: qcId, points: pointsOf(c), accepted: lot.pending })).then(() => ({ summary: 'accepted' })));
+    const mixed = MIX && c.qc.rejectsToScrap && c.flow?.count.scrap && !lot.jobWorkId;
+    const bad = mixed ? Math.floor(lot.pending * 0.005) : 0; const badSorting = mixed ? Math.floor(lot.sortingPending * 0.5) : 0;
+    const split = { accepted: lot.pending - bad, rejected: bad, ...(bad ? { cause: 'MACHINE' } : {}), sortingRejected: badSorting };
+    const ok = await step(`${key}: QC of ${c.op.label} entry ${lot.entryNo} (${lot.pending}${lot.sortingPending ? ` and ${lot.sortingPending} sorting` : ''})`, () => asMe((ctx) => svc.floor.inspect(ctx, s.woId, seq, { kind: 'lot', entryNo: lot.entryNo, inspectorId: qcId, points: pointsOf(c), ...split })).then((x) => ({ summary: x.inspected.words })));
     if (!ok) return false;
+    if (bad || badSorting) {
+      // Its rejects are its own scrap at once; the rest goes on
+      const e = c.entries.find((x) => x.entryNo === lot.entryNo);
+      const [on] = await q(`select (o.scrap_qty + coalesce((select sum(d.scrap_qty) from work_order_qc_decisions d where d.output_id = o.id and d.cancelled_at is null), 0) + coalesce((select sum(i.sorting_rejected_qty) from work_order_inspections i where i.output_id = o.id and i.cancelled_at is null), 0))::int as scrap from work_order_outputs o where o.id = $1`, [e.id]);
+      if (on.scrap !== e.scrap + bad + badSorting) note('gap', `${key}: ${c.op.label} scrap after QC`, `${on.scrap}, must be ${e.scrap + bad + badSorting}`);
+    }
   }
   return true;
 };
@@ -1072,17 +1081,20 @@ const newFlow = async (key, s, op, ops, label) => {
       let left = Math.min(c.flow.opening.total > 200 ? 30 : 4, Math.floor(c.flow.opening.total / 10));
       if (c.op.inUnit !== 'sheets' || op.operation === 'sheeting') left = 0;
       const said = [];
-      while (left > 0 && !c.flow.uses.length || (left > 0 && said.length)) {
-        const cat = c.flow.takesFirst; const take = Math.min(left, c.flow.left[cat]);
-        if (!(take > 0)) break;
-        c = await F('use', { category: cat, quantity: take }); left -= take; said.push(`${take} ${cat}`);
-      }
+      // Scrap only where it may be used (Die-cut, Pasting), named by its process; then sorting, then good (owner 2026-12-31)
+      const uses = [];
+      if (c.flow.canScrap) for (const x of c.flow.scraps) { const take = Math.min(left, x.there); if (take > 0) { uses.push({ category: 'scrap', fromSeq: x.seq, quantity: take }); left -= take; said.push(`${take} ${x.label} scrap`); } }
+      for (const cat of ['sorting', 'good']) { const take = Math.min(left, c.flow.left[cat]); if (take > 0) { uses.push({ category: cat, quantity: take }); left -= take; said.push(`${take} ${cat}`); } }
+      const runs = c.flow.opening.good + c.flow.opening.sorting - uses.filter((u) => !u.fromSeq).reduce((t, u) => t + u.quantity, 0);
+      if (c.flow.opening.scrap) note('gap', `${label}: scrap in its input`, c.flow.opening);
       if (c.flow.tools.length && !c.flow.toolsOkAt) c = await F('toolsOk');
       if (c.flow.stopMakeReadyWhy && /first sheet/i.test(c.flow.stopMakeReadyWhy)) {
         await refused(`${label}: Make Ready stopped before its first sheet`, () => F('stopMakeReady'), /first sheet/i);
         c = await asMe((ctx) => svc.floor.inspect(ctx, s.woId, op.seq, { kind: 'first_sheet', inspectorId: ops.qc, points: pointsOf(c) }));
       }
-      c = await F('stopMakeReady');
+      if (!c.flow.canScrap && c.flow.scraps.some((x) => x.there > 0)) await refused(`${label}: an earlier process's scrap used here`, () => F('stopMakeReady', { uses: [{ category: 'scrap', quantity: 1, fromSeq: c.flow.scraps.find((x) => x.there > 0).seq }] }), /can't use scrap/);
+      c = await F('stopMakeReady', { uses });
+      if (c.flow.left.total !== runs) note('gap', `${label}: what goes into Production`, `${c.flow.left.total}, must be ${runs}`);
       return { summary: `setup ${said.join(', ') || 'no sheets'}` };
     });
     if (!ok) return false;
@@ -1388,7 +1400,8 @@ const replanPhase = async () => {
 // ── settle: what QC scrapped made up by a make-up Work Order (run as an order of its own, key + M) or closed short ──
 const settlePhase = async () => {
   for (const [key, s] of Object.entries(state.orders)) {
-    const how = FOUR && SHEET_FAULTS[key]?.settle;
+    // SCENARIO_SETTLE=M01=close,S01=makeup: how a short job of any run is settled
+    const how = (FOUR && SHEET_FAULTS[key]?.settle) || (process.env.SCENARIO_SETTLE ?? '').split(',').find((x) => x.startsWith(`${key}=`))?.split('=')[1];
     if (!how || !s.ran || s.settled || (only && !only.includes(key))) continue;
     const short = await asMe((ctx) => svc.wos.shortage(ctx, s.woId));
     note('info', `${key}: short by QC scrap`, `${short.pieces} ${short.unit}: ${short.lines.map((l) => `${l.scrap} at ${l.label}`).join(', ')}`);
@@ -1504,7 +1517,8 @@ const finishPhase = async () => {
 
 // ── dispatch: the accepted pieces sent on a challan (one order in two parts), delivered ──
 const dispatchMix = async () => {
-  await each((s) => s.closed && !s.dispatched, async (key, s) => {
+  // A make-up job has no orders of its own: its pieces leave with the job it makes up
+  await each((s) => s.closed && !s.dispatched && s.members, async (key, s) => {
     let all = true;
     const n = Object.keys(state.orders).indexOf(key);
     for (const [i, m] of s.members.entries()) {
@@ -1554,12 +1568,12 @@ const mixCheck = async () => {
     if (jws.length) bad.push(`open job work ${jws.map((j) => j.number).join()}`);
     const [held] = await q(`select count(*)::int as n from mr_lines ml join documents d on d.id = ml.mr_id where ml.mr_id = $1 and d.status not in ('closed', 'fulfilled', 'cancelled')`, [s.mrId]);
     if (held.n) bad.push('its material request is still open');
-    for (const [i, m] of s.members.entries()) {
+    for (const [i, m] of (s.members ?? []).entries()) {
       const [fg] = await q(`select coalesce(sum(coalesce(l.accepted, l.quantity)), 0)::int as made, coalesce((select sum(dl.quantity) from dispatch_lines dl join documents d on d.id = dl.dispatch_id where dl.order_id = $2 and d.status not in ('cancelled', 'draft')), 0)::int as sent from work_order_receipt_lines l join work_order_receipts r on r.id = l.receipt_id where r.wo_id = $1 and l.order_id = $2 and r.reversal_doc_id is null`, [s.woId, m.orderId]);
       const [o] = await q('select quantity::int as q from orders_received where id = $1', [m.orderId]);
       if (fg.sent !== Math.min(fg.made, o.q) || !fg.sent) bad.push(`order ${i + 1}: ${o.q} ordered, ${fg.made} made, ${fg.sent} sent`); else good += 1;
     }
-    say(!bad.length, `${key}: ${wo.number}, ${s.members.length} order(s)`, bad.join(' | ') || 'every figure agrees');
+    say(!bad.length, `${key}: ${wo.number}, ${(s.members?.length ?? 1)} order(s)`, bad.join(' | ') || 'every figure agrees');
   }
   note('info', 'orders dispatched and agreeing', good);
   say((await q('select count(*)::int as n from stock_balances where quantity < 0'))[0].n === 0, 'no stock below 0');

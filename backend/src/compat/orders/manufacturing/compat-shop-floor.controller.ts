@@ -209,12 +209,12 @@ export class CompatShopFloorController {
     return runAs(this.db, who, async (ctx) => work(ctx, await ownedDoc(this.docs, ctx, who, id, WORK_ORDER, right, NOT_FOUND), Number(seq)));
   }
 
-  /** Sheets its Make Ready used { category?: good | sorting | scrap, quantity, again? (kept to use again: then they are Scrap) } */
+  /** Sheets its Make Ready used { category?: good | sorting | scrap, quantity, fromSeq? (scrap: the operation it is of) } */
   @Post(':id/:seq/make-ready/uses')
   @HttpCode(200)
   @RequirePermission(FLOOR)
   async use(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string, @Body() body: Body) {
-    return oldOk('Sheets used', mongoIds(await this.step(who, id, seq, (ctx, woId, n) => this.flow.use(ctx, woId, n, { category: body?.category, quantity: body?.quantity, again: body?.again }))));
+    return oldOk('Sheets used', mongoIds(await this.step(who, id, seq, (ctx, woId, n) => this.flow.use(ctx, woId, n, { category: body?.category, quantity: body?.quantity, fromSeq: body?.fromSeq }))));
   }
 
   @Post(':id/:seq/make-ready/uses/:useId/remove')
@@ -232,11 +232,12 @@ export class CompatShopFloorController {
     return oldOk('Checked', mongoIds(await this.step(who, id, seq, (ctx, woId, n) => this.flow.toolsOk(ctx, woId, n))));
   }
 
+  /** Stopped { uses?: [{ category, quantity, fromSeq? }] (all the sheets it used) } */
   @Post(':id/:seq/make-ready/stop')
   @HttpCode(200)
   @RequirePermission(FLOOR)
-  async stopMakeReady(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string) {
-    return oldOk('Make Ready stopped', mongoIds(await this.step(who, id, seq, (ctx, woId, n) => this.flow.stopMakeReady(ctx, woId, n))));
+  async stopMakeReady(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string, @Body() body: Body) {
+    return oldOk('Make Ready stopped', mongoIds(await this.step(who, id, seq, (ctx, woId, n) => this.flow.stopMakeReady(ctx, woId, n, { uses: body?.uses }))));
   }
 
   @Post(':id/:seq/production/start')
@@ -407,7 +408,8 @@ export class CompatShopFloorController {
 
   /**
    * A QC record { kind: first_sheet | lot | recheck, entryNo? (a lot's), from? (a recheck's: held | rework), quantity?,
-   * inspectorId, points: [{ parameter, value }], accepted?, held?, rework?, rejected?, holdReason?, note? }
+   * inspectorId, points: [{ parameter, value }], accepted?, held?, rework?, rejected?, sortingRejected? (a lot's Sorting),
+   * cause? (QC rejection cause of the rejected, scrap at once), holdReason?, note? }
    */
   @Post(':id/:seq/qc')
   @HttpCode(200)
@@ -417,7 +419,7 @@ export class CompatShopFloorController {
       kind: body?.kind, entryNo: body?.entryNo, from: body?.from, quantity: body?.quantity,
       inspectorId: await idOr(ctx.tx, floorPeople, body?.inspectorId, 'Inspector not found'),
       points: Array.isArray(body?.points) ? body.points as { parameter?: unknown; value?: unknown }[] : [],
-      accepted: body?.accepted, held: body?.held, rework: body?.rework, rejected: body?.rejected, holdReason: body?.holdReason, note: body?.note,
+      accepted: body?.accepted, held: body?.held, rework: body?.rework, rejected: body?.rejected, holdReason: body?.holdReason, note: body?.note, sortingRejected: body?.sortingRejected, cause: body?.cause,
     }));
     const what = out.inspected.kind === 'first_sheet' ? 'First sheet' : out.inspected.kind === 'lot' ? 'Lot' : 'Recheck';
     return oldOk(`${what} QC saved: ${out.inspected.words || out.inspected.result}`, mongoIds(out));
