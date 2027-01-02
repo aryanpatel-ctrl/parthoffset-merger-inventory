@@ -293,7 +293,7 @@ function Navbar({ isOpen, onClose, isMobile = false }) {
           ]
           : []),
         // Owner 2026-12-14 (the final flow): the QC templates a Process Master step is checked by
-        ...(isSuperAdmin || permissionSet.has("jobcardgenerate_read") ? [{ name: "QC Templates", icon: FiSliders, link: "/qc-check-lists" }] : []),
+        ...(isSuperAdmin || permissionSet.has("jobcardgenerate_read") ? [{ name: "QC Templates", icon: FiSliders, link: "/qc-check-lists" }, { name: "QC Instruments", icon: FiSliders, link: "/qc-instruments" }] : []),
         // ERPNext's Workstation Type (report 2026-12-01 item 10)
         ...(checkPerms("machineType") ? [{ name: "Workstation Types", icon: MdPrecisionManufacturing, link: "/machine-types" }] : []),
         // ERPNext's Holiday List (report 2026-12-01 item 22): the days capacity planning skips

@@ -19,6 +19,7 @@ import {
   VStack,
   Textarea,
 } from "@chakra-ui/react";
+import { useRemoteSearch } from "../../../hooks/useRemoteSearch";
 import { useFormState } from "../../../hooks/useFormState";
 import { useArrayField } from "../../../hooks/useArrayField";
 import { useMultipleDropdowns } from "../../../hooks/useDropdownData";
@@ -113,6 +114,10 @@ export default function StockAdjustmentForm({ id: propId, isReadOnly, onClose })
     const list = masterItemsQuery.data?.data || masterItemsQuery.data || [];
     return (Array.isArray(list) ? list : []).slice().sort((a, b) => String(a.itemName || "").localeCompare(String(b.itemName || "")));
   }, [masterItemsQuery.data]);
+
+  // A found or opening stock line: any item of the master, in stock before or never yet, searched on the server
+  const { found: anyItems, search: searchItems, browse: browseItems } = useRemoteSearch("/inventory/stock/all-items", {}, 50);
+  useEffect(() => { if (!isReadOnly) browseItems(30); }, [isReadOnly, browseItems]);
 
   const [formData, setFormData] = useState({
     adjustmentType: "correction",
@@ -298,19 +303,20 @@ export default function StockAdjustmentForm({ id: propId, isReadOnly, onClose })
   const isFoundLine = (item) => !!item.found || (!item.stock && !!item.location);
 
   const handleFoundItemSelect = (index, ref) => {
-    const row = masterItems.find((r) => r.item === ref);
+    const row = anyItems.find((r) => String(r._id) === String(ref));
+    const known = masterItems.find((r) => r.item === ref);
     const updatedItems = [...formData.items];
     const line = updatedItems[index];
     updatedItems[index] = withQty({
       ...line,
       found: true,
       stock: "",
-      item: row?.item || "",
-      itemCode: row?.itemCode || "",
-      itemName: row?.itemName || "",
+      item: row?._id || "",
+      itemCode: row?.code || "",
+      itemName: row?.said || "",
       itemType: row?.itemType || "",
-      unit: row?.unit || "Pcs",
-      rate: line.rate || row?.rate || 0,
+      unit: row?.stockUom || "Pcs",
+      rate: line.rate || known?.rate || 0,
       currentQuantity: 0,
     }, line.adjustmentQuantity);
     setFormData((prev) => ({ ...prev, items: updatedItems }));
@@ -637,11 +643,11 @@ export default function StockAdjustmentForm({ id: propId, isReadOnly, onClose })
                               onChange={(e) => handleFoundItemSelect(index, e.target.value)}
                               placeholder={item.itemName && !item.item ? item.itemName : "Select item"}
                               isSearchable
-                              isLoading={masterItemsQuery.isLoading}
+                              onSearch={searchItems}
                             >
-                              {masterItems.map((r) => (
-                                <option key={r.item} value={r.item}>
-                                  {[r.itemName, r.itemCode].filter(Boolean).join(" · ")} ({r.unit || ""})
+                              {(item.item && !anyItems.some((r) => String(r._id) === String(item.item)) ? [{ _id: item.item, said: item.itemName, code: item.itemCode, stockUom: item.unit }, ...anyItems] : anyItems).map((r) => (
+                                <option key={r._id} value={r._id}>
+                                  {[r.said, r.code].filter(Boolean).join(" · ")} ({r.stockUom || ""})
                                 </option>
                               ))}
                             </CustomSelect>

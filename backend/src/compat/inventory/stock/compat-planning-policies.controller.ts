@@ -1,8 +1,8 @@
+import { itemChoices } from '../item-choices';
 import { Body, Delete, Get, HttpCode, Param, Post, Query, Res, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { and, asc, eq, ilike, or } from 'drizzle-orm';
+import { and, asc, eq, or } from 'drizzle-orm';
 import type { Response } from 'express';
-import { likeText } from '../../../common/like';
 import { Principal } from '../../../core/authz/authz';
 import { DbService } from '../../../db/db.service';
 import { items, materialPlanningPolicies, plants, suppliers } from '../../../db/schema';
@@ -16,7 +16,6 @@ import { platformId } from '../../compat-ids';
 import { mongoIds } from '../../compat-shapes';
 import { defaultOrg, optionalIdIn, read, run } from '../shared';
 
-const FOUND = 30;
 const MAX_FILE = { limits: { fileSize: 10 * 1024 * 1024 } };
 type PolicyRow = Awaited<ReturnType<PlanningPolicyService['list']>>[number];
 /** The sheet: what the list shows, with codes; a row in force gives no start date, so a change uploaded back starts today */
@@ -77,9 +76,7 @@ export class CompatPlanningPoliciesController {
   @RequirePermission([STOCK_READ, 'supplier_read'])
   async items(@Auth() who: Principal, @Query('itemType') itemType?: string, @Query('search') search?: string) {
     return oldOk('Items', await read(this.db, who, async (ctx) => {
-      const q = text(search).trim();
-      const rows = await ctx.tx.select({ id: items.id, code: items.code, name: items.name, uom: items.stockUom }).from(items)
-        .where(and(eq(items.status, 1), eq(items.hasVariants, false), eq(items.itemType, text(itemType)), q ? or(ilike(items.name, likeText(q)), ilike(items.code, likeText(q))) : undefined)).orderBy(asc(items.name)).limit(FOUND);
+      const rows = await itemChoices(ctx, { q: text(search), itemType: text(itemType) || undefined });
       return mongoIds(rows);
     }));
   }

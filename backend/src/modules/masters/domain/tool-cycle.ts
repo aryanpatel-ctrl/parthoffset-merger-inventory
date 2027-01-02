@@ -11,6 +11,8 @@ export const TOOL_CONDITIONS = {
   ready: { label: 'Ready' },
   issued: { label: 'Issued' },
   damaged: { label: 'Damaged' },
+  // Its life is used up (the architecture flow: Refurbish_Required): blocked until refurbished, or its use allowed
+  refurbish: { label: 'Refurbish Required' },
   retired: { label: 'Retired' },
 } as const;
 export type ToolCondition = keyof typeof TOOL_CONDITIONS;
@@ -21,9 +23,13 @@ export const TOOL_MOVES = {
   return: { label: 'Return', from: ['issued'], to: 'inspect', needsNote: false },
   inspect_ok: { label: 'Inspected: OK', from: ['inspect'], to: 'ready', needsNote: false },
   // Found damaged on inspection, or in the store
-  inspect_damaged: { label: 'Damaged', from: ['inspect', 'ready'], to: 'damaged', needsNote: true },
+  inspect_damaged: { label: 'Damaged', from: ['inspect', 'ready', 'refurbish'], to: 'damaged', needsNote: true },
   repaired: { label: 'Repaired', from: ['damaged'], to: 'inspect', needsNote: true },
-  retire: { label: 'Retire', from: ['inspect', 'ready', 'damaged'], to: 'retired', needsNote: true },
+  // Its life used up and refurbished (re-ruled, re-chromed, remade): a new life starts, inspected before it is used
+  refurbished: { label: 'Refurbished', from: ['refurbish'], to: 'inspect', needsNote: true },
+  // Authorised to run past its life for so many uses more (its own right), said why
+  allow_use: { label: 'Allow use', from: ['refurbish'], to: 'ready', needsNote: true },
+  retire: { label: 'Retire', from: ['inspect', 'ready', 'damaged', 'refurbish'], to: 'retired', needsNote: true },
   reinstate: { label: 'Bring back', from: ['retired'], to: 'inspect', needsNote: false },
 } as const satisfies Record<string, { label: string; from: readonly ToolCondition[]; to: ToolCondition; needsNote: boolean }>;
 export type ToolMove = keyof typeof TOOL_MOVES;
@@ -37,6 +43,7 @@ export const blockedWhy = (code: string, condition: string): string | null => {
     case 'issued': return `${code} is issued: it is returned and inspected first`;
     case 'inspect': return `${code} is to be inspected: inspect it first`;
     case 'damaged': return `${code} is damaged: it is repaired and inspected again first`;
+    case 'refurbish': return `${code} has used up its life: it is refurbished, or its further use allowed, first (Master › Tools)`;
     case 'retired': return `${code} is retired: bring it back and inspect it first`;
     default: return `${code} is ${condition}`;
   }
@@ -44,7 +51,7 @@ export const blockedWhy = (code: string, condition: string): string | null => {
 
 /** A tool kept for repeat orders may be chosen for one unless it is damaged or retired (inspected before it is issued) */
 export const reuseBlockedWhy = (code: string, condition: string): string | null =>
-  condition === 'damaged' || condition === 'retired' ? blockedWhy(code, condition) : null;
+  condition === 'damaged' || condition === 'retired' || condition === 'refurbish' ? blockedWhy(code, condition) : null;
 
 export const moveOf = (v: unknown): ToolMove => {
   const k = String(v ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_');
@@ -73,5 +80,26 @@ export const usesOf = (v: unknown): number => {
   if (v === undefined || v === null || v === '') return 1;
   const n = Number(v);
   if (!Number.isInteger(n) || n < 1 || n > 1_000_000) throw new DomainError('The uses are a whole number from 1 to 1,000,000', 422);
+  return n;
+};
+
+/** A tool's life: the uses it gives before it is refurbished (none: no limit), from where its present life started */
+export interface ToolLife { usageCount: number; maxUses: number | null; lifeFrom: number; lifeExtra: number }
+/** The uses of its present life, and what is left before it is refurbished (null: no limit) */
+export const lifeOf = (t: ToolLife): { used: number; limit: number | null; left: number | null } => {
+  const used = Math.max(0, t.usageCount - t.lifeFrom);
+  const limit = t.maxUses === null ? null : t.maxUses + t.lifeExtra;
+  return { used, limit, left: limit === null ? null : Math.max(0, limit - used) };
+};
+/** Its life is used up: it is refurbished before the next job */
+export const lifeOver = (t: ToolLife): boolean => {
+  const l = lifeOf(t);
+  return l.limit !== null && l.used >= l.limit;
+};
+/** The life it is given: a whole number of uses from 1; none: no limit */
+export const maxUsesOf = (v: unknown): number | null => {
+  if (v === undefined || v === null || v === '') return null;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 1 || n > 100_000_000) throw new DomainError('The life is a whole number of uses from 1 to 10,00,00,000 (blank: no limit)', 422);
   return n;
 };

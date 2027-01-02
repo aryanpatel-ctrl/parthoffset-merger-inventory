@@ -41,6 +41,7 @@ import DateInputField from "../../../components/forms/DateInputField";
 import { StepBar, DocumentInfoCard, ReasonDialog } from "../components";
 import useStepView from "../hooks/useStepView";
 import useUnsavedChanges from "../hooks/useUnsavedChanges";
+import { Scan, findPallets, sameId } from "../pallets/parts";
 import useInventoryEnums from "../hooks/useInventoryEnums";
 import { snapshotOf } from "../utils/unsavedChanges.js";
 import { getStepForStatus, reachedStepOf } from "../utils/stepView.js";
@@ -306,7 +307,7 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
           ...prev,
           items: linesFromMr(mr, issueData.items || []).filter((line) => !own || own.has(line.mrItemIndex)).map((line) => {
             const typed = (prev.items || []).find((x) => x.touched && x.mrItemIndex === line.mrItemIndex);
-            return typed ? { ...line, issuedQuantity: typed.issuedQuantity, fromLocation: typed.fromLocation, locationName: typed.locationName, touched: true } : line;
+            return typed ? { ...line, issuedQuantity: typed.issuedQuantity, fromLocation: typed.fromLocation, locationName: typed.locationName, scanned: typed.scanned, touched: true } : line;
           }),
         }));
       } catch (error) {
@@ -397,6 +398,46 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
     setFormData((prev) => ({ ...prev, items: updatedItems }));
   };
 
+  // Pallets scanned (owner 2027-01-01): each goes to its item's line and fills its quantity, never past what the line may
+  // take; the issue then takes exactly these pallets
+  const mayScan = hasPermission("materialIssue_issue");
+  const scannedLines = formData.items.filter((item) => item.scanned?.length);
+  const factorOf = (item) => Number(item.conversionFactor) || 1;
+  const scannedQty = (item) => Math.round(((item.scanned || []).reduce((t, p) => t + p.quantity, 0) / factorOf(item)) * 1000) / 1000;
+  const mostOf = (item) => item.maxQuantity ?? item.remainingQuantity ?? 0;
+  const samePallet = (a, b) => a.storageLocationId === b.storageLocationId && a.batch === b.batch;
+  const overScanned = scannedLines.find((item) => (Number(item.issuedQuantity) || 0) > scannedQty(item) + 1e-6);
+  const withPallets = (item, scanned) => {
+    const next = { ...item, scanned, fromLocation: "", locationName: "", touched: true };
+    return { ...next, issuedQuantity: Math.min(scannedQty(next), item.remainingQuantity || 0) };
+  };
+  const lineOfPallet = (pallet) => {
+    const mine = formData.items.map((item, i) => ({ item, i })).filter(({ item }) => !atStep(item) && sameId(item.itemId, pallet.itemId));
+    return mine.find(({ item }) => scannedQty(item) < (item.remainingQuantity || 0)) || mine[0];
+  };
+  const scanPallet = async (code) => {
+    let found;
+    try {
+      found = await findPallets(code);
+    } catch (error) {
+      showError("Not found", serverMessage(error, "The pallet could not be read"));
+      return;
+    }
+    const pallets = found.filter((p) => lineOfPallet(p));
+    if (!found.length) { showError("Not found", `${code} is not in stock`); return; }
+    if (!pallets.length) { showError("Not for this job", `${found[0].item?.name || code} is not on this requisition`); return; }
+    const fresh = pallets.filter((pallet) => !formData.items.some((item) => item.scanned?.some((p) => samePallet(p, pallet))));
+    if (!fresh.length) { showError("Scanned already", pallets[0].batch); return; }
+    if (fresh.length > 1) return fresh;
+    takePallet(fresh[0]);
+  };
+  const takePallet = (pallet) => {
+    const { item, i } = lineOfPallet(pallet);
+    if (scannedQty(item) >= (item.remainingQuantity || 0)) { showError("Enough scanned", `${item.itemName} needs no more`); return; }
+    setFormData((prev) => ({ ...prev, items: prev.items.map((x, k) => (k === i ? withPallets(x, [...(x.scanned || []), pallet]) : x)) }));
+  };
+  const dropPallet = (index, pallet) => setFormData((prev) => ({ ...prev, items: prev.items.map((x, k) => (k === index ? withPallets(x, x.scanned.filter((p) => !samePallet(p, pallet))) : x)) }));
+
   const handleReturnItemChange = (index, value) => {
     const updatedItems = [...returnData.items];
     updatedItems[index] = {
@@ -424,10 +465,12 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
     }
 
     // Validate each item's issue qty doesn't exceed remaining qty
-    const invalidItems = formData.items.filter((item) => !atStep(item) && qty(item) > (item.maxQuantity ?? item.remainingQuantity ?? 0));
+    const invalidItems = formData.items.filter((item) => !atStep(item) && qty(item) > mostOf(item));
     if (invalidItems.length > 0) {
       newErrors.items = `Issue Qty cannot be more than the line may take (its remaining, with the over-issue allowance) for: ${invalidItems.map((i) => i.itemName).join(", ")}`;
     }
+
+    if (overScanned) newErrors.items = `The scanned pallets of ${overScanned.itemName} hold only ${scannedQty(overScanned)} ${overScanned.unit}`;
 
     setErrors(newErrors);
     return newErrors;
@@ -460,6 +503,14 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
       items: transformedItems,
       remarks: data.remarks || undefined,
     };
+  };
+
+  /** The pallets scanned, by the line's place among the lines sent */
+  const scannedBody = () => {
+    const scanned = formData.items.filter((item) => !atStep(item) && (parseFloat(item.issuedQuantity) || 0) > 0)
+      .map((item, itemIndex) => ({ itemIndex, lots: (item.scanned || []).map((p) => ({ storageLocationId: p.storageLocationId, batch: p.batch })) }))
+      .filter((x) => x.lots.length);
+    return scanned.length ? { scanned } : undefined;
   };
 
   // Form submission - Save Draft only
@@ -543,7 +594,7 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
       }
 
       // Now confirm the issue - this takes the material out of stock
-      const confirmResponse = await save(materialIssueService.confirmIssue, issueId);
+      const confirmResponse = await save(materialIssueService.confirmIssue, issueId, scannedBody());
       if (confirmResponse?.status) {
         showSuccess("Issued", "Material Issue confirmed - stock deducted");
         navigate(docUrlOf("issue", issueId), { replace: !id });
@@ -638,23 +689,26 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
         {/* The next step on top (owner 2026-11-17: as the Work Order's Edit): save the draft, or issue the material */}
         {!isViewMode && !isReturnMode && (
           <HStack justify="flex-end" spacing={2} mb={2} data-testid="issue-next-step">
-            <CustomButton
-              leftIcon={<FiSave />}
-              onClick={() => handleSubmit(true)}
-              isLoading={saving}
-              isDisabled={saving}
-              designType={3}
-              style={{ height: "1.75rem", fontSize: "0.8rem" }}
-            >
-              Save Draft
-            </CustomButton>
+            {/* A draft does not keep scanned pallets: they are issued now */}
+            <Tooltip label={scannedLines.length ? "Pallets are scanned: confirm the issue, or take them off first" : ""} isDisabled={!scannedLines.length} shouldWrapChildren>
+              <CustomButton
+                leftIcon={<FiSave />}
+                onClick={() => handleSubmit(true)}
+                isLoading={saving}
+                isDisabled={saving || scannedLines.length > 0}
+                designType={3}
+                style={{ height: "1.75rem", fontSize: "0.8rem" }}
+              >
+                Save Draft
+              </CustomButton>
+            </Tooltip>
             {/* Stock leaves the store: the server needs materialIssue_issue */}
             {hasPermission("materialIssue_issue") && (
               <CustomButton
                 leftIcon={<FiCheck />}
                 onClick={() => handleSubmit(false)}
                 isLoading={saving}
-                isDisabled={saving || formData.items.some((item) => (Number(item.issuedQuantity) || 0) > (item.maxQuantity ?? item.remainingQuantity ?? 0))}
+                isDisabled={saving || !!overScanned || formData.items.some((item) => (Number(item.issuedQuantity) || 0) > mostOf(item))}
                 colorScheme="green"
                 style={{ height: "1.75rem", fontSize: "0.8rem" }}
               >
@@ -841,6 +895,7 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
                 <Text fontSize="0.85rem" fontWeight="semibold">
                   {isReturnMode ? "Items to Return" : "Items"}
                 </Text>
+                {!isViewMode && !isReturnMode && mayScan && formData.items.length > 0 && <Scan label="Scan a pallet" onScan={scanPallet} onPick={takePallet} testId="issue-scan" />}
               </HStack>
               <TableContainer borderRadius="md" border="1px solid" borderColor="gray.200">
                 <Table size="sm" variant="simple">
@@ -938,6 +993,9 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
                                     {stockHint(item.issuedQuantity, item)} from stock
                                   </Text>
                                 )}
+                                {!isViewMode && item.scanned?.length > 0 && (Number(item.issuedQuantity) || 0) > scannedQty(item) + 1e-6 && (
+                                  <Text fontSize="0.65rem" color="red.500" whiteSpace="nowrap" role="alert">The scanned pallets hold {scannedQty(item)} {item.unit}</Text>
+                                )}
                                 {!isViewMode && item.issuedQuantity > (item.maxQuantity ?? item.remainingQuantity) && (
                                   <Text fontSize="0.65rem" color="red.500" whiteSpace="nowrap" role="alert">
                                     Only {item.remainingQuantity} {item.unit} requested on this line{(item.maxQuantity ?? 0) > item.remainingQuantity ? ` (${item.maxQuantity} with the allowance)` : ""}
@@ -954,6 +1012,13 @@ export default function MaterialIssueForm({ id: propId, isReadOnly, onClose }) {
                                   <Text fontSize="0.65rem" color="gray.500">On the floor</Text>
                                 ) : isViewMode ? (
                                   <Text fontSize="0.75rem">{item.locationName || "—"}</Text>
+                                ) : item.scanned?.length ? (
+                                  item.scanned.map((p) => (
+                                    <HStack key={`${p.storageLocationId}|${p.batch}`} spacing={2} fontSize="0.7rem" data-testid={`issue-pallet-${p.batch}`}>
+                                      <Text whiteSpace="nowrap"><b>{p.batch}</b>{`, ${p.rack || p.place}, ${formatPlaceQty(p.quantity)} ${item.stockUom || item.unit}`}</Text>
+                                      <CustomButton designType={3} onClick={() => dropPallet(index, p)} style={{ height: "1.2rem", fontSize: "0.65rem", padding: "0 0.4rem" }}>Remove</CustomButton>
+                                    </HStack>
+                                  ))
                                 ) : (
                                   <>
                                     <Select

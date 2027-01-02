@@ -73,6 +73,8 @@ export interface GrnInput {
   /** The gate entry the goods came in by: the GRN takes it (one GRN at a time), its challan fills what is not given */
   gateEntryId?: string | null;
   lines?: GrnLineInput[];
+  /** Counted pallet by pallet (owner 2027-01-01): a PO line may come on several lines, each pallet its own batch (<GRN number>-P<line>) */
+  pallets?: boolean;
 }
 export interface QcInput { inspectedOn?: string | null; notes?: string | null; rejectLocationId?: string | null; lines?: QcLineInput[] }
 
@@ -188,6 +190,18 @@ export class GrnService {
     for (const item of rows) await this.storage.assertMayKeep(ctx, { plantId, item, location: loc }, item.name);
   }
 
+  /** What is here already on these POs and not received yet: their open GRNs by line, and the POs with an open gate entry */
+  async arrivedOn(ctx: Ctx, poIds: string[]) {
+    if (!poIds.length) return { lines: new Map<string, number>(), atGate: new Set<string>() };
+    const lines = await ctx.tx.execute<{ id: string; q: string }>(sql`
+      select gl.po_line_id as id, sum(gl.received_stock) as q from grn_lines gl join documents d on d.id = gl.grn_id join po_lines pl on pl.id = gl.po_line_id
+      where pl.po_id in ${poIds} and d.status in ${NOT_POSTED} group by gl.po_line_id`);
+    const gates = await ctx.tx.execute<{ id: string }>(sql`
+      select g.po_id as id from gate_entries g join documents d on d.id = g.id where d.status = 'open' and g.po_id in ${poIds}
+      union select pl.po_id from gate_entry_lines gl join documents d on d.id = gl.gate_entry_id join po_lines pl on pl.id = gl.po_line_id where d.status = 'open' and pl.po_id in ${poIds}`);
+    return { lines: new Map(lines.rows.map((r) => [r.id, Number(r.q)])), atGate: new Set(gates.rows.map((r) => r.id)) };
+  }
+
   /** What other GRNs not yet checked claim on each PO line (stock units, and the PO line's unit), with their numbers */
   private async inOpenGrns(ctx: Ctx, poLineIds: string[], exceptGrnId?: string) {
     if (!poLineIds.length) return new Map<string, { quantity: number; orderQuantity: number; numbers: string }>();
@@ -203,7 +217,7 @@ export class GrnService {
    * The lines as stored: PO lines, in their unit and in stock units, never more than each still has open; the expiry
    * each delivery comes with on `receiptDate`
    */
-  private async lineValues(ctx: Ctx, pos: Pos, input: GrnLineInput[] | undefined, receiptDate: string, exceptGrnId?: string, beyond: { allowed: boolean; reason: string | null } = { allowed: false, reason: null }) {
+  private async lineValues(ctx: Ctx, pos: Pos, input: GrnLineInput[] | undefined, receiptDate: string, exceptGrnId?: string, beyond: { allowed: boolean; reason: string | null } = { allowed: false, reason: null }, pallets = false) {
     if (!Array.isArray(input) || !input.length) throw new DomainError('A GRN needs at least one line', 422);
     if (input.length > 200) throw new DomainError('A GRN has at most 200 lines', 422);
     const po = pos.first;
@@ -221,7 +235,8 @@ export class GrnService {
       const linePo = l?.poLineId ? pos.of(l.poLineId) : undefined;
       const pl = linePo?.lines.find((x) => x.id === l?.poLineId);
       if (!pl || !linePo) throw new DomainError(`${at} is not a line of ${this.namesOf(pos)}`, 422);
-      if (seen.has(pl.id)) throw new DomainError(`${at} repeats line ${seen.get(pl.id)} (the same PO line): change the quantity there instead`, 422);
+      const before = roundTo(input.slice(0, i).filter((x) => x?.poLineId === pl.id).reduce((t, x) => t + x.quantity, 0), 3);
+      if (seen.has(pl.id) && !pallets) throw new DomainError(`${at} repeats line ${seen.get(pl.id)} (the same PO line): change the quantity there instead`, 422);
       seen.set(pl.id, i + 1);
       if (pl.status === 'cancelled') throw new DomainError(`${at}: line ${pl.lineNo} of ${linePo.number} is cancelled`, 409);
       if (!(typeof l.quantity === 'number' && Number.isFinite(l.quantity) && l.quantity > 0)) throw new DomainError(`${at}: the quantity received must be more than 0`, 422);
@@ -237,11 +252,11 @@ export class GrnService {
       // right overDeliveryReceipt_allow and a reason (never more than was ordered with nothing at all open is a typing check)
       const over = overOf(pl.itemId);
       const open = openWithTolerance(pl, other?.orderQuantity ?? 0, over);
-      if (roundTo(l.quantity - open, 3) > 0) {
+      if (roundTo(before + l.quantity - open, 3) > 0) {
         const said = `${at}: only ${open} ${pl.uom} ${open === 1 ? 'is' : 'are'} still open on ${linePo.number}${over > 0 ? ` (with ${over}% over-receipt allowed)` : ''}${other ? ` (${other.orderQuantity} ${pl.uom} in ${other.numbers}, not checked yet)` : ''}`;
         if (!beyond.allowed) throw new DomainError(beyond.reason !== null ? `${said}. Receiving more needs the right ${OVER_RECEIVE_RIGHT}` : said, 409);
         if (!beyond.reason) throw new DomainError(`${said}: say why more is received (the over-receipt reason)`, 422);
-        exceeded.push(`${linePo.number} line ${pl.lineNo}: ${l.quantity} ${pl.uom} (${open} open)`);
+        exceeded.push(`${linePo.number} line ${pl.lineNo}: ${roundTo(before + l.quantity, 3)} ${pl.uom} (${open} open)`);
       }
       const varianceReason = checkVariance(at, { quantity: l.quantity, challanQuantity: l.challanQuantity, varianceReason: l.varianceReason }, varianceCodes);
       const countedStock = checkCount(at, { counted: l.countedQuantity, expected: receivedStock, boughtIn: pl.uom, stockUom: pl.stockUom, decimals, tolerancePercent: countTolerance });
@@ -308,7 +323,7 @@ export class GrnService {
     } : input;
     const head = await this.header(ctx, pos, filled);
     const beyond = this.beyondOf(input, po, rights);
-    const lines = await this.lineValues(ctx, pos, filled.lines, head.receiptDate, undefined, beyond);
+    const lines = await this.lineValues(ctx, pos, filled.lines, head.receiptDate, undefined, beyond, input.pallets === true);
     await this.assertKept(ctx, po.plantId, head.storageLocationId, lines.map((l) => l.itemId));
     const { label: number } = await this.docs.register(ctx, { id, docType: GRN, companyId: po.companyId, plantId: po.plantId, from: { id: po.id, relation: 'received_as' } });
     // Every other PO on it links to it too (document flow)
@@ -318,7 +333,7 @@ export class GrnService {
       ...(lines.exceeded.length ? { overReceiptReason: beyond.reason, overReceiptBy: ctx.userId } : {}),
     });
     if (gate) await this.gates.linkGrn(ctx, gate.id, id);
-    await this.insertLines(ctx, id, number, lines);
+    await this.insertLines(ctx, id, number, lines, input.pallets === true);
     if (lines.exceeded.length) await this.audit.record(ctx, { docType: GRN, docId: id, action: 'update', changes: [{ field: 'over-receipt', from: null, to: lines.exceeded }], reason: beyond.reason });
     return this.get(ctx, id);
   }
@@ -329,11 +344,11 @@ export class GrnService {
     return { allowed: !!rights.mayOverReceive?.({ companyId: po.companyId, plantId: po.plantId }), reason };
   }
 
-  private async insertLines(ctx: Ctx, grnId: string, number: string, lines: Awaited<ReturnType<GrnService['lineValues']>>) {
+  private async insertLines(ctx: Ctx, grnId: string, number: string, lines: Awaited<ReturnType<GrnService['lineValues']>>, pallets = false) {
     await ctx.tx.insert(grnLines).values(lines.map((l) => ({
       tenantId: ctx.tenantId, grnId, lineNo: l.lineNo, poLineId: l.poLineId, itemId: l.itemId, quantity: String(l.quantity), uom: l.uom, receivedStock: String(l.receivedStock),
       countedStock: l.countedStock === null ? null : String(l.countedStock), challanQuantity: l.challanQuantity === null ? null : String(l.challanQuantity), varianceReason: l.varianceReason, varianceNote: l.varianceNote,
-      supplierBatch: l.supplierBatch, batch: l.supplierBatch || number, expiryDate: l.expiryDate, expiryFrom: l.expiryFrom,
+      supplierBatch: l.supplierBatch, batch: l.supplierBatch || (pallets ? `${number}-P${l.lineNo}` : number), expiryDate: l.expiryDate, expiryFrom: l.expiryFrom,
     })));
   }
 
@@ -368,7 +383,9 @@ export class GrnService {
     if (!lineInput && head.storageLocationId !== grn.storageLocationId) await this.assertKept(ctx, po.plantId, head.storageLocationId, grn.lines.map((l) => l.itemId));
     if (lineInput) {
       const beyond = this.beyondOf({ overReceiptReason: input.overReceiptReason ?? grn.overReceiptReason }, po, rights);
-      const lines = await this.lineValues(ctx, pos, lineInput, head.receiptDate, grnId, beyond);
+      // A delivery taken pallet by pallet stays so (each of its lines its own batch)
+      const pallets = input.pallets ?? grn.lines.some((l) => l.batch === `${grn.number}-P${l.lineNo}`);
+      const lines = await this.lineValues(ctx, pos, lineInput, head.receiptDate, grnId, beyond, pallets);
       if (lines.exceeded.length) {
         await ctx.tx.update(grns).set({ overReceiptReason: beyond.reason, overReceiptBy: ctx.userId }).where(eq(grns.id, grnId));
         changes.push({ field: 'over-receipt', from: null, to: lines.exceeded });
@@ -380,7 +397,7 @@ export class GrnService {
       const after = lines.map((l) => ({ poLineId: l.poLineId, quantity: l.quantity, batch: l.supplierBatch, expiryDate: l.expiryDate }));
       if (JSON.stringify(before) !== JSON.stringify(after)) changes.push({ field: 'lines', from: before, to: after });
       await ctx.tx.delete(grnLines).where(eq(grnLines.grnId, grnId));
-      await this.insertLines(ctx, grnId, grn.number, lines);
+      await this.insertLines(ctx, grnId, grn.number, lines, pallets);
     }
     if (changes.length) await this.audit.record(ctx, { docType: GRN, docId: grnId, action: 'update', changes });
     return this.get(ctx, grnId);
@@ -398,7 +415,7 @@ export class GrnService {
     for (const p of pos.all) this.assertReceivable(p);
     // Checked again; one let beyond its allowance (a reason and the right, when it was saved) stays so
     await this.lineValues(ctx, pos, grn.lines.map((l) => ({ poLineId: l.poLineId, quantity: l.quantity, challanQuantity: l.challanQuantity, varianceReason: l.varianceReason, batch: l.supplierBatch })), grn.receiptDate, grnId,
-      { allowed: !!grn.overReceiptReason, reason: grn.overReceiptReason });
+      { allowed: !!grn.overReceiptReason, reason: grn.overReceiptReason }, new Set(grn.lines.map((l) => l.poLineId)).size < grn.lines.length);
     // Deliveries of the same supplier batch may be in quality inspection together: they share its lot, and what
     // leaves it (accepted, rejected, a cancelled GRN) leaves at the lot's moving average
     const landed = new Map<string, number>();
@@ -608,7 +625,11 @@ export class GrnService {
         movementType: 'to_tool_vendor', itemId: l.itemId, storageLocationId: grn.storageLocationId, batch: l.batch, stockType: 'unrestricted', quantity, uom: l.stockUom, source: { docType: GRN, lineId: l.id },
       }))),
     }, { fromDocument: true });
-    for (const v of vendors) await this.vendorStock.add(ctx, doc, v, v.lines.reduce((t, x) => t + x.quantity, 0), `${doc.number}: delivered by the supplier`);
+    for (const v of vendors) {
+      const lines = new Set(v.lines.map((x) => x.l.id));
+      const value = -out.movements.filter((m) => m.sourceLineId && lines.has(m.sourceLineId)).reduce((t, m) => t + m.value, 0);
+      await this.vendorStock.add(ctx, doc, v, v.lines.reduce((t, x) => t + x.quantity, 0), `${doc.number}: delivered by the supplier`, value);
+    }
     return out.id;
   }
 
@@ -713,7 +734,7 @@ export class GrnService {
     if (original.status !== 'cancelled') throw new DomainError(`Only a cancelled GRN is amended: ${original.number} is ${label(original.status)}`, 409);
     const made = await this.create(ctx, {
       poId: original.poId, storageLocationId: original.storageLocationId, receiptDate: original.receiptDate, challanNo: original.challanNo, challanDate: original.challanDate,
-      vehicleNo: original.vehicleNo, lrNo: original.lrNo, remarks: original.remarks, gateEntryId: original.gateEntryId,
+      vehicleNo: original.vehicleNo, lrNo: original.lrNo, remarks: original.remarks, gateEntryId: original.gateEntryId, pallets: original.lines.some((l) => l.batch === `${original.number}-P${l.lineNo}`),
       lines: original.lines.map((l) => ({
         poLineId: l.poLineId, quantity: l.quantity, countedQuantity: l.countedStock, challanQuantity: l.challanQuantity, varianceReason: l.varianceReason, varianceNote: l.varianceNote, batch: l.supplierBatch,
         expiryDate: l.expiryFrom === 'supplier' ? l.expiryDate : null,

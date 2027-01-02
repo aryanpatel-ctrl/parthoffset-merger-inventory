@@ -1,5 +1,6 @@
+import { itemChoices } from '../item-choices';
 import { Body, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
-import { and, asc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, or, sql } from 'drizzle-orm';
 import { qualified } from '../../../db/sql-helpers';
 import { AuditService } from '../../../core/audit/audit.service';
 import { assertCan, Principal } from '../../../core/authz/authz';
@@ -184,13 +185,7 @@ export class CompatStockEntriesController {
   @Get('items')
   @RequirePermission(['stockEntry_create', 'stockEntry_update'])
   async pickItems(@Auth() who: Principal, @Query() q: Body) {
-    return oldOk('Items', await read(this.db, who, async (ctx) => {
-      const words = text(q.q);
-      const like = `%${words.replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
-      const rows = await ctx.tx.select({ id: items.id, code: items.code, name: items.name, stockUom: items.stockUom, uoms: sql<string[]>`array(select u.uom from item_uoms u where u.item_id = ${qualified(items.id)} order by u.uom)` })
-        .from(items).where(and(eq(items.status, 1), words ? or(ilike(items.name, like), ilike(items.code, like)) : undefined)).orderBy(asc(items.name)).limit(30);
-      return mongoIds(rows);
-    }));
+    return oldOk('Items', await read(this.db, who, async (ctx) => mongoIds(await itemChoices(ctx, { q: text(q.q) }))));
   }
 
   @Get(':id')

@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { bigint, boolean, check, foreignKey, index, integer, jsonb, numeric, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { tenants } from './core';
-import { paperTypes } from './order-masters';
+import { clients, paperTypes } from './order-masters';
 import { hsnCodes, itemGroups, priceLists } from './item-masters';
 
 /**
@@ -48,16 +48,27 @@ export const items = pgTable('items', {
   // receive this item, and a dispatch may send it above its order (%); null: the plant's settings
   // (receiving.over_receipt_percent, dispatch.over_delivery_pct). Beyond it only with the right and a reason
   overDeliveryReceiptAllowance: numeric('over_delivery_receipt_allowance', { precision: 9, scale: 3 }),
+  // A customer's own paper (owner 2027-01-01; 0373): that customer's item, used only for their jobs, bought by nobody; whose
+  // its scrap is: customer / us
+  ownerClientId: uuid('owner_client_id'),
+  scrapOwner: text('scrap_owner'),
+  // The platform's own item (0375): what reusable waste or blanks at a tooling vendor are kept under in the ledger
+  systemKey: text('system_key'),
   status: integer('status').notNull().default(1),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   uniqueIndex('items_tenant_code').on(t.tenantId, t.code),
+  uniqueIndex('items_system_key').on(t.tenantId, t.systemKey).where(sql`${t.systemKey} is not null`),
+  check('items_system_inactive', sql`${t.systemKey} is null or ${t.status} = 0`),
   foreignKey({ name: 'items_variant_of_fk', columns: [t.tenantId, t.variantOf], foreignColumns: [t.tenantId, t.id] }),
   foreignKey({ name: 'items_item_group_fk', columns: [t.tenantId, t.itemGroupId, t.itemType], foreignColumns: [itemGroups.tenantId, itemGroups.id, itemGroups.itemType] }),
   foreignKey({ name: 'items_hsn_fk', columns: [t.tenantId, t.hsnCode], foreignColumns: [hsnCodes.tenantId, hsnCodes.hsnCode] }),
   foreignKey({ name: 'items_purchase_uom_fk', columns: [t.tenantId, t.purchaseUom], foreignColumns: [units.tenantId, units.code] }),
+  foreignKey({ name: 'items_owner_client_fk', columns: [t.tenantId, t.ownerClientId], foreignColumns: [clients.tenantId, clients.id] }),
+  index('items_owner_client_fk_idx').on(t.tenantId, t.ownerClientId),
+  check('items_scrap_owner', sql`(${t.ownerClientId} is null and ${t.scrapOwner} is null) or (${t.ownerClientId} is not null and ${t.scrapOwner} in ('customer', 'us'))`),
   check('items_template_not_variant', sql`not (${t.hasVariants} and ${t.variantOf} is not null)`),
   check('items_variants_bought_only', sql`${t.itemType} <> 'finished' or (not ${t.hasVariants} and ${t.variantOf} is null)`),
   index('items_variant_of_fk_idx').on(t.tenantId, t.variantOf),

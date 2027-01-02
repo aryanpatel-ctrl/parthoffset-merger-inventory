@@ -1,5 +1,6 @@
 import { asc, eq } from 'drizzle-orm';
 import { readOnly } from '../../common/read-only';
+import { seesPlant } from '../../common/plant-scope';
 import { assertCan, can, Principal } from '../../core/authz/authz';
 import { DocumentService } from '../../core/documents/documents.service';
 import { Ctx, DbService } from '../../db/db.service';
@@ -22,14 +23,38 @@ export const readAs = <T>(db: DbService, who: Principal, work: (ctx: Ctx) => Pro
   db.inContext({ tenantId: who.tenantId, userId: who.userId }, async (ctx) => work(await readOnly(ctx)));
 
 /**
+ * The caller holds `permission` at the plant a write is for, where the row has a plant but no document of its own to
+ * check (a machine's maintenance, a CAPA, scrap). No plant given: the tenant's only plant; with several, the service
+ * asks for one. A row of no plant (a machine set to none) is everyone's
+ */
+export const atPlant = async (ctx: Ctx, who: Principal, permission: string, plantId: string | null | undefined, doing: string) => {
+  const all = await ctx.tx.select({ id: plants.id, companyId: plants.companyId }).from(plants);
+  const plant = plantId ? all.find((p) => p.id === plantId) : all.length === 1 ? all[0] : null;
+  if (plant) assertCan(who, permission, { companyId: plant.companyId, plantId: plant.id }, doing);
+};
+
+/**
+ * A read limited to the plants where the user holds `permission` (owner 2026-12-31: plant scope on the manufacturing
+ * lists): the lists show only those plants' rows (common/plant-scope inPlants) and a document of another plant is not
+ * found (docOfType). A user holding it at every plant reads as before
+ */
+export const readInPlants = <T>(db: DbService, who: Principal, permission: string, work: (ctx: Ctx) => Promise<T>): Promise<T> =>
+  db.inContext({ tenantId: who.tenantId, userId: who.userId }, async (ctx) => {
+    const all = await ctx.tx.select({ id: plants.id, companyId: plants.companyId }).from(plants);
+    const mine = all.filter((p) => can(who, permission, { companyId: p.companyId, plantId: p.id })).map((p) => p.id);
+    return work(await readOnly(mine.length === all.length ? ctx : { ...ctx, plantIds: mine }));
+  });
+
+/**
  * A document id from the screens (legacy 24-hex or a full UUID) as the platform's, checked to be a document of that
  * type. Not found, or another type: the current app's 404 with `notFound`.
  */
 export const docOfType = async (ctx: Ctx, id: unknown, docType: string | string[], notFound: string) => {
   const uuid = await platformId(ctx.tx, documents, id, notFound);
-  const [row] = await ctx.tx.select({ docType: documents.docType }).from(documents).where(eq(documents.id, uuid)).limit(1);
+  const [row] = await ctx.tx.select({ docType: documents.docType, plantId: documents.plantId }).from(documents).where(eq(documents.id, uuid)).limit(1);
   const types = Array.isArray(docType) ? docType : [docType];
-  if (!row || !types.includes(row.docType)) throw new CompatError(404, notFound);
+  // Another plant's document in a read limited to the user's plants: not found, as if it were not there
+  if (!row || !types.includes(row.docType) || !seesPlant(ctx, row.plantId)) throw new CompatError(404, notFound);
   return uuid;
 };
 

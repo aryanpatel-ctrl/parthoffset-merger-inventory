@@ -123,7 +123,7 @@ describe('Stock Balance and the item page', () => {
 });
 
 describe('reorder levels and projected stock', () => {
-  const p = { onHand: 5, heldForMrs: 0, freeNow: 5, onOrder: 0, inRfq: 0, requested: 50, wanted: 0, waiting: 0, projected: 55, docs: { held: [], onOrder: [], inRfq: [], requested: [{ docId: U(7), number: 'MR-1', qty: 50 }], wanted: [], waiting: [] } };
+  const p = { onHand: 5, heldForMrs: 0, freeNow: 5, onOrder: 0, late: 0, inRfq: 0, requested: 50, wanted: 0, waiting: 0, projected: 55, docs: { held: [], onOrder: [], late: [], inRfq: [], requested: [{ docId: U(7), number: 'MR-1', qty: 50 }], wanted: [], waiting: [] } };
   test('the current words (wantedByApproved, waitingApproval), documents as { _id, number, qty }', () => {
     expect(oldProjection(p, [{ docId: U(7), number: 'MR-1' }])).toMatchObject({
       wantedByApproved: 0, waitingApproval: 0, projected: 55, docs: { requested: [{ _id: U(7).replace(/-/g, '').slice(0, 24), number: 'MR-1', qty: 50 }], reorderMrs: [{ number: 'MR-1' }] },

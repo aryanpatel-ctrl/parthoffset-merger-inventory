@@ -17,6 +17,7 @@ import { MachinesService, PRESS_NEEDS_COLOURS } from './machines.service';
 import { MachineTypesService } from './machine-types.service';
 import { HolidayListsService } from './holiday-lists.service';
 import { ProcessMasterService } from './process-master.service';
+import { QcInstrumentsService } from './qc-instruments.service';
 import { QcCheckListService } from './qc-check-list.service';
 import { MasterCodesService } from './master-codes.service';
 import { ManufacturingBaselineService } from './manufacturing-baseline.service';
@@ -59,7 +60,7 @@ const ITEM_MASTERS = [ItemAttributesService, ItemVariantsService, ItemTaxTemplat
 // The parties' own masters (report 2026-12-01 items 12, 13, as ERPNext): Payment Term and Payment Terms Template; Address & Contacts
 const PARTY_MASTERS = [PaymentTermsService, AddressContactsService];
 const PRODUCTION_MASTERS = [MachinesService, MachineTypesService, HolidayListsService, ToolsService, RoutingsService, OperationTypesService, ReasonsService, ShiftsService, FloorPeopleService, OperationStandardsService,
-  ManufacturingBaselineService, QcCheckListService];
+  ManufacturingBaselineService, QcCheckListService, QcInstrumentsService];
 
 /**
  * Masters: the item master (every type) and suppliers (with their roles: material, tooling, job work); the order flow's

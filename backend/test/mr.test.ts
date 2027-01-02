@@ -23,7 +23,7 @@ import { MrInput, MrService, PURPOSE_REQUIRED } from '../src/modules/stock/mr.se
 import { StockLedgerService } from '../src/modules/stock/stock-ledger.service';
 import { MaterialIssueService } from '../src/modules/stock/material-issue.service';
 import { changeLog } from '../src/db/schema';
-import { HOLD_ORDER } from '../src/modules/stock/reservation.service';
+import { HOLD_DAYS, HOLD_ORDER, ReservationService } from '../src/modules/stock/reservation.service';
 import { ItemsService } from '../src/modules/masters/items.service';
 import { startApp } from './helpers';
 
@@ -213,6 +213,50 @@ describe('reservations', () => {
     // By need date the job's date decides: no hold is moved by hand
     await inT((ctx) => app.get(SettingsService).set(ctx, HOLD_ORDER, 'need_date', { plantId: t.ahd }));
     expect(await refusal(move('meena', 'client moved the date'))).toBe('Here the job needing the stock soonest gets it first (setting Hold order: need date), so a hold is not moved by hand: change the job\'s required-by date instead');
+  });
+
+  test('a hold with a last day (0369): none by default; past the plant\'s hold days the line keeps only its own goods, unless its job is released; Extend gives it a later day, behind the lines holding now; Release and Reserve again', async () => {
+    await stock(500);
+    const day = (n: number) => new Date(Date.now() + n * 864e5).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    const [oldJob, newJob] = [await job(), await job()];
+    const old = await raise({ jobDocId: oldJob, lines: [paperLine(400)] });
+    const fresh = await raise({ jobDocId: newJob, lines: [paperLine(300)] });
+    for (const mr of [old, fresh]) await submit(mr.id);
+    await review(old.id, [{ lineId: old.lines[0].id, decision: 'approve' }]);
+    await review(fresh.id, [{ lineId: fresh.lines[0].id, decision: 'approve' }]);
+    const held = async () => [(await figures(old.id))[0].reserved, (await figures(fresh.id))[0].reserved];
+    const list = async (tab?: 'reserved' | 'ending' | 'expired' | 'released' | 'done') => inT((ctx) => app.get(ReservationService).holdsList(ctx, { plantIds: [t.ahd], tab, limit: 50, offset: 0 }));
+    const rowOf = async (mrId: string) => (await list()).rows.find((r) => r.mrId === mrId)!;
+    // Held 30 days ago; with no hold days (the default) nothing ends
+    await owner.query(`update mr_lines set held_since = now() - interval '30 days' where id = $1`, [old.lines[0].id]);
+    expect(await held()).toEqual([400, 100]);
+    expect((await rowOf(old.id))).toMatchObject({ status: 'reserved', ends: null, need: 400, consumed: 0, reserved: 400, short: 0, released: 0 });
+    expect((await rowOf(fresh.id))).toMatchObject({ status: 'reserved', reserved: 100, short: 200 });
+    // 7 days at the plant: the old line is past its last day, the stock goes to the next
+    await inT((ctx) => app.get(SettingsService).set(ctx, HOLD_DAYS, 7, { plantId: t.ahd }));
+    expect(await held()).toEqual([0, 300]);
+    expect((await rowOf(old.id))).toMatchObject({ status: 'expired', ends: day(-23), reserved: 0, released: 400, daysLeft: -23 });
+    expect((await list()).counts).toMatchObject({ expired: 1, reserved: 1 });
+    expect((await list('expired')).rows.map((r) => r.mrNumber)).toEqual([old.number]);
+    // A job released keeps its hold whatever the day
+    await owner.query(`insert into meta.doc_type_statuses (doc_type, status) values ('TJOB', 'released') on conflict do nothing`);
+    await owner.query(`update documents set status = 'released' where id = $1`, [oldJob]);
+    expect(await held()).toEqual([400, 100]);
+    await owner.query(`update documents set status = (select status from documents where id = $2) where id = $1`, [oldJob, newJob]);
+    expect(await held()).toEqual([0, 300]);
+    // Extend: with a reason, today or later; the line comes back behind the one holding now
+    const extend = (until: unknown, reason: unknown) => inT((ctx) => mrs.extendHold(ctx, old.id, [old.lines[0].id], until, reason), 'meena');
+    expect(await refusal(extend(day(5), ''))).toBe('Give the reason for keeping the stock longer (at least 3 characters)');
+    expect(await refusal(extend(day(-1), 'client confirmed'))).toBe('The day the stock is kept until can\'t be before today');
+    expect(await extend(day(5), 'client confirmed')).toBe(1);
+    expect(await held()).toEqual([200, 300]);
+    expect((await rowOf(old.id))).toMatchObject({ status: 'reserved', ends: day(5), endsTyped: true, reserved: 200, short: 200 });
+    // Release: the line gives its stock up; Reserve again takes what is free
+    await inT((ctx) => mrs.unreserveLines(ctx, old.id, [old.lines[0].id], 'job postponed'), 'meena');
+    expect(await held()).toEqual([0, 300]);
+    expect((await rowOf(old.id))).toMatchObject({ status: 'released', released: 400, releaseReason: 'job postponed' });
+    await inT((ctx) => mrs.reserveLines(ctx, old.id, [old.lines[0].id]), 'meena');
+    expect(await held()).toEqual([200, 300]);
   });
 
   test('held since: kept through a decision changed back and forth, cleared when held or rejected, and filled for old lines by the migration', async () => {

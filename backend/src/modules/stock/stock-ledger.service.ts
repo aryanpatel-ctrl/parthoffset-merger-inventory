@@ -8,7 +8,7 @@ import { SettingsService } from '../../core/settings/settings.service';
 import { DocumentService } from '../../core/documents/documents.service';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
-import { isManufacturingPlace, LOCATION_KINDS, LocationKind } from '../../core/org/location-kinds';
+import { isManufacturingPlace, LOCATION_KINDS, LocationKind, TRANSIT } from '../../core/org/location-kinds';
 import { assertNotGroup, locationSubtreeSql } from '../../core/org/location-tree';
 import { companies, items, materialDocuments, plants, stockBalances, stockBatches, stockMovements, storageLocations } from '../../db/schema';
 import { ItemsService } from '../masters/items.service';
@@ -19,7 +19,7 @@ import { AGE_STARTERS, MOVEMENT_TYPES, MovementType, movementTypeOf, SpecialStoc
 import { roundTo } from '../../common/numbers';
 import { frozenFrom, frozenWhy, postingMoment } from './domain/posting-date';
 import { localToday } from '../../common/local-dates';
-import { ReservationService, USABLE_KINDS } from './reservation.service';
+import { HOLDABLE_KINDS, ReservationService } from './reservation.service';
 import { HoldHistoryService } from './hold-history.service';
 
 export const MATDOC = 'MATDOC';
@@ -103,8 +103,8 @@ interface Leg {
 /** How a movement got its value (0315): see drizzle/0315_stock_repost.sql */
 type ValueRule = 'given' | 'average' | 'pair' | 'reverses' | 'target' | 'repack' | 'zero';
 
-/** Usable stock: unrestricted, free (no owner's special stock), in a usable kind of location */
-const isUsable = (kind: string, lot: { stockType: string; specialStock: string }) => lot.stockType === 'unrestricted' && lot.specialStock === '' && USABLE_KINDS.includes(kind);
+/** Usable stock: unrestricted, free (no owner's special stock), in a usable kind of location or on its way to one */
+const isUsable = (kind: string, lot: { stockType: string; specialStock: string }) => lot.stockType === 'unrestricted' && lot.specialStock === '' && HOLDABLE_KINDS.includes(kind);
 const olderOf = (a: Date | null, b: Date | null) => (a && b ? (a <= b ? a : b) : a ?? b);
 const kindWords = (kinds: readonly string[]) => kinds.map((k) => LOCATION_KINDS[k as LocationKind]?.toLowerCase() ?? k).join(' or ');
 const specialWords = (s: SpecialStock) => (s === 'job' ? 'a job\'s stock' : s === 'order' ? 'an order\'s stock' : s === 'vendor' ? 'stock at a supplier' : 'free stock');
@@ -116,6 +116,7 @@ const specialWords = (s: SpecialStock) => (s === 'job' ? 'a job\'s stock' : s ==
 const placeAllowed = (loc: { name: string; kind: string }, mt: MovementType, at: string, side: 'from' | 'to', special: SpecialStock) => {
   const m = mt.manufacturing;
   if (!m) {
+    if (loc.kind === TRANSIT) throw new DomainError(`${at}: ${loc.name} holds only what a stock transfer sent: receive or settle that transfer`, 422);
     if (isManufacturingPlace(loc.kind)) {
       throw new DomainError(`${at}: ${loc.name} is a manufacturing place (${LOCATION_KINDS[loc.kind as LocationKind].toLowerCase()}): only manufacturing documents post there, not this ${mt.label.toLowerCase()}`, 422);
     }

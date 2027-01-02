@@ -10,10 +10,11 @@ import { toReturn } from '../../../modules/receiving/domain/return-rules';
 import { GrnService } from '../../../modules/receiving/grn.service';
 import { GateEntryService } from '../../../modules/receiving/gate-entry.service';
 import { PoService } from '../../../modules/purchasing/po.service';
+import { paperSpecs } from '../../../modules/inventory-desk/item-views';
 import { PurchaseReturnService } from '../../../modules/receiving/purchase-return.service';
 import { itemRows, L, people, supplierRefs } from '../shared';
 import { oldPoStatus } from '../po/old-po';
-import { factorOf, Grn, HistoryRow, mergedPo, oldDebitNote, oldGrn, oldGrnStatus, oldReturn, Pr, round6 } from './old-receiving';
+import { factorOf, Grn, HistoryRow, mergedPo, oldDebitNote, oldGrn, oldGrnStatus, oldReturn, Pr, round6, countedInSheets } from './old-receiving';
 
 /**
  * Reads a receiving document and what its current-app shape needs besides it (the PO, the people and supplier as
@@ -50,10 +51,11 @@ export class ReceivingReader {
     const landed = grn.status === 'qc_done' ? new Map((await Promise.all(pos.map((p) => this.pos.landedRates(ctx, p)))).flatMap((m) => [...m])) : null;
     const cancelReason = grn.status === 'cancelled' ? ([...await this.history(ctx, grnId)].reverse().find((h) => h.action === 'cancel')?.reason ?? null) : null;
     const types = await itemRows(ctx, grn.lines.map((l) => l.itemId));
+    const specs = await paperSpecs(ctx, [...types.keys()]);
     const gate = grn.gateEntryId ? await this.gates.get(ctx, grn.gateEntryId) : null;
     const prHistory = pr ? await this.history(ctx, pr.id) : [];
     const old = oldGrn(grn, {
-      po, itemTypes: new Map([...types].map(([id, r]) => [id, r.itemType])), people: await people(ctx, [grn.createdBy, grn.sentToQcBy, grn.inspection?.inspectedBy, grn.postedBy, ...prHistory.map((h) => h.userId as string)]),
+      po, specs, itemTypes: new Map([...types].map(([id, r]) => [id, r.itemType])), people: await people(ctx, [grn.createdBy, grn.sentToQcBy, grn.inspection?.inspectedBy, grn.postedBy, ...prHistory.map((h) => h.userId as string)]),
       supplier: (await supplierRefs(ctx, [grn.supplierId])).get(grn.supplierId) ?? null, location: { code: loc?.code ?? null }, pr, landed,
       createdAt: times?.createdAt ?? null, updatedAt: times?.updatedAt ?? null, qcAt: qc?.at ?? null, cancelReason, gate, prHistory,
     });
@@ -73,15 +75,25 @@ export class ReceivingReader {
   async grnRowItems(ctx: Ctx, grnIds: string[]) {
     const out = new Map<string, Record<string, unknown>[]>();
     if (!grnIds.length) return out;
-    const rows = await ctx.tx.select({ l: grnLines, itemName: items.name, itemType: items.itemType, qc: grnInspectionLines }).from(grnLines)
+    const rows = await ctx.tx.select({ l: grnLines, itemName: items.name, itemType: items.itemType, stockUom: items.stockUom, qc: grnInspectionLines }).from(grnLines)
       .innerJoin(items, eq(items.id, grnLines.itemId)).innerJoin(grns, eq(grns.id, grnLines.grnId))
       // The GRN's own QC: its current round (a reset QC is kept, not shown)
       .leftJoin(grnInspections, and(eq(grnInspections.grnId, grnLines.grnId), eq(grnInspections.round, grns.qcRound)))
       .leftJoin(grnInspectionLines, and(eq(grnInspectionLines.grnLineId, grnLines.id), eq(grnInspectionLines.inspectionId, grnInspections.id)))
       .where(inArray(grnLines.grnId, grnIds)).orderBy(grnLines.grnId, grnLines.lineNo);
-    for (const { l, itemName, itemType, qc } of rows) {
-      const f = factorOf({ quantity: Number(l.quantity), receivedStock: Number(l.receivedStock) });
+    for (const { l, itemName, itemType, stockUom, qc } of rows) {
       const list = out.get(l.grnId) ?? [];
+      if (countedInSheets(stockUom, l.uom)) {
+        const counted = Number(l.countedStock ?? l.receivedStock);
+        const accepted = Number(qc?.acceptedStock ?? 0);
+        list.push({
+          _id: l.id, itemName, itemType, unit: stockUom, receivedQty: counted, acceptedQty: qc ? (accepted > 0 ? accepted + counted - Number(l.receivedStock) : 0) : counted,
+          rejectedQty: qc ? Number(qc.rejectedStock) : 0, batchNumber: l.supplierBatch || null, expiryDate: l.expiryDate,
+        });
+        out.set(l.grnId, list);
+        continue;
+      }
+      const f = factorOf({ quantity: Number(l.quantity), receivedStock: Number(l.receivedStock) });
       list.push({
         _id: l.id, itemName, itemType, unit: l.uom, receivedQty: Number(l.quantity), acceptedQty: qc ? round6(Number(qc.acceptedStock) / f) : Number(l.quantity),
         rejectedQty: qc ? round6(Number(qc.rejectedStock) / f) : 0, batchNumber: l.supplierBatch || null, expiryDate: l.expiryDate,
@@ -95,17 +107,18 @@ export class ReceivingReader {
   async returnRowItems(ctx: Ctx, returnIds: string[]) {
     const out = new Map<string, Record<string, unknown>[]>();
     if (!returnIds.length) return out;
-    const rows = await ctx.tx.select({ l: purchaseReturnLines, itemName: items.name, quantity: grnLines.quantity, receivedStock: grnLines.receivedStock, uom: grnLines.uom }).from(purchaseReturnLines)
+    const rows = await ctx.tx.select({ l: purchaseReturnLines, itemName: items.name, stockUom: items.stockUom, quantity: grnLines.quantity, receivedStock: grnLines.receivedStock, uom: grnLines.uom }).from(purchaseReturnLines)
       .innerJoin(items, eq(items.id, purchaseReturnLines.itemId)).innerJoin(grnLines, eq(grnLines.id, purchaseReturnLines.grnLineId))
       .where(inArray(purchaseReturnLines.returnId, returnIds)).orderBy(purchaseReturnLines.returnId, purchaseReturnLines.lineNo);
     for (const r of rows) {
-      const f = factorOf({ quantity: Number(r.quantity), receivedStock: Number(r.receivedStock) });
+      const sheets = countedInSheets(r.stockUom, r.uom);
+      const f = sheets ? 1 : factorOf({ quantity: Number(r.quantity), receivedStock: Number(r.receivedStock) });
       const state = {
         rejected: Number(r.l.rejectedStock), kept: Number(r.l.keptStock), retestOpen: Number(r.l.retestStock), retestPassed: Number(r.l.retestPassedStock),
         scrapped: Number(r.l.scrappedStock), returned: Number(r.l.returnedStock), debited: Number(r.l.debitedStock),
       };
       const list = out.get(r.l.returnId) ?? [];
-      list.push({ _id: r.l.id, itemName: r.itemName, unit: r.uom, rejectedQty: round6(state.rejected / f), returnQty: round6(toReturn(state) / f) });
+      list.push({ _id: r.l.id, itemName: r.itemName, unit: sheets ? r.stockUom : r.uom, rejectedQty: round6(state.rejected / f), returnQty: round6(toReturn(state) / f) });
       out.set(r.l.returnId, list);
     }
     return out;
@@ -129,6 +142,7 @@ export class ReceivingReader {
     const types = await itemRows(ctx, pr.lines.map((l) => l.itemId));
     const history = await this.history(ctx, prId);
     const old = oldReturn(pr, {
+      discounts: await this.debitNotes.discountsOf(ctx, prId),
       grn, po, dn, reorderMr: pr.debitNoteId ? await this.reorderOf(ctx, prId) : null, people: await people(ctx, [pr.createdBy, pr.sentBy, pr.decisionBy, ...history.map((h) => h.userId as string)]), history,
       supplier: (await supplierRefs(ctx, [pr.supplierId])).get(pr.supplierId) ?? null, itemTypes: new Map([...types].map(([id, r]) => [id, r.itemType])),
       charges: charges ? { amount: charges.amount, gstPercent: charges.gstPercent } : null,
@@ -141,7 +155,7 @@ export class ReceivingReader {
     const dn = await this.debitNotes.get(ctx, dnId);
     const pr = await this.returns.get(ctx, dn.returnId);
     const grn = await this.grns.get(ctx, pr.grnId);
-    return { dn, old: oldDebitNote(dn, { pr, grn, people: await people(ctx, [dn.createdBy, dn.settledBy]), replacement: await this.replacementOf(ctx, pr.id) }) };
+    return { dn, old: oldDebitNote(dn, { pr, grn, people: await people(ctx, [dn.createdBy, dn.settledBy]), replacement: dn.isDiscount ? null : await this.replacementOf(ctx, pr.id) }) };
   }
 
   /**

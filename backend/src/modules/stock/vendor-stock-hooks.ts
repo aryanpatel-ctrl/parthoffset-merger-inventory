@@ -7,8 +7,8 @@ export interface VendorStockDoc { id: string; number: string }
 export interface VendorStockSource {
   /** A vendor our stock is sent to: an active tooling supplier (the one already on the document stays, whatever it is now) */
   vendor(ctx: Ctx, id: unknown, current?: string | null): Promise<{ id: string; name: string }>;
-  /** The document's goods put in the vendor's count of that kind, whole pieces only */
-  add(ctx: Ctx, doc: VendorStockDoc, to: { supplierId: string; kind: StepKind }, quantity: number, note: string): Promise<void>;
+  /** The document's goods put in the vendor's count of that kind, whole pieces only; `value`: what they were worth in our stock */
+  add(ctx: Ctx, doc: VendorStockDoc, to: { supplierId: string; kind: StepKind }, quantity: number, note: string, value: number): Promise<void>;
   /** All the document put there taken back: refused once the vendor used them */
   takeBack(ctx: Ctx, doc: VendorStockDoc, why: string): Promise<void>;
 }
@@ -33,6 +33,6 @@ export class VendorStockHooks implements VendorStockSource {
   }
 
   vendor(ctx: Ctx, id: unknown, current?: string | null) { return this.given.vendor(ctx, id, current); }
-  add(ctx: Ctx, doc: VendorStockDoc, to: { supplierId: string; kind: StepKind }, quantity: number, note: string) { return this.given.add(ctx, doc, to, quantity, note); }
+  add(ctx: Ctx, doc: VendorStockDoc, to: { supplierId: string; kind: StepKind }, quantity: number, note: string, value: number) { return this.given.add(ctx, doc, to, quantity, note, value); }
   takeBack(ctx: Ctx, doc: VendorStockDoc, why: string) { return this.given.takeBack(ctx, doc, why); }
 }

@@ -12,7 +12,7 @@ export const sheetFlowNext = ({ c, noRight, noQcRight, post, ask, firstSheet }) 
     if (["waiting", "rejected"].includes(f.firstSheet)) return firstSheet;
     return { label: "Stop Make Ready", why: noRight || f.stopMakeReadyWhy || "", go: () => ask("stop"), testId: "op-make-ready-stop" };
   }
-  if (f.phase === "ready") return { label: "Start Production", why: noRight, go: () => post("production/start", {}), testId: "op-production-start", busy: true };
+  if (f.phase === "ready") return { label: "Start Production", why: noRight || c.hold?.why || "", go: () => post("production/start", {}), testId: "op-production-start", busy: true };
   if (f.phase === "production") return { label: "Stop Production", why: noRight, go: () => post("production/stop", {}), testId: "op-production-stop", busy: true };
   if (f.phase === "count") return { label: "Enter what came out", why: noRight, go: () => ask("count"), testId: "op-count" };
   // Counted: Blanking's Sorting pieces checked, a sales order each

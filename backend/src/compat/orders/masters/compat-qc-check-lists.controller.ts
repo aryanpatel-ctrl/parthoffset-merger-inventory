@@ -1,7 +1,7 @@
 import { Body, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
 import { Principal } from '../../../core/authz/authz';
 import { DbService } from '../../../db/db.service';
-import { categories, qcCheckLists } from '../../../db/schema';
+import { categories, clients, products, qcInstruments, qcCheckLists } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { CheckListInput, QcCheckListService } from '../../../modules/masters/qc-check-list.service';
 import { platformId, platformIds } from '../../compat-ids';
@@ -24,11 +24,17 @@ export class CompatQcCheckListsController {
   constructor(private readonly db: DbService, private readonly lists: QcCheckListService) {}
 
   private async input(ctx: Parameters<Parameters<typeof runAs>[2]>[0], body: Body): Promise<CheckListInput> {
+    const asked = [...new Set((Array.isArray(body?.parameters) ? body?.parameters as Record<string, unknown>[] : []).map((p) => p?.instrumentId).filter(Boolean).map(String))];
+    const ids = asked.length ? await platformIds(ctx.tx, qcInstruments, asked, 'Instrument not found') : [];
+    const instruments = new Map(asked.map((a, i) => [a, ids[i]]));
     return {
       name: textOf(body?.name), stage: textOf(body?.stage) || 'final', operation: textOf(body?.operation) || null,
       categoryIds: Array.isArray(body?.categoryIds) ? await platformIds(ctx.tx, categories, body?.categoryIds as unknown[], 'Category not found') : [],
+      // For named products or customers alone (0368)
+      productIds: Array.isArray(body?.productIds) ? await platformIds(ctx.tx, products, body?.productIds as unknown[], 'Product not found') : [],
+      clientIds: Array.isArray(body?.clientIds) ? await platformIds(ctx.tx, clients, body?.clientIds as unknown[], 'Customer not found') : [],
       parameters: Array.isArray(body?.parameters) ? (body?.parameters as Record<string, unknown>[]).map((p) => ({
-        parameter: textOf(p.parameter), numeric: p.numeric === true || p.numeric === 'true', min: p.min as number | null, max: p.max as number | null, expected: textOf(p.expected) || null, unit: textOf(p.unit) || null,
+        parameter: textOf(p.parameter), numeric: p.numeric === true || p.numeric === 'true', min: p.min as number | null, max: p.max as number | null, target: p.target as number | null, samples: p.samples as number | null, instrument: textOf(p.instrument) || null, instrumentId: p.instrumentId ? instruments.get(String(p.instrumentId)) ?? String(p.instrumentId) : null, expected: textOf(p.expected) || null, unit: textOf(p.unit) || null,
         // Asked only of a job with one of these steps (none: every job)
         whenOperations: Array.isArray(p.whenOperations) ? (p.whenOperations as unknown[]).map(String) : [],
       })) : [],
@@ -56,13 +62,20 @@ export class CompatQcCheckListsController {
     return oldOk('QC check list form', mongoIds(await readAs(this.db, who, (ctx) => this.lists.form(ctx))));
   }
 
+  /** The products (?kind=product) or customers (?kind=client) a list may be for: ?q= a word of the name or code */
+  @Get('pick')
+  @RequirePermission(READ)
+  async pick(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
+    return oldOk('Choices', mongoIds(await readAs(this.db, who, (ctx) => this.lists.pick(ctx, query.kind === 'client' ? 'client' : 'product', textOf(query.q) || null))));
+  }
+
   @Get(':id')
   @RequirePermission(READ)
   async one(@Auth() who: Principal, @Param('id') id: string) {
     return oldOk('QC check list', mongoIds(await readAs(this.db, who, async (ctx) => this.lists.get(ctx, await platformId(ctx.tx, qcCheckLists, id, 'QC check list not found')))));
   }
 
-  /** { name, stage: final | in_process, operation (in-process), categoryIds, parameters: [{ parameter, numeric, min, max, expected, unit }] } */
+  /** { name, stage: final | in_process, operation (in-process), categoryIds, productIds / clientIds (in-process: for those alone), parameters: [{ parameter, numeric, min, max, target, samples, instrument, expected, unit }] } */
   @Post()
   @HttpCode(201)
   @RequirePermission(CHANGE)

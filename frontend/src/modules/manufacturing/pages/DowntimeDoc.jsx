@@ -10,6 +10,7 @@ import CustomFormLabel from "../../../shared/components/forms/CustomFormLabel";
 import CustomInput from "../../../shared/components/forms/CustomInput";
 import CustomButton from "../../../shared/components/forms/CustomButton";
 import { ReasonDialog } from "../../../shared/doc";
+import { formatDate } from "../../../shared/doc/format.js";
 import { usePermission } from "../../../hooks/usePermission";
 import JobWorkDialog from "../components/JobWorkDialog";
 import { downtimeColour, jwoColour, minutesWords } from "../woWords";
@@ -25,7 +26,8 @@ const when = (v) => (v ? new Date(v).toLocaleString("en-IN", { day: "2-digit", m
  * One machine breakdown (manufacturing step 11; the 40-page PDF page 14): the machine, why, the operation it stopped
  * (its good output and what waited for QC at the stop), how long so far, and its steps Open > Under repair > Tested >
  * Released > Closed, one button each (Tested says how it was tested). While open or under repair, Job work sends what
- * is still to run to a job worker. Cancel while open, with why
+ * is still to run to a job worker. The other jobs planned on the machine are listed while it is down, each opening the
+ * Shop Floor to be moved (owner 2027-01-02). Cancel while open, with why
  */
 export default function DowntimeDoc() {
   const { id } = useParams();
@@ -80,6 +82,23 @@ export default function DowntimeDoc() {
             <Tbody>{steps.map(([what, at, note]) => <Tr key={what} color={at ? undefined : "gray.400"}><Td {...td}>{what}</Td><Td {...td}>{when(at)}</Td><Td {...td}>{note || "-"}</Td></Tr>)}</Tbody>
           </Table>
         </Box>
+
+        {(d.affected || []).length > 0 && (
+          <>
+            <Text fontSize="sm" fontWeight="bold" mt={4} mb={1}>{`Other jobs on this machine (${d.affected.length})`}</Text>
+            <Box overflowX="auto">
+              <Table size="sm" data-testid="downtime-affected" style={{ width: "100%", minWidth: "max-content" }}>
+                <Thead><Tr><Th {...th}>Work Order</Th><Th {...th}>Operation</Th><Th {...th}>Product</Th><Th {...th}>Quantity</Th><Th {...th}>Planned start</Th><Th {...th}>Due</Th><Th {...th}>State</Th></Tr></Thead>
+                <Tbody>{d.affected.map((a) => (
+                  <Tr key={`${a.woId}-${a.seq}`} data-testid="downtime-affected-row">
+                    <Td {...td}><Link color="blue.500" title="Open it to move it to another machine" onClick={() => navigate(`/admin/manufacturing/shop-floor/${a.woId}`)}>{a.woNumber}</Link></Td>
+                    <Td {...td}>{`${a.seq} ${a.label}`}</Td><Td {...td}>{a.productName || "-"}</Td><Td {...td}>{`${n(a.quantity)} ${a.unit}`}</Td><Td {...td}>{when(a.startsAt)}</Td><Td {...td}>{formatDate(a.due)}</Td><Td {...td}>{a.state}</Td>
+                  </Tr>
+                ))}</Tbody>
+              </Table>
+            </Box>
+          </>
+        )}
 
         {d.jobWork.length > 0 && (
           <>

@@ -58,6 +58,17 @@ export const RULES: NotificationRule[] = [
     event: 'OPERATOR.told', to: 'right_holders',
     build: (p) => ({ kind: 'System Notification', message: text(p.message) ?? 'An operator told something from the phone', actor: null }),
   },
+  // An order put on hold or resumed while its work is under way (owner 2027-01-02) → the floor's supervisors, or whoever
+  // works on job work orders (payload.right, at the job's plant)
+  {
+    event: 'ORDER.held', to: 'right_holders',
+    build: (p) => ({ kind: 'System Notification', message: text(p.message) ?? 'An order was put on hold', actor: null }),
+  },
+  // An approval that waits too long (owner 2027-01-01) → whoever may decide its step, then who sets the rules (payload.right)
+  {
+    event: 'APPROVAL.waiting', to: 'right_holders',
+    build: (p) => ({ kind: 'System Notification', message: text(p.message) ?? 'A document waits for your approval', actor: null }),
+  },
   {
     event: 'WTR.sent', to: 'right_holders',
     build: (p) => ({ kind: 'System Notification', message: text(p.message) ?? 'A WIP Transfer waits to be received', actor: null }),

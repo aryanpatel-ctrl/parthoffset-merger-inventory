@@ -77,8 +77,17 @@ export default function OrderReceived() {
   const mayPlan = Boolean(isSuperAdmin || permission?.includes("jobSheetPreparation_create"));
   const [acting, setActing] = useState(null);
   const [actBusy, setActBusy] = useState(false);
+  // Hold and Resume show what of the order is under way, and who has stopped it (owner 2027-01-02)
+  const [underWay, setUnderWay] = useState([]);
+  useEffect(() => {
+    setUnderWay([]);
+    if (!["hold", "resume"].includes(acting?.kind)) return undefined;
+    let live = true;
+    apiClient.get(`/order-received/${acting.row._id}/under-way`).then((r) => live && setUnderWay(r.data || [])).catch(() => {});
+    return () => { live = false; };
+  }, [acting]);
   const ACTS = {
-    hold: { title: (o) => `Put ${o} on hold?`, prompt: "No Job Sheet, MR or dispatch is made for it until it is resumed; what is in production goes on. Say why.", placeholder: "Why (e.g. payment overdue)", min: 5, confirm: "Put on hold", color: "orange", path: "hold", body: (t) => ({ reason: t }), done: (o) => [`On hold`, `${o} is on hold: no Job Sheet, MR or dispatch until it is resumed`] },
+    hold: { title: (o) => `Put ${o} on hold?`, prompt: "No Job Sheet, MR or dispatch is made for it and no process starts until it is resumed. What is running is told to stop. Say why.", placeholder: "Why (e.g. payment overdue)", min: 5, confirm: "Put on hold", color: "orange", path: "hold", body: (t) => ({ reason: t }), done: (o) => [`On hold`, `${o} is on hold: no Job Sheet, MR or dispatch until it is resumed`] },
     resume: { title: (o) => `Resume ${o}?`, prompt: "It may go on a Job Sheet, an MR and a dispatch again. A note is optional.", placeholder: "A note (optional)", min: 0, confirm: "Resume", color: "blue", path: "resume", body: (t) => ({ note: t }), done: (o) => ["Resumed", `${o} is resumed: it may be made and dispatched again`] },
     close: { title: (o) => `Close ${o} short?`, prompt: "Nothing more is made or dispatched for it. What it has left in finished goods stays its own.", placeholder: "Why (e.g. the client needs no more)", min: 5, confirm: "Close short", color: "red", path: "close-short", body: (t) => ({ reason: t }), done: (o) => ["Closed short", `${o} is closed: nothing more is made or dispatched for it`] },
     reopen: { title: (o) => `Reopen ${o} for dispatch?`, prompt: "It may go on a new Job Sheet or a new dispatch again.", placeholder: "Why (e.g. the client wants 2,000 more)", min: 5, confirm: "Reopen", color: "blue", path: "reopen-for-dispatch", body: (t) => ({ reason: t }), done: (o) => ["Reopened", `${o} is open for dispatch again`] },
@@ -232,7 +241,18 @@ export default function OrderReceived() {
           isOpen={!!acting} title={ACTS[acting.kind].title(acting.row.orderNo)} prompt={ACTS[acting.kind].prompt}
           placeholder={ACTS[acting.kind].placeholder} minLength={ACTS[acting.kind].min} confirmLabel={ACTS[acting.kind].confirm}
           colorScheme={ACTS[acting.kind].color} closeLabel="Not now" busy={actBusy} onConfirm={doAct} onClose={() => setActing(null)}
-        />
+        >
+          {underWay.length > 0 && (
+            <Box mb={2} fontSize="xs" data-testid="order-under-way">
+              {underWay.map((u) => (
+                <Text key={`${u.woId}-${u.seq}-${u.jobWorkId || ""}`}>
+                  {`${u.woNumber} · ${u.seq} ${u.label} · ${u.where}${u.jobWorkNumber ? ` (${u.jobWorkNumber})` : ""}: `}
+                  <b>{acting.kind === "hold" ? "running" : u.stoppedAt ? `stopped ${new Date(u.stoppedAt).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}${u.stoppedBy ? ` by ${u.stoppedBy}` : ""}` : "not stopped yet"}</b>
+                </Text>
+              ))}
+            </Box>
+          )}
+        </ReasonDialog>
       )}
       {/* Modal 1: Job Type Choice Modal */}
       <Modal isOpen={isJobTypeModalOpen} onClose={() => { setIsJobTypeModalOpen(false); }} isCentered size="md">

@@ -62,6 +62,7 @@ import CustomInput from "../../../../shared/components/forms/CustomInput";
 import CustomSelect from "../../../../shared/components/forms/CustomSelect";
 import ButtonsLayout from "../../../../Admin/layouts/ButtonsLayout";
 import CustomButton from "../../../../shared/components/forms/CustomButton";
+import DesignChange from "./DesignChange";
 import CustomMultiSelect from "../../../../shared/components/forms/CustomMultiSelect";
 import CustomDateTimePicker from "../../../../shared/components/forms/CustomDateTimePicker";
 import _ from "../../../../utils/lodashLite";
@@ -3556,6 +3557,7 @@ export default function ArtWorkUpdateForm({ id: propId, isReadOnly = false, onCl
           </SimpleGrid>
         </SectionLayout>
         <ButtonsLayout>
+          {id && initialArtWork && <DesignChange id={id} status={initialArtWork.artWorkStatus} onReload={() => navigate(0)} />}
           {!effectiveIsReadOnly ? (
             <>
               <CustomButton

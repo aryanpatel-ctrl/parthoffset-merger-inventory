@@ -298,7 +298,10 @@ const kindOf = (r: Row, batch: string, dir: number): TraceKind | null => {
     // Into a job's work in process (or its job worker's) and back: the store's leg (the finished goods' leg, a rework)
     case 'issue_to_job': case 'supply_to_job_worker': case 'to_rework': return dir < 0 ? 'to_job' : null;
     case 'return_from_job': case 'supplied_back_to_store': case 'from_rework': return dir > 0 ? 'back_from_job' : null;
-    case 'transfer': return r.pair_batch && r.pair_batch !== batch ? (dir > 0 ? 'from_batch' : 'to_batch') : null;
+    case 'reuse_in': return 'production';
+    case 'reuse_out': return 'issue';
+    case 'transit_lost': return 'scrap';
+    case 'transfer': case 'to_transit': case 'from_transit': return r.pair_batch && r.pair_batch !== batch ? (dir > 0 ? 'from_batch' : 'to_batch') : null;
     default: return null;
   }
 };

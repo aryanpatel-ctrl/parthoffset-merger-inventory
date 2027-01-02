@@ -1,3 +1,4 @@
+import { printingSheetOf, sheetAgainstMachine } from '../../production/domain/sheet-checks';
 import { DomainError } from '../../../core/domain-error';
 
 /**
@@ -74,4 +75,40 @@ export const waitsForWords = (label: string, waitsFor: string[], verb: 'placed' 
   if (!waitsFor.length) return null;
   const one = waitsFor.length === 1;
   return `${waitsFor.join(', ')} ${one ? 'is' : 'are'} not finished yet: ${label} is ${verb} once ${one ? 'it is' : 'they are'} finished and ${one ? 'its' : 'their'} QC passed`;
+};
+
+/** What a machine can take, from its master (the architecture flow, APS: capability, colour stations, GSM, sheet size) */
+export interface MachineCapability {
+  name: string; floorStatus: string | null; maxColours: number | null; minGsm: number | null; maxGsm: number | null;
+  minSheetLengthIn: unknown; minSheetWidthIn: unknown; maxSheetLengthIn: unknown; maxSheetWidthIn: unknown;
+}
+/**
+ * What the job asks of a machine: the paper as it comes from the store (what Sheeting takes), the sheet it runs after
+ * the cut, its paper's weight, the most colours on one side
+ */
+export interface JobAsk { paperSheet: ReturnType<typeof printingSheetOf>; sheet: ReturnType<typeof printingSheetOf>; gsm: number | null; colours: number }
+/** A job with more colours on a side than the press prints in one pass: not placed on it (stop), or placed and run in passes (allow) */
+export const COLOURS_OVER_RULES = ['stop', 'allow'] as const;
+/** The statuses set by hand on a machine that take it off the board (Setup is its own work and keeps it on) */
+const OFF_THE_BOARD = ['Maintenance', 'Problem'];
+const SHEETS = /^sheets?$/i;
+/** The paper before it is cut: what Sheeting takes in */
+const PAPER_SHEETS = /^paper sheets?$/i;
+
+/**
+ * Why this operation of the job can't go on this machine; null when it can (a figure the master does not give checks
+ * nothing). Its status set by hand, the colours of a printing step, the paper's weight, and the sheet's size while the
+ * job still runs as sheets
+ */
+export const machineFitWhy = (m: MachineCapability, op: { operation: string; label: string; inUnit: string }, job: JobAsk | null, coloursOver: string): string | null => {
+  if (m.floorStatus && OFF_THE_BOARD.includes(m.floorStatus)) return `${m.name} is set to ${m.floorStatus} (Master › Machines): place it on another machine or at a job worker`;
+  if (!job) return null;
+  if (op.operation === 'printing' && coloursOver === 'stop' && m.maxColours && job.colours > m.maxColours) {
+    return `${m.name} prints ${m.maxColours} colour${m.maxColours === 1 ? '' : 's'} in one pass and this job has ${job.colours} on a side: place it on a press with ${job.colours} or more`;
+  }
+  if (job.gsm !== null && ((m.minGsm !== null && job.gsm < m.minGsm) || (m.maxGsm !== null && job.gsm > m.maxGsm))) {
+    return `${m.name} takes paper of ${m.minGsm ?? '–'} to ${m.maxGsm ?? '–'} GSM and this job's paper is ${job.gsm} GSM`;
+  }
+  if (PAPER_SHEETS.test(op.inUnit)) return sheetAgainstMachine(m, job.paperSheet);
+  return SHEETS.test(op.inUnit) ? sheetAgainstMachine(m, job.sheet) : null;
 };

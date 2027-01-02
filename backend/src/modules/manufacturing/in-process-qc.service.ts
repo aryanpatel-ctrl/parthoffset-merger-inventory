@@ -2,17 +2,21 @@ import { qualified } from '../../db/sql-helpers';
 import { Injectable } from '@nestjs/common';
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { paged } from '../../common/paging';
+import { companyToday } from '../../common/company-today';
 import { AuditService } from '../../core/audit/audit.service';
 import { DomainError } from '../../core/domain-error';
 import type { Ctx } from '../../db/db.service';
+import { inPlants } from '../../common/plant-scope';
 import { documents, floorPeople, ordersReceived, products, users, workOrderInspections, workOrderOutputs, workOrderQcDecisions, workOrderRuns, workOrders } from '../../db/schema';
 import { OperationTypesService } from '../masters/operation-types.service';
+import { QcInstrumentsService } from '../masters/qc-instruments.service';
 import { QcCheckListService } from '../masters/qc-check-list.service';
 import { decisionWhy, LotDecision, LotRecord, LotStanding, lotStanding, markPoints, piecesShort, QcKind, qcFinishWhy, RECHECK_FROM, RecheckFrom, splitWhy, TemplatePoint } from './domain/in-process-qc-rules';
 import { NO_SHEETS, totalOf } from './domain/sheet-flow-rules';
 import { GivesOn, QcOp } from './shop-floor-reads';
 import { BLANKING } from './domain/job-plan-rules';
-import { QC_EVERY_PROCESS, WORK_ORDER } from './manufacturing-types';
+import { customerOkOf } from './domain/customer-ok';
+import { QC_EVERY_PROCESS, USE_AS_IS_CUSTOMER_OK, WORK_ORDER } from './manufacturing-types';
 import { SettingsService } from '../../core/settings/settings.service';
 
 /** What QC a process asks (Process Master): the first sheet of each run, each lot; and whether QC may send to rework */
@@ -39,13 +43,17 @@ export interface OpQc extends GivesOn {
 }
 
 /** QC's decision on a lot's rejected sheets (owner 2026-12-26): how many, split; the cause (QC rejection cause reason code) */
-export interface DecideInput { entryNo?: unknown; quantity?: unknown; sorted?: unknown; useAsIs?: unknown; rework?: unknown; scrap?: unknown; cause?: unknown; concession?: unknown; note?: unknown }
+export interface DecideInput { entryNo?: unknown; quantity?: unknown; sorted?: unknown; useAsIs?: unknown; rework?: unknown; scrap?: unknown; /** Of the scrap, how many are final scrap (the rest is reusable waste) */ scrapFinal?: unknown; cause?: unknown; concession?: unknown; /** Who at the customer agreed to what is used as is, and when */ customerBy?: unknown; customerOn?: unknown; note?: unknown }
 
 export interface InspectInput {
   kind?: unknown; entryNo?: unknown; from?: unknown; quantity?: unknown; inspectorId?: string | null;
   points?: { parameter?: unknown; value?: unknown }[]; accepted?: unknown; held?: unknown; rework?: unknown; rejected?: unknown; holdReason?: unknown; note?: unknown;
   /** A lot's Sorting QC rejects (the rest stays Sorting); the cause of its rejected good, scrap at once (owner 2026-12-31) */
   sortingRejected?: unknown; cause?: unknown;
+  /** Of what is scrapped, how many are final scrap (the rest is reusable waste): of the Sorting rejected at a check, of the scrap at a decision */
+  sortingFinal?: unknown; scrapFinal?: unknown;
+  /** Its evidence (0368): the photos taken at the check, kept as files of the work order already; at most 4 */
+  photoFileIds?: string[];
 }
 
 const intOf = (v: unknown) => (v === undefined || v === null || v === '' ? 0 : Number(v));
@@ -65,7 +73,7 @@ const textOf = (v: unknown, max = 500) => {
  */
 @Injectable()
 export class InProcessQcService {
-  constructor(private readonly opTypes: OperationTypesService, private readonly lists: QcCheckListService, private readonly audit: AuditService, private readonly settings: SettingsService) {}
+  constructor(private readonly opTypes: OperationTypesService, private readonly lists: QcCheckListService, private readonly instruments: QcInstrumentsService, private readonly audit: AuditService, private readonly settings: SettingsService) {}
 
   /** What QC an operation's process asks */
   async gateOf(ctx: Ctx, operation: string, catalogue?: Awaited<ReturnType<OperationTypesService['catalogue']>>): Promise<QcGate> {
@@ -91,6 +99,13 @@ export class InProcessQcService {
     return r?.categoryId ?? null;
   }
 
+  /** The products a work order makes (each sales order of its Job Sheet) and its customer */
+  private async madeFor(ctx: Ctx, woId: string): Promise<{ productIds: string[]; clientId: string | null }> {
+    const rows = (await ctx.tx.execute<{ product_id: string | null; client_id: string | null }>(sql`
+      select o.product_id, o.client_id from work_orders w join job_sheet_rows jr on jr.sheet_id = w.job_sheet_id join orders_received o on o.id = jr.order_id where w.id = ${woId}`)).rows;
+    return { productIds: [...new Set(rows.map((r) => r.product_id).filter(Boolean) as string[])], clientId: rows.find((r) => r.client_id)?.client_id ?? null };
+  }
+
   /**
    * The form QC fills for an operation: the process's QC template (Process Master; in use), else the operation's
    * in-process check list for the product's category, else its one for any category. Its points asked only of a job with
@@ -99,8 +114,9 @@ export class InProcessQcService {
   async templateFor(ctx: Ctx, woId: string, operation: string, woOperations: string[]): Promise<QcTemplate | null> {
     const kinds = await this.opTypes.catalogue(ctx);
     const chosen = kinds.has(operation) ? kinds.def(operation).qcTemplateId : null;
-    let list = null;
-    if (chosen) {
+    // The product's own list first, else its customer's (0368: the product QC mapping)
+    let list = await this.lists.listForProduct(ctx, { operation, ...(await this.madeFor(ctx, woId)) });
+    if (!list && chosen) {
       const l = await this.lists.get(ctx, chosen).catch(() => null);
       if (l && l.active && l.stage === 'in_process') list = l;
     }
@@ -108,7 +124,8 @@ export class InProcessQcService {
     if (!list) return null;
     const points = list.parameters
       .filter((p) => !p.whenOperations?.length || p.whenOperations.some((w) => woOperations.includes(w)))
-      .map((p) => ({ parameter: p.parameter, numeric: p.numeric, min: p.min ?? null, max: p.max ?? null, expected: p.expected ?? null, unit: p.unit ?? null }));
+      .map((p) => ({ parameter: p.parameter, numeric: p.numeric, min: p.min ?? null, max: p.max ?? null, expected: p.expected ?? null, unit: p.unit ?? null,
+        ...(p.target != null ? { target: p.target } : {}), ...(p.instrument ? { instrument: p.instrument } : {}), ...(p.instrumentId ? { instrumentId: p.instrumentId } : {}), ...((p.samples ?? 1) > 1 ? { samples: p.samples } : {}) }));
     return { id: list.id, name: list.name, version: list.version, points };
   }
 
@@ -228,6 +245,9 @@ export class InProcessQcService {
     if (!self && (person.id === run.operatorId || person.id === lot?.operatorId)) throw new DomainError(`${person.name} ran ${op.label}: another person inspects it`, 422);
     const template = await this.templateFor(ctx, wo.id, op.operation, wo.operations);
     if (!template) throw new DomainError(`${op.label} has no QC template: set one on the Process Master or make an in-process check list for it (Master › QC Check Lists)`, 409);
+    const [company] = await ctx.tx.select({ id: workOrders.companyId }).from(workOrders).where(eq(workOrders.id, wo.id)).limit(1);
+    const late = await this.instruments.overdueWhy(ctx, template.points, await companyToday(ctx, company.id), { plantId: wo.plantId });
+    if (late) throw new DomainError(late, 409);
     const { marks, missing, result } = markPoints(template.points, Array.isArray(input.points) ? input.points : []);
     if (missing.length) throw new DomainError(`Mark every check point: ${missing.join(', ')}${template.points.some((p) => !p.numeric) ? ' (Pass or Fail; a number for a measured one)' : ''}`, 422);
     const split = kind === 'first_sheet' ? { quantity: 0, accepted: 0, held: 0, rework: 0, rejected: 0 } : {
@@ -241,6 +261,9 @@ export class InProcessQcService {
     const sortingRejected = intOf(input.sortingRejected);
     if (!Number.isInteger(sortingRejected) || sortingRejected < 0) throw new DomainError('The Sorting rejected is a whole number, 0 or more', 422);
     if (sortingRejected > sorting) throw new DomainError(sorting ? `Only ${sorting} Sorting are waiting for this check (${sortingRejected} given)` : 'No Sorting of it waits for QC', 422);
+    // Of the Sorting it rejects, what is final scrap (owner 2027-01-01): the rest is reusable waste
+    const sortingFinal = intOf(input.sortingFinal);
+    if (!Number.isInteger(sortingFinal) || sortingFinal < 0 || sortingFinal > sortingRejected) throw new DomainError(`The final scrap of the Sorting rejected is a whole number from 0 to ${sortingRejected}`, 422);
     const onlySorting = sorting > 0 && available === 0 && split.quantity + split.accepted + split.held + split.rework + split.rejected === 0;
     const why = onlySorting ? null : splitWhy({ kind, result, available, ...split, holdReason, reworkAllowed: qc.gate.reworkAllowed });
     if (why) throw new DomainError(why, 422);
@@ -248,15 +271,16 @@ export class InProcessQcService {
       tenantId: ctx.tenantId, runId: run.id, woId: wo.id, seq: op.seq, kind, outputId: lot?.outputId ?? null, fromBucket: from,
       templateId: template.id, templateName: template.name, templateVersion: template.version, points: marks, result,
       quantity: split.quantity, acceptedQty: split.accepted, heldQty: split.held, reworkQty: split.rework, rejectedQty: split.rejected,
-      sortingQty: sorting, sortingRejectedQty: sortingRejected,
+      sortingQty: sorting, sortingRejectedQty: sortingRejected, sortingFinalQty: sortingFinal,
+      photoFileIds: (input.photoFileIds ?? []).slice(0, 4),
       holdReason: split.held > 0 ? holdReason : null, inspectorId: person.id, note: textOf(input.note), createdBy: ctx.userId,
     }).returning({ id: workOrderInspections.id });
     const what = kind === 'first_sheet' ? 'first sheet' : kind === 'lot' ? `entry ${lot!.entryNo}` : `entry ${lot!.entryNo} ${from} recheck`;
     const words = kind === 'first_sheet' ? (result === 'approved' ? 'Approved' : 'Rejected')
-      : [split.accepted && `${split.accepted} accepted`, split.held && `${split.held} held`, split.rework && `${split.rework} rework`, split.rejected && `${split.rejected} rejected`, sorting && `${sorting - sortingRejected} sorting`, sortingRejected && `${sortingRejected} of the sorting rejected`].filter(Boolean).join(', ');
+      : [split.accepted && `${split.accepted} accepted`, split.held && `${split.held} held`, split.rework && `${split.rework} rework`, split.rejected && `${split.rejected} rejected`, sorting && `${sorting - sortingRejected} sorting`, sortingRejected && `${sortingRejected} of the sorting rejected${sortingFinal ? ` (${sortingFinal} final scrap)` : ''}`].filter(Boolean).join(', ');
     await this.audit.record(ctx, { docType: WORK_ORDER, docId: wo.id, action: 'update', changes: [{ field: `operation ${op.seq} QC ${what}`, from: null, to: words }],
       reason: `${template.name} v${template.version} by ${person.name}: ${result}${holdReason && split.held ? `; held: ${holdReason}` : ''}` });
-    return { id: rec.id, kind, result, words, entryNo: lot?.entryNo ?? null, rejected: split.rejected };
+    return { id: rec.id, kind, result, words, entryNo: lot?.entryNo ?? null, rejected: split.rejected, reusable: sortingRejected - sortingFinal };
   }
 
   /** The records of an operation, newest first, as the page lists them */
@@ -264,12 +288,13 @@ export class InProcessQcService {
     const rows = await ctx.tx.select({
       id: workOrderInspections.id, kind: workOrderInspections.kind, fromBucket: workOrderInspections.fromBucket, result: workOrderInspections.result, points: workOrderInspections.points,
       templateName: workOrderInspections.templateName, templateVersion: workOrderInspections.templateVersion, quantity: workOrderInspections.quantity,
-      accepted: workOrderInspections.acceptedQty, held: workOrderInspections.heldQty, rework: workOrderInspections.reworkQty, rejected: workOrderInspections.rejectedQty, sorting: workOrderInspections.sortingQty, sortingRejected: workOrderInspections.sortingRejectedQty,
-      holdReason: workOrderInspections.holdReason, note: workOrderInspections.note, inspectorName: floorPeople.name, createdAt: workOrderInspections.createdAt, cancelledAt: workOrderInspections.cancelledAt,
+      accepted: workOrderInspections.acceptedQty, held: workOrderInspections.heldQty, rework: workOrderInspections.reworkQty, rejected: workOrderInspections.rejectedQty, sorting: workOrderInspections.sortingQty, sortingRejected: workOrderInspections.sortingRejectedQty, sortingFinal: workOrderInspections.sortingFinalQty,
+      holdReason: workOrderInspections.holdReason, note: workOrderInspections.note, photoFileIds: workOrderInspections.photoFileIds, inspectorName: floorPeople.name, createdAt: workOrderInspections.createdAt, cancelledAt: workOrderInspections.cancelledAt,
       entryNo: sql<number | null>`(select o.entry_no from work_order_outputs o where o.id = ${qualified(workOrderInspections.outputId)})`,
     }).from(workOrderInspections).innerJoin(floorPeople, eq(floorPeople.id, workOrderInspections.inspectorId))
       .where(and(eq(workOrderInspections.woId, woId), eq(workOrderInspections.seq, seq))).orderBy(sql`${workOrderInspections.createdAt} desc`);
-    return rows;
+    // Each photo by its path, as the screens read every file
+    return rows.map(({ photoFileIds, ...r }) => ({ ...r, photos: photoFileIds.map((f) => `files/${f}`) }));
   }
 
   /** An output entry cancelled: its QC records and decisions go with it (a decision whose scrap is settled keeps the entry) */
@@ -290,7 +315,7 @@ export class InProcessQcService {
    * (back to rework, checked again) and scrap, with the cause (Master › Reasons › QC rejection cause). No settings: QC
    * decides each time. Scrap leaves the job short: made up or closed short (the work order can't complete before)
    */
-  async decide(ctx: Ctx, wo: { id: string; number: string; status: string }, op: { seq: number; label: string }, qc: OpQc, input: DecideInput, cause: { id: string; label: string }) {
+  async decide(ctx: Ctx, wo: { id: string; number: string; status: string; plantId: string; companyId: string }, op: { seq: number; label: string }, qc: OpQc, input: DecideInput, cause: { id: string; label: string }) {
     if (!['released', 'running'].includes(wo.status)) throw new DomainError(`${wo.number} is ${wo.status.replace(/_/g, ' ')}: rejected sheets are decided while it runs`, 409);
     const no = Number(input.entryNo);
     const lot = qc.lots.find((l) => l.entryNo === no);
@@ -301,18 +326,22 @@ export class InProcessQcService {
       quantity: intOf(input.quantity) || lot.standing.rejected,
       sorted: intOf(input.sorted), useAsIs: intOf(input.useAsIs), rework: intOf(input.rework), scrap: intOf(input.scrap),
     };
+    // Of its scrap, what is final scrap (owner 2027-01-01): the rest is reusable waste
+    const scrapFinal = intOf(input.scrapFinal);
+    if (!Number.isInteger(scrapFinal) || scrapFinal < 0 || scrapFinal > split.scrap) throw new DomainError(`The final scrap is a whole number from 0 to ${split.scrap}`, 422);
     const concession = textOf(input.concession);
     const why = decisionWhy({ available: lot.standing.rejected, ...split, concession, reworkAllowed: qc.gate.reworkAllowed });
     if (why) throw new DomainError(why, 422);
+    const ok = split.useAsIs > 0 ? customerOkOf(input, split.useAsIs, (await this.settings.get<boolean>(ctx, USE_AS_IS_CUSTOMER_OK, { plantId: wo.plantId })).value !== false, await companyToday(ctx, wo.companyId)) : { customerBy: null, customerOn: null };
     const [rec] = await ctx.tx.insert(workOrderQcDecisions).values({
       tenantId: ctx.tenantId, runId: run.id, woId: wo.id, seq: op.seq, outputId: lot.outputId, quantity: split.quantity,
-      sortedQty: split.sorted, useAsIsQty: split.useAsIs, reworkQty: split.rework, scrapQty: split.scrap, causeId: cause.id,
-      concession: split.useAsIs > 0 ? concession : null, note: textOf(input.note), createdBy: ctx.userId,
+      sortedQty: split.sorted, useAsIsQty: split.useAsIs, reworkQty: split.rework, scrapQty: split.scrap, scrapFinalQty: scrapFinal, causeId: cause.id,
+      concession: split.useAsIs > 0 ? concession : null, ...ok, note: textOf(input.note), createdBy: ctx.userId,
     }).returning({ id: workOrderQcDecisions.id });
     const words = decisionWords(split);
     await this.audit.record(ctx, { docType: WORK_ORDER, docId: wo.id, action: 'update', changes: [{ field: `operation ${op.seq} entry ${lot.entryNo} rejected`, from: String(split.quantity), to: words }],
-      reason: `Cause: ${cause.label}${split.useAsIs && concession ? `; used as is: ${concession}` : ''}${textOf(input.note) ? `; ${textOf(input.note)}` : ''}` });
-    return { id: rec.id, words };
+      reason: `Cause: ${cause.label}${split.useAsIs && concession ? `; used as is: ${concession}${ok.customerBy ? ` (${ok.customerBy} at the customer agreed on ${ok.customerOn})` : ''}` : ''}${textOf(input.note) ? `; ${textOf(input.note)}` : ''}` });
+    return { id: rec.id, words: `${words}${split.scrap && input.scrapFinal !== undefined && input.scrapFinal !== null && input.scrapFinal !== '' ? ` (${split.scrap - scrapFinal} reusable waste, ${scrapFinal} final scrap)` : ''}`, reusable: split.scrap - scrapFinal };
   }
 
   /** A decision as it stands (not cancelled), for its cancel */
@@ -338,7 +367,7 @@ export class InProcessQcService {
     const entryNo = sql<number>`(select o.entry_no from work_order_outputs o where o.id = ${qualified(workOrderQcDecisions.outputId)})`;
     return ctx.tx.select({
       id: workOrderQcDecisions.id, seq: workOrderQcDecisions.seq, entryNo, quantity: workOrderQcDecisions.quantity, sorted: workOrderQcDecisions.sortedQty, useAsIs: workOrderQcDecisions.useAsIsQty,
-      rework: workOrderQcDecisions.reworkQty, scrap: workOrderQcDecisions.scrapQty, cause, concession: workOrderQcDecisions.concession, note: workOrderQcDecisions.note,
+      rework: workOrderQcDecisions.reworkQty, scrap: workOrderQcDecisions.scrapQty, scrapFinal: workOrderQcDecisions.scrapFinalQty, cause, concession: workOrderQcDecisions.concession, customerBy: workOrderQcDecisions.customerBy, customerOn: workOrderQcDecisions.customerOn, note: workOrderQcDecisions.note,
       shortage: workOrderQcDecisions.shortage, shortReason: shortWhy, shortNote: workOrderQcDecisions.shortNote, makeUpWoId: workOrderQcDecisions.makeUpWoId, makeUpNumber: makeUp,
       byName: users.name, createdAt: workOrderQcDecisions.createdAt, cancelledAt: workOrderQcDecisions.cancelledAt, cancelReason: workOrderQcDecisions.cancelReason,
     }).from(workOrderQcDecisions).leftJoin(users, eq(users.id, workOrderQcDecisions.createdBy))
@@ -393,7 +422,7 @@ export class InProcessQcService {
 
   /** The work orders on the floor now (released or running), for the queue */
   async liveWorkOrders(ctx: Ctx): Promise<string[]> {
-    return (await ctx.tx.select({ id: workOrders.id }).from(workOrders).innerJoin(documents, eq(documents.id, workOrders.id)).where(inArray(documents.status, ['released', 'running']))).map((r) => r.id);
+    return (await ctx.tx.select({ id: workOrders.id }).from(workOrders).innerJoin(documents, eq(documents.id, workOrders.id)).where(and(inArray(documents.status, ['released', 'running']), inPlants(ctx, workOrders.plantId)))).map((r) => r.id);
   }
 }
 

@@ -58,7 +58,7 @@ test("item page → Trace: came from the GRN and PO, 5 rejected at QC into their
 
   // The search: the GRN number finds TB1 and the rejected batch
   await page.getByRole("button", { name: "New search" }).click();
-  await page.getByLabel("Batch, supplier's batch, GRN or Job Sheet number").fill(grnNo);
+  await page.getByLabel("Batch, supplier's batch, GRN or Work Order number").fill(grnNo);
   await page.getByRole("button", { name: "Search", exact: true }).click();
   await expect(page.getByRole("link", { name: "TB1", exact: true })).toBeVisible();
   await expect(page.getByRole("link", { name: `QC-${grnNo}` })).toBeVisible();

@@ -41,6 +41,7 @@ const NOT_FOUND = 'Purchase Order not found';
 
 /** A feature of the current app's PO the platform does not have: refused with what to do instead (docs/compat-routes.md) */
 import { inr } from '../rfq/old-rfq';
+import { paperSpecs } from '../../../modules/inventory-desk/item-views';
 
 /** The platform's refusal in the current app's words and code (409 / 422 → 400; its own 403 / 404 kept) */
 const inOldWords = async <T>(po: { label: string; holdReason?: string | null } | undefined, work: () => Promise<T>): Promise<T> => {
@@ -102,6 +103,7 @@ export class CompatPoController {
     const rows = await ctx.tx.select({ l: poLines, itemName: items.name, stockUom: items.stockUom, itemType: items.itemType, code: items.code, hsnCode: items.hsnCode, isInterState: purchaseOrders.isInterState })
       .from(poLines).innerJoin(items, eq(items.id, poLines.itemId)).innerJoin(purchaseOrders, eq(purchaseOrders.id, poLines.poId))
       .where(inArray(poLines.poId, poIds)).orderBy(asc(poLines.lineNo));
+    const specs = await paperSpecs(ctx, rows.map((r) => r.l.itemId));
     for (const r of rows) {
       const l = r.l;
       const line: PlatformPoLine = {
@@ -109,7 +111,7 @@ export class CompatPoController {
         quantityStock: Number(l.quantityStock), factor: Number(l.factor), rate: Number(l.rate), rateLocked: l.rateLocked, discountPercent: Number(l.discountPercent), gstPercent: Number(l.gstPercent),
         taxableAmount: Number(l.taxableAmount), gstAmount: Number(l.gstAmount), amount: Number(l.amount), receivedStock: Number(l.receivedStock), closedShortStock: Number(l.closedShortStock), status: l.status,
       };
-      out.set(l.poId, [...(out.get(l.poId) ?? []), oldPoLine(line, { itemType: r.itemType, code: r.code, hsnCode: r.hsnCode }, r.isInterState)]);
+      out.set(l.poId, [...(out.get(l.poId) ?? []), oldPoLine(line, { itemType: r.itemType, code: r.code, hsnCode: r.hsnCode, specification: specs.get(l.itemId) }, r.isInterState)]);
     }
     return out;
   }
@@ -119,6 +121,7 @@ export class CompatPoController {
     const [live] = await ctx.tx.select().from(suppliers).where(eq(suppliers.id, po.supplierId));
     const itemIds = [...new Set(po.lines.map((l) => l.itemId))];
     const itemList = itemIds.length ? await ctx.tx.select({ id: items.id, itemType: items.itemType, code: items.code, hsnCode: items.hsnCode }).from(items).where(inArray(items.id, itemIds)) : [];
+    const specs = await paperSpecs(ctx, itemIds);
     const mrLineIds = po.lines.map((l) => l.mrLineId).filter((v): v is string => !!v);
     const mrs = mrLineIds.length ? await ctx.tx.selectDistinct({ id: materialRequisitions.id, number: documents.number, requiredBy: materialRequisitions.requiredBy }).from(mrLines)
       .innerJoin(materialRequisitions, eq(materialRequisitions.id, mrLines.mrId)).innerJoin(documents, eq(documents.id, materialRequisitions.id)).where(inArray(mrLines.id, mrLineIds)) : [];
@@ -167,7 +170,7 @@ export class CompatPoController {
       lastError: outboundMessages.lastError, deliveredAt: outboundMessages.deliveredAt, readAt: outboundMessages.readAt,
     }).from(outboundMessages).where(and(eq(outboundMessages.docId, po.id), eq(outboundMessages.purpose, PO_ORDER))).orderBy(asc(outboundMessages.createdAt));
     const extras: PoExtras = {
-      supplier: live as unknown as Record<string, unknown>, items: new Map<string, LineItem>(itemList.map((i) => [i.id, i])),
+      supplier: live as unknown as Record<string, unknown>, items: new Map<string, LineItem>(itemList.map((i) => [i.id, { ...i, specification: specs.get(i.id) }])),
       mrs: mrs.map((m) => ({ id: m.id, number: m.number, requiredBy: m.requiredBy })), rfqNumber: rfq?.number ?? null,
       jobCancelled: new Map(gone.map((g) => [g.id, { job: g.job, mr: g.mr }])),
       forJobs,

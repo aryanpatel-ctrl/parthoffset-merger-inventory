@@ -91,6 +91,39 @@ describe('material review', () => {
     expect(await s.inT((ctx) => ledger().reconcile(ctx))).toEqual([]);
   });
 
+  test('kept at a discount: a debit note of its own for it, the stock and the PO as they were; the rest of the return goes on, with its own debit note', async () => {
+    const { mr, po, grn, pr, lineId } = await rejected();
+    const say = (line: Omit<ReviewLineInput, 'lineId'>) => refusal(review(pr.id, { note: 'usable, edges damaged', lines: [{ lineId, ...line }] }));
+    expect(await say({ scrap: 10, discount: 100 })).toBe('Line 1: a discount is for goods kept: give the quantity to keep');
+    expect(await say({ keep: 100, discount: 874.01 })).toBe("Line 1: the discount can't be more than the goods kept are worth (874.00)");
+    expect(await say({ keep: 100, discount: -1 })).toBe("Line 1: the supplier's discount must be 0 or more");
+    const res = await http().post(`/admin/purchase-returns/${pr.id}/review`).set(as('mohan')).send({ note: 'usable, edges damaged', lines: [{ lineId, keep: 100, discount: 200 }] });
+    expect(res.status).toBe(201);
+    const off = await debitNote(res.body.data.discountNote.id);
+    expect(off).toMatchObject({ isDiscount: true, status: 'raised', returnId: pr.id, taxableAmount: 200, cgstAmount: 12, sgstAmount: 12, totalAmount: 224, goodsAmount: 200, chargesAmount: 0, charges: { proposed: null } });
+    expect(off.lines).toEqual([expect.objectContaining({ kind: 'discount', quantity: 100, uom: 'Sheets', unitValue: 2, quantityStock: 0, taxableAmount: 200, itemName: expect.stringMatching(/: discount on damaged goods kept$/) })]);
+    // The goods kept stand at what they came in at; the QC result is as it was; nothing is closed short or bought again
+    expect(await balances(s.t.paper)).toEqual([['Main store', grn.number, 'unrestricted', 2800, 24879.596], ['QC area', `QC-${grn.number}`, 'blocked', 200, 1777.114]]);
+    expect((await poOf(po.id)).lines[0]).toMatchObject({ receivedStock: 2800, closedShortStock: 0 });
+    expect(await qcOf(grn.id)).toEqual([[2700, 300, 'gsm_not_matching'], [5, 0, null]]);
+    expect((await mrFigures(mr.id))[0]).toEqual([200, 0]);
+    // The supplier is not one whose goods went back: it may be asked again
+    expect([...await s.inT((ctx) => app.get(DebitNoteService).debitedSuppliers(ctx, [mr.lines[0].id]))]).toEqual([]);
+    // The return goes on without it: its own debit note for the 200 that go back
+    await send(pr.id);
+    const own = (await decide(pr.id, 'debit_note')).debitNote as { id: string };
+    expect(await debitNote(own.id)).toMatchObject({ isDiscount: false });
+    expect(await get(pr.id)).toMatchObject({ debitNoteId: own.id, status: 'debit_note_raised' });
+    // Disputed and withdrawn: the goods stay kept, the return as it was
+    const D = `/admin/debit-notes/${off.id}`;
+    await http().post(`${D}/dispute`).set(as('mohan')).send({ reason: 'the supplier never agreed to it' });
+    const gone = await http().post(`${D}/resolve-dispute`).set(as('mohan')).send({ action: 'cancel', reason: 'withdrawn after the call' });
+    expect([gone.status, gone.body.data.status]).toEqual([201, 'cancelled']);
+    expect(await get(pr.id)).toMatchObject({ debitNoteId: own.id, status: 'debit_note_raised' });
+    expect((await get(pr.id)).lines[0]).toMatchObject({ kept: 100, debited: 200 });
+    expect(await s.inT((ctx) => ledger().reconcile(ctx))).toEqual([]);
+  });
+
   test('retest only before sending, recorded by an inspector (not the receiver without grn_qc_own): passed goods become usable and received, failed ones go back; sending waits for it', async () => {
     const { po, grn, pr, lineId } = await rejected();
     await review(pr.id, { note: 'recheck the GSM on 100 sheets', lines: [{ lineId, retest: 100 }] });

@@ -28,6 +28,9 @@ const codeList = (codes: readonly string[]) => sql.raw(`array[${codes.map((c) =>
 /** A thing that goes with a process's job work (a sample, a proof): how many, its unit, whether it comes back */
 export interface JobWorkSend { description: string; quantity: number; unit: string; mustReturn: boolean }
 
+export const REUSABLE_SCOPES = ['job', 'product', 'any'] as const;
+export type ReusableScope = (typeof REUSABLE_SCOPES)[number];
+
 /**
  * The Operation master (report 2026-12-01 item 10; ERPNext: Operation; the Process Master's list): every company's
  * built-in operations (is_builtin: what they do is in code by their code; the factory names them and takes them off
@@ -52,6 +55,12 @@ export const operationTypes = pgTable('operation_types', {
   isCorrectiveOperation: boolean('is_corrective_operation').notNull().default(false),
   /** What goes with its job work (owner 2026-12-26, 0348): a new job work draft of it starts with these on its challan */
   jobWorkSends: jsonb('job_work_sends').notNull().default(sql`'[]'::jsonb`).$type<JobWorkSend[]>(),
+  /** Its Make Ready may use reusable waste (owner 2027-01-01, 0371): the scrap of a process before it that is still good for a setting */
+  makeReadyReusable: boolean('make_ready_reusable').notNull().default(false),
+  /** Whose (0372): its own job's only, another job of the same product, any job on the same sheet and board */
+  reusableScope: text('reusable_scope').notNull().$type<ReusableScope>().default('any'),
+  /** Minutes what it made waits (ink or glue drying) before the next process starts (0377); 0: none */
+  waitMinutes: integer('wait_minutes').notNull().default(0),
   status: integer('status').notNull().default(1),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -59,6 +68,7 @@ export const operationTypes = pgTable('operation_types', {
 }, (t) => [
   unique('operation_types_tenant_id').on(t.tenantId, t.id),
   check('operation_types_status', sql`${t.status} in (0, 1)`),
+  check('operation_types_reusable_scope', sql`${t.reusableScope} in ('job', 'product', 'any')`),
   check('operation_types_job_work_sends', sql`jsonb_typeof(${t.jobWorkSends}) = 'array' and jsonb_array_length(${t.jobWorkSends}) <= 20`),
   uniqueIndex('operation_types_code').on(t.tenantId, t.code),
   uniqueIndex('operation_types_label').on(t.tenantId, sql`lower(${t.label})`),
@@ -211,6 +221,9 @@ export const machines = pgTable('machines', {
   minSheetWidthIn: numeric('min_sheet_width_in', { precision: 8, scale: 2 }),
   maxSheetLengthIn: numeric('max_sheet_length_in', { precision: 8, scale: 2 }),
   maxSheetWidthIn: numeric('max_sheet_width_in', { precision: 8, scale: 2 }),
+  // The paper weight it takes, lightest and heaviest (0360; the architecture flow's machine capability): a job outside it is not placed on it
+  minGsm: integer('min_gsm'),
+  maxGsm: integer('max_gsm'),
   // The operations it runs (operation kinds); a job worker's (outside) work centre is that supplier's, its work going out
   // on a challan (owner 2026-11-02: lamination, foil stamping and die-cut go out)
   operationKinds: text('operation_kinds').array().notNull().default(sql`'{}'::text[]`),
@@ -243,6 +256,7 @@ export const machines = pgTable('machines', {
   unique('machines_tenant_id').on(t.tenantId, t.id),
   check('machines_status', sql`${t.status} in (0, 1)`),
   check('machines_production_capacity', sql`${t.productionCapacity} >= 1`),
+  check('machines_gsm', sql`coalesce(${t.minGsm}, 1) between 1 and 2000 and coalesce(${t.maxGsm}, 1) between 1 and 2000 and coalesce(${t.minGsm} <= ${t.maxGsm}, true)`),
   check('machines_floor_status', sql`${t.floorStatus} is null or ${t.floorStatus} in ('Problem', 'Maintenance', 'Setup')`),
   uniqueIndex('machines_tenant_code').on(t.tenantId, t.code),
   uniqueIndex('machines_tenant_name').on(t.tenantId, sql`lower(${t.name})`),
@@ -362,6 +376,11 @@ export const tools = pgTable('tools', {
   location: text('location'),
   // Times used (each return adds its uses)
   usageCount: integer('usage_count').notNull().default(0),
+  // Its life (0361; the architecture flow's tool lifecycle): the uses it gives before it is refurbished (none: no limit),
+  // the count its present life started at (set when it is refurbished), and the uses allowed past it by authorisation
+  maxUses: integer('max_uses'),
+  lifeFrom: integer('life_from').notNull().default(0),
+  lifeExtra: integer('life_extra').notNull().default(0),
   // Issued: to which operation (words), on which document, since when
   issuedTo: text('issued_to'),
   issuedDocId: uuid('issued_doc_id'),
@@ -388,7 +407,8 @@ export const tools = pgTable('tools', {
   foreignKey({ name: 'tools_product_fk', columns: [t.tenantId, t.productId], foreignColumns: [products.tenantId, products.id] }),
   foreignKey({ name: 'tools_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
   foreignKey({ name: 'tools_source_step_fk', columns: [t.tenantId, t.sourceStepId], foreignColumns: [documents.tenantId, documents.id] }),
-  check('tools_condition', sql`${t.condition} in ('inspect', 'ready', 'issued', 'damaged', 'retired')`),
+  check('tools_condition', sql`${t.condition} in ('inspect', 'ready', 'issued', 'damaged', 'refurbish', 'retired')`),
+  check('tools_life', sql`(${t.maxUses} is null or ${t.maxUses} > 0) and ${t.lifeFrom} >= 0 and ${t.lifeFrom} <= ${t.usageCount} and ${t.lifeExtra} >= 0`),
   check('tools_usage_count', sql`${t.usageCount} >= 0`),
   check('tools_issued', sql`(${t.condition} = 'issued') = (${t.issuedAt} is not null)`),
   check('tools_retired_inactive', sql`(${t.condition} = 'retired') = (${t.status} = 0)`),
@@ -416,7 +436,7 @@ export const toolMoves = pgTable('tool_moves', {
   at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('tool_moves_tenant_id').on(t.tenantId, t.id),
-  check('tool_moves_action', sql`${t.action} in ('registered', 'issue', 'return', 'inspect_ok', 'inspect_damaged', 'repaired', 'retire', 'reinstate')`),
+  check('tool_moves_action', sql`${t.action} in ('registered', 'issue', 'return', 'inspect_ok', 'inspect_damaged', 'repaired', 'retire', 'reinstate', 'life_over', 'refurbished', 'allow_use')`),
   check('tool_moves_uses', sql`${t.uses} is null or ${t.uses} > 0`),
   foreignKey({ name: 'tool_moves_tool_fk', columns: [t.tenantId, t.toolId], foreignColumns: [tools.tenantId, tools.id] }),
   foreignKey({ name: 'tool_moves_doc_fk', columns: [t.tenantId, t.docId], foreignColumns: [documents.tenantId, documents.id] }),

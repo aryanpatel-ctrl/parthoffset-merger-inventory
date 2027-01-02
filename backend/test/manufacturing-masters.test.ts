@@ -541,7 +541,7 @@ describe('standard values, the standard routing and the starting values', () => 
     expect(routing.steps.filter((s: { workCentreName: string | null }) => s.workCentreName).map((s: { operation: string; workCentreName: string }) => [s.operation, s.workCentreName]))
       .toEqual([['sheeting', 'Cutting'], ['printing', 'Heidelberg CD 102'], ['coating', 'Coating'], ['lamination', 'Thermal Laminator'], ['foil', 'Foil Stamping'], ['spot_uv', 'Spot UV'], ['emboss', 'Emboss'],
         ['die_cut', 'Bobst SP 102'], ['die_cut_emboss', 'Bobst SP 102'], ['guillotine', 'Cutting'], ['blanking', 'Blanking'], ['stripping', 'Stripping'], ['pasting', 'Pasting'], ['folding', 'Folding'], ['binding', 'Binding'], ['packing', 'Packing']]);
-    expect([r.reasons.added.length, r.reasons.kept, r.shifts.added]).toEqual([57, [], ['Day', 'Night']]);
+    expect([r.reasons.added.length, r.reasons.kept, r.shifts.added]).toEqual([58, [], ['Day', 'Night']]);
     // Its manufacturing places, made as they were missing
     expect([r.places.added, r.places.kept]).toEqual([['Work in process', 'Finished goods store', 'Scrap yard'], []]);
     // The estimates are marked so, the factory's printing figure untouched
@@ -551,7 +551,7 @@ describe('standard values, the standard routing and the starting values', () => 
     expect(standards.filter((s: { source: string }) => s.source === 'estimate').length).toBe(15);
     // Each through its master: its change document
     const [{ n }] = (await owner.query(`select count(*)::int as n from change_log where doc_type in ('OPERATION_STANDARD', 'REASON', 'SHIFT', 'ROUTING') and action = 'create'`)).rows;
-    expect(n).toBe(1 + 1 + 15 + 1 + 57 + 2);
+    expect(n).toBe(1 + 1 + 15 + 1 + 58 + 2);
 
     // Loaded again: nothing added
     const twice = (await post('head', '/manufacturing-baseline', {})).body.data;

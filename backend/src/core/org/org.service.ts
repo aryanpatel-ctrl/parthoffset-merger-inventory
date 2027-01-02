@@ -297,6 +297,11 @@ export class OrgService {
     return this.createStorageLocation(ctx, { plantId, code: await this.freeCode(ctx, plantId, 'WIP'), name: LOCATION_KINDS.wip, kind: 'wip' });
   }
 
+  /** What is on its way to a plant (one place per plant, SAP: stock in transit is the receiving plant's), made the first time */
+  async transitOf(ctx: Ctx, plantId: string) {
+    return this.firstOrMade(ctx, plantId, 'transit', 'TRANSIT', LOCATION_KINDS.transit);
+  }
+
   /**
    * The places a plant's manufacturing posts to (backend/docs/manufacturing-erp-flow.md, F1; ERPNext: the default work in
    * progress, finished goods and scrap warehouses): its work in process (one per plant), its finished goods store and its
@@ -319,7 +324,7 @@ export class OrgService {
     return q ?? null;
   }
 
-  private async firstOrMade(ctx: Ctx, plantId: string, kind: 'fg' | 'scrap', code: string, name: string) {
+  private async firstOrMade(ctx: Ctx, plantId: string, kind: 'fg' | 'scrap' | 'transit', code: string, name: string) {
     const [found] = await ctx.tx.select().from(storageLocations)
       .where(and(eq(storageLocations.plantId, plantId), eq(storageLocations.kind, kind), eq(storageLocations.status, 1), eq(storageLocations.isGroup, false))).orderBy(asc(storageLocations.code)).limit(1);
     if (found) return found;

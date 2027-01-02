@@ -7,6 +7,7 @@ import { AGING_LIMITS } from '../../../modules/reports/domain/stock-report-rules
 import { DEFAULT_PAYMENT_TERMS, QUOTE_VALIDITY_DAYS } from '../../../modules/purchasing/domain/payment-terms';
 import { paymentTermsList, transportModesList } from '../../../modules/purchasing/terms-views';
 import { COMING_IN_DAYS } from '../../../modules/purchasing/incoming-supply.service';
+import { REGISTERED_ONLY } from '../../../core/records/scanners.service';
 import { DEFAULT_LEAD_DAYS } from '../../../modules/stock/domain/reorder-rules';
 import { FILM_ROLL } from '../../../modules/production/finish-calculator.service';
 import { PAPER_GSM_MATCH, PAPER_TYPE_MATCH } from '../../../modules/production/job-sheet.service';
@@ -21,7 +22,9 @@ import { companies, plants } from '../../../db/schema';
 import { ARTWORK_LINK_DAYS, ARTWORK_LOCK_REQUIRED, ARTWORK_PREPRESS_REQUIRED } from '../../../modules/artwork/artwork.service';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { INK_COVERAGE_FROM_PDFS, INK_COVERAGE_UNREAD, INK_RATES, MAX_OVER_ORDER, PROCESS_INKS } from '../../../modules/production/production-types';
-import { FINAL_QC, GLUE_RATES, JOB_PLAN_ALLOWANCE, FIRST_SHEET_AT_START, MAKER_MAY_APPROVE, NEXT_STEP_STARTS, PLACE_AFTER_DONE, SHEET_FLOW, QC_EVERY_PROCESS, RELEASE_AFTER_DAYS, RELEASE_LATE, RELEASE_TOOLS, STANDARD_PRODUCTION_DAYS, START_WAITS_FOR_FLOOR } from '../../../modules/manufacturing/manufacturing-types';
+import { APPROVAL_REMIND_HOURS, APPROVAL_TELL_HOURS } from '../../../integration/scheduler/approval-reminders.service';
+import { INSTRUMENT_OVERDUE } from '../../../modules/masters/qc-instruments.service';
+import { USE_AS_IS_CUSTOMER_OK, OPERATOR_LINK_DAYS, COLOURS_OVER_PRESS, REUSABLE_ACROSS_JOBS, PLACE_ON_HOLIDAYS, SCRAP_ITEM, FINAL_QC, GLUE_RATES, JOB_PLAN_ALLOWANCE, FIRST_SHEET_AT_START, MAKER_MAY_APPROVE, NEXT_STEP_STARTS, PLACE_AFTER_DONE, SHEET_FLOW, QC_EVERY_PROCESS, RELEASE_AFTER_DAYS, RELEASE_LATE, RELEASE_TOOLS, STANDARD_PRODUCTION_DAYS, START_WAITS_FOR_FLOOR } from '../../../modules/manufacturing/manufacturing-types';
 import { TOOL_RECEIVED_INSPECTION } from '../../../modules/masters/tools.service';
 import { PS_LINK_DAYS } from '../../../modules/process-steps/process-steps.service';
 import { VALUE_INCLUDES_CHARGES, GST_INPUT_CREDIT } from '../../../modules/purchasing/po.service';
@@ -43,7 +46,7 @@ import { BUYING_PRICE_LIST, priceListChoices, SELLING_PRICE_LIST } from '../../.
 import { VARIANT_FIELDS, VARIANT_UPDATE } from '../../../modules/masters/domain/item-attributes';
 import { OVER_ISSUE_PERCENT, PURPOSE_REQUIRED } from '../../../modules/stock/mr.service';
 import { FROZEN_UPTO, FROZEN_UPTO_DAYS } from '../../../modules/stock/stock-ledger.service';
-import { HOLD_ORDER } from '../../../modules/stock/reservation.service';
+import { HOLD_DAYS, HOLD_ORDER, HOLD_WARN_DAYS } from '../../../modules/stock/reservation.service';
 import { DOCUMENT_WORDING, LETTERHEAD, RFQ_AUTO_REMINDER, MAIL_ALERTS, MAIL_REPLY_TO, PO_HOLD_REMINDER_DAYS, WHATSAPP_MONTHLY_LIMIT } from '../../../integration/integration-settings';
 import { CompatController, CompatError, oldOk } from '../../compat-http';
 import { platformId } from '../../compat-ids';
@@ -77,6 +80,7 @@ const LINKS = 'Orders and links';
 const MESSAGES = 'Messages';
 const SIGN_IN = 'Sign-in and passwords';
 const GENERAL = 'General';
+const APPROVALS = 'Approvals';
 
 /** The settings a person changes on this screen, in the order shown. Anything else is refused here */
 export const SHOWN: Record<string, Shown> = {
@@ -108,14 +112,24 @@ export const SHOWN: Record<string, Shown> = {
   [QC_EVERY_PROCESS]: { group: PRODUCTION },
   [PLACE_AFTER_DONE]: { group: PRODUCTION },
   [SHEET_FLOW]: { group: PRODUCTION },
+  [REUSABLE_ACROSS_JOBS]: { group: PRODUCTION },
   [FIRST_SHEET_AT_START]: { group: PRODUCTION },
+  [USE_AS_IS_CUSTOMER_OK]: { group: PRODUCTION },
+  [OPERATOR_LINK_DAYS]: { group: PRODUCTION },
+  [INSTRUMENT_OVERDUE]: { group: PRODUCTION, words: { stop: 'Reads nothing until it is calibrated', allow: 'May still be read' } },
   [NEXT_STEP_STARTS]: { group: PRODUCTION, words: { finished: 'Once the one before is finished', output: 'Once the one before has good output' } },
   [START_WAITS_FOR_FLOOR]: { group: PRODUCTION },
   [FINAL_QC]: { group: PRODUCTION },
+  // Scheduling: more colours than the press prints in a pass; cards on a holiday
+  [COLOURS_OVER_PRESS]: { group: PRODUCTION, words: { stop: 'Not placed on that press', allow: 'Placed, and run in passes' } },
+  [PLACE_ON_HOLIDAYS]: { group: PRODUCTION },
   [GLUE_RATES]: {
     group: PRODUCTION,
     form: [{ key: 'beadWidthMm', label: 'Glue bead width (mm)', type: 'number' }, { key: 'gsm', label: 'Wet glue a m² of bead (g/m²)', type: 'number' }, { key: 'flapMm', label: 'Glue flap added to the carton height (mm)', type: 'number' }],
   },
+  // An approval that waits (owner 2027-01-01)
+  [APPROVAL_REMIND_HOURS]: { group: APPROVALS },
+  [APPROVAL_TELL_HOURS]: { group: APPROVALS },
   [RFQ_BY_ITEM_TYPE]: { group: PURCHASING },
   // A purchase line with no GST and an item with no GST rate (owner 2026-11-17: no silent 18%)
   [DEFAULT_GST]: { group: PURCHASING },
@@ -146,11 +160,15 @@ export const SHOWN: Record<string, Shown> = {
   [OVER_ISSUE_PERCENT]: { group: STOCK },
   // Which job gets the stock first (owner 2026-11-17: firm holds by default)
   [HOLD_ORDER]: { group: STOCK, words: { first_held: 'The job that held it first keeps it (Move hold gives it to another, with a reason)', need_date: 'The job needing it soonest (jobs in production first)' } },
+  // Reservations with an expiry (0369)
+  [HOLD_DAYS]: { group: STOCK },
+  [HOLD_WARN_DAYS]: { group: STOCK },
   [AGING_RETEST_DAYS]: { group: STOCK },
   // The stock aging buckets (owner 2026-11-22: were typed 30, 60, 90, 180)
   [AGING_LIMITS]: { group: STOCK, wholeBusiness: true },
   // A supplier's days when nothing says (owner 2026-11-22: was a typed 7)
   [DEFAULT_LEAD_DAYS]: { group: STOCK },
+  [REGISTERED_ONLY]: { group: STOCK, wholeBusiness: true },
   [ORDER_MAX_DAYS_BACK]: { group: LINKS, wholeBusiness: true },
   [CLIENT_MAX_FACTORIES]: { group: LINKS, wholeBusiness: true },
   [ORDER_LEAD_DAYS]: { group: LINKS },
@@ -239,6 +257,7 @@ export const SHOWN: Record<string, Shown> = {
 /** Defined but not shown here, and why (code_pattern.* too: internal). A new setting must be put in one of the two */
 export const LEFT_OUT: Record<string, string> = {
   [PROCESS_INKS]: 'has its own screen, Process Inks',
+  [SCRAP_ITEM]: 'an item\'s id: the scrap is chosen on the Scrap Yard\'s forms',
 };
 export const isLeftOut = (key: string) => key in LEFT_OUT || key.startsWith('code_pattern.');
 

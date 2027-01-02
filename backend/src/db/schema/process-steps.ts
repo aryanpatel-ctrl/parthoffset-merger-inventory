@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { check, foreignKey, index, integer, jsonb, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { check, foreignKey, index, integer, jsonb, numeric, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { artworks, type CorrectionRevision } from './artwork';
 import { tenants, users } from './core';
 import { documents } from './documents';
@@ -278,6 +278,9 @@ export const vendorToolStockMoves = pgTable('vendor_tool_stock_moves', {
   // The document that put it there or took it back (0351): a stock transfer to the vendor, the GRN of a PO delivered there
   docId: uuid('doc_id'),
   note: text('note'),
+  // What the blanks were worth in our stock as they left it, and their posting in the stock ledger (0375)
+  value: numeric('value', { precision: 18, scale: 4 }),
+  postedDocId: uuid('posted_doc_id'),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
@@ -291,6 +294,8 @@ export const vendorToolStockMoves = pgTable('vendor_tool_stock_moves', {
   check('vendor_tool_stock_moves_doc', sql`(${t.what} <> 'taken_back' or ${t.docId} is not null) and (${t.docId} is null or ${t.what} in ('added', 'taken_back'))`),
   foreignKey({ name: 'vendor_tool_stock_moves_doc_fk', columns: [t.tenantId, t.docId], foreignColumns: [documents.tenantId, documents.id] }),
   index('vendor_tool_stock_moves_doc_fk_idx').on(t.tenantId, t.docId),
+  foreignKey({ name: 'vendor_tool_stock_moves_posted_fk', columns: [t.tenantId, t.postedDocId], foreignColumns: [documents.tenantId, documents.id] }),
+  index('vendor_tool_stock_moves_posted_fk_idx').on(t.tenantId, t.postedDocId),
   check('vendor_tool_stock_moves_note', sql`${t.note} is null or length(${t.note}) <= 500`),
   foreignKey({ name: 'vendor_tool_stock_moves_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
   foreignKey({ name: 'vendor_tool_stock_moves_step_fk', columns: [t.tenantId, t.stepId], foreignColumns: [processSteps.tenantId, processSteps.id] }),

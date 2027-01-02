@@ -9,6 +9,7 @@ import {
 } from "@chakra-ui/react";
 import { FiXCircle, FiSend, FiShield, FiRotateCcw } from "react-icons/fi";
 import { usePermission } from "../../../hooks/usePermission";
+import CustomButton from "../../../shared/components/forms/CustomButton";
 import ListingLayout from "../../../Admin/layouts/ListingLayout";
 import { INVENTORY_LISTS, supplierNameOf } from "../listConfigs";
 import { useInvalidate } from "../../../api/query";
@@ -239,6 +240,7 @@ export default function GoodsReceiptNote() {
           url={statusView.url}
           preFilters={statusView.preFilters}
           extraButtons={<StatusViewButtons {...statusView} />}
+          extraButtonsRight={<CustomButton designType={3} style={{ height: "1.75rem", fontSize: "0.75rem" }} onClick={() => navigate("/admin/inventory/customer-paper")} data-testid="customer-paper-open">Customer&apos;s Paper</CustomButton>}
           updateurl="/inventory/grn/edit"
           createurl={poId ? `/inventory/grn/new?poId=${poId}` : "/inventory/grn/new"}
           deleteurl="/inventory/grn"

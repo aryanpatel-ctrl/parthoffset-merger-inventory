@@ -14,6 +14,7 @@ import useInventoryEnums from "../../hooks/useInventoryEnums";
 import { docUrlOf } from "../../utils/docLifecycle";
 import { DecisionCell, DecisionEditor, SelectCell } from "./MrLineDecisions";
 import LineStockPopup from "./LineStockPopup";
+import SubstituteSign from "./SubstituteSign";
 import { askedAtDecision, figuresWhen, isCutAtDecision, projectedFigure, reviewFigures, substitutedQty } from "./reviewFigures";
 import {
   duplicateLines, idOf, inkLabel, isProcessColour, newItem, paperLabel, withInk, withPaper,
@@ -27,7 +28,7 @@ const SAVED_INK_OPTION = "__saved_ink__";
 const dash = "—";
 
 /** Item name with "{Type} · {spec}" under it */
-const ItemCell = ({ row }) => {
+const ItemCell = ({ row, mrId }) => {
   const { labelOf: labelOfEnum } = useInventoryEnums();
   const labelOfItemType = (t) => labelOfEnum("itemTypes", t) || t;
   const spec = itemSpecOf(row);
@@ -42,6 +43,7 @@ const ItemCell = ({ row }) => {
           {row.signOff?.status === "pending" ? " · waiting for production sign-off" : row.signOff?.status === "refused" ? " · refused by production" : row.signOff?.status === "approved" ? " · signed off" : ""}
         </Text>
       )}
+      {row.substitute && mrId && <SubstituteSign mrId={mrId} row={row} />}
     </Box>
   );
 };
@@ -215,7 +217,7 @@ function MrItemsRead({ items, plan, review = null, showStock = false, decisionCo
   const advance = !!plan?.summary?.isAdvancePurchase;
   const columns = [
     { key: "select", label: "", hidden: !reviewing || !!review?.noSelect, render: (r) => (editing(r) ? <SelectCell itemName={r.itemName} lineId={String(r._id)} isChecked={review.selected.has(String(r._id))} onToggle={review.onToggle} /> : null) },
-    { key: "item", label: "Item", render: (r) => <ItemCell row={r} /> },
+    { key: "item", label: "Item", render: (r) => <ItemCell row={r} mrId={mrId} /> },
     { key: "qty", label: "Qty", align: "right", render: (r) => <QtyCell row={r} approved={!!rfqColumn} /> },
     // The figures of the review (user decision 2026-10-23): a decided line shows them as the approver saw them
     // (stockAtReview, kept with the decision); a line not decided yet shows them now. Later stock, RFQs and POs

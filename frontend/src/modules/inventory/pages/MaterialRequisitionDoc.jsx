@@ -1,3 +1,4 @@
+import apiClient from "../../../api/client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -627,6 +628,18 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
       setBusyKey(null);
     }
   };
+  const approveAll = async () => {
+    setBusyKey("approveAll");
+    try {
+      const response = await act((mrId) => apiClient.post(`/inventory-desk/needs/${mrId}/approve`, {}), id);
+      showSuccess("Approved", response?.message);
+      invalidate("rfq");
+    } catch (error) {
+      showError("Not approved", getErrorMessage(error, "Could not approve"));
+    } finally {
+      setBusyKey(null);
+    }
+  };
   const menu = [];
 
   if (!reviewMode) {
@@ -679,6 +692,8 @@ export default function MaterialRequisitionDoc({ reviewMode = false } = {}) {
         : requesterBlocked ? `You raised this MR: only a role with '${ownMrRight}' may decide it`
           : flags.approvedOpen && !anyEditableLine ? "Every item is sent for RFQ or in an RFQ / PO: nothing to change here"
             : "Nothing to decide or send on this MR";
+      // Every open item in one click: from stock first, the rest to buy (owner 2027-01-01)
+      if (mayDecide && !loading && !requesterBlocked && !viewingPast) extraActions.push({ label: "Approve all", onClick: approveAll, isLoading: busyKey === "approveAll" });
       primaryAction = { label: "Edit", onClick: startEditing, shortcut: "mod+e", isDisabled: loading || !actionable, tooltip: loading || !actionable ? why : undefined };
     }
   } else if (mr) {

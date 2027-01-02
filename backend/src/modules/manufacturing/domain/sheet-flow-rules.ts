@@ -3,8 +3,9 @@ import { roundTo } from '../../../common/numbers';
 /**
  * The shop floor's sheet flow (owner 2026-12-28), pure so it is tested alone: one Job Sheet runs many sales orders
  * together; every machine step is Make Ready, then Production; the sheets go from step to step as Good, Sorting (to
- * check) and Scrap (bad). Scrap stays with the process that made it and never goes into Production; only the Make Ready of
- * Die-cut and Pasting uses it (owner 2026-12-31). Blanking turns the sheets into pieces, and every sales order goes on by
+ * check) and Scrap (bad). Scrap stays with the process that made it and never goes into Production: it is counted as reusable
+ * waste (good for a setting) and final scrap, and the Make Ready of a process ticked in the Process Master uses the
+ * reusable waste (owner 2027-01-01). Blanking turns the sheets into pieces, and every sales order goes on by
  * itself from there
  */
 
@@ -101,9 +102,6 @@ export const splitByUps = (rows: { ups: number }[], before: number[], total: num
 
 // ------------------------------------------------------------------ Make Ready and the count
 
-/** The operations whose Make Ready may use the scrap of those before them (owner 2026-12-31) */
-export const SCRAP_USERS = ['die_cut', 'die_cut_emboss', 'pasting'];
-
 /** fromSeq: the operation whose scrap it is (not of this one's input); again: kept as scrap (a run from before 2026-12-31) */
 export interface MakeReadyUse { category: Category; quantity: number; again: boolean; fromSeq?: number | null }
 
@@ -157,4 +155,14 @@ export const workedSeconds = (spans: Span[], pauses: Span[], now: Date): { worke
     for (const p of pauses) off += Math.max(0, Math.min(b, ms(p.to, n)) - Math.max(a, ms(p.from, n)));
   }
   return { worked: Math.max(0, Math.round((all - off) / 1000)), paused: Math.round(off / 1000) };
+};
+
+/** Seconds covered by the spans ([from, to] in milliseconds), a time in two of them counted once */
+export const unionSeconds = (spans: [number, number][]): number => {
+  let covered = 0; let end = -Infinity;
+  for (const [a, b] of spans.filter(([x, y]) => y > x).sort((x, y) => x[0] - y[0])) {
+    covered += Math.max(0, b - Math.max(a, end));
+    end = Math.max(end, b);
+  }
+  return Math.round(covered / 1000);
 };

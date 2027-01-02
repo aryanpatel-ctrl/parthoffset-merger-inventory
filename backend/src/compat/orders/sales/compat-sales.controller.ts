@@ -16,6 +16,7 @@ import { ProductsService } from '../../../modules/masters/products.service';
 import { scopeOfAny } from '../../../core/authz/data-scope';
 import { OR, SOB } from '../../../modules/sales/order-flow-hooks';
 import { OrderFlowService } from '../../../modules/sales/order-flow.service';
+import { workUnderWay } from '../../../modules/manufacturing/held-work-views';
 import { OrdersService } from '../../../modules/sales/orders.service';
 import { SobService } from '../../../modules/sales/sob.service';
 import { UsersService } from '../../../modules/users/users.service';
@@ -184,6 +185,13 @@ export class CompatOrderReceivedController extends SalesBase {
       return (await this.orderDocs(ctx, [await this.orders.hold(ctx, uuid, reasonOf(body) ?? '')]))[0];
     });
     return oldOk(`${doc.orderNo} is on hold`, mongoIds(doc));
+  }
+
+  /** What of it is under way now, and who stopped it since its hold (owner 2027-01-02): for its Hold and Resume */
+  @Get(':id/under-way')
+  @RequirePermission(`${ORDER}_close`)
+  async underWay(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Under way', mongoIds(await readAs(this.db, who, async (ctx) => workUnderWay(ctx, await ownedDoc(this.docs, ctx, who, id, OR, `${ORDER}_close`, ORDER_NOT_FOUND)))));
   }
 
   /** Resumed: { note? } */

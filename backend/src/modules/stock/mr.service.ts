@@ -3,7 +3,7 @@ import { mrBuyingOf, mrStatusWord } from './domain/mr-status-word';
 import { activeReasonsOf, platformReason, reasonCodeSql, reasonIdOf } from '../masters/reason-views';
 import { MIN_REASON } from '../../core/documents/lifecycle';
 import { Injectable } from '@nestjs/common';
-import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service';
 import { assertCan, can, Principal } from '../../core/authz/authz';
 import { OrgService } from '../../core/org/org.service';
@@ -18,6 +18,7 @@ import { unitsOf } from '../masters/unit-views';
 import { ItemsService } from '../masters/items.service';
 import { assertBought, BuyLot, packSizeOf } from '../masters/domain/item-types';
 import { roundTo } from '../../common/numbers';
+import { WORK_ORDER } from '../manufacturing/manufacturing-types';
 import { APPROVED_LESS, LineDecision, LineFigures, LineState, MADE_BY_THE_PLATFORM, MR_RESERVING, MrType, ReviewDecision, assertNoRepeatedLine, checkAcceptRejection, checkPurpose, checkReview, isApprovedLess, isJobDemand, isStockComplete, issueRoomOf, mrOutcome, mrTypeOf, rejectionLogOf, rejectionOpen, reservesStock, reviewNote, stillToIssue, stockCapOf, urgencyOf, withAlternatives } from './domain/mr-rules';
 import { StockProjection } from './domain/reorder-rules';
 import { localToday } from '../../common/local-dates';
@@ -47,6 +48,8 @@ export const PURPOSE_REQUIRED = 'mr.advance_purchase_purpose_required';
 /** An issue may give this % more than a line asks (owner 2026-11-17: a whole ream, a whole tin); 0: never more */
 export const OVER_ISSUE_PERCENT = 'stock.over_issue_percent';
 const APPROVE = 'materialRequisition_approve';
+/** Another paper's own sign-off (0374) */
+const SUBSTITUTE = 'materialRequisition_substitute';
 const round3 = (n: number) => Math.round(n * 1000) / 1000;
 const n = (v: string | null) => (v === null ? null : Number(v));
 
@@ -130,8 +133,19 @@ export class MrService {
     await this.jobHooks.changing(ctx, job.docType, { mrNumber: mr.number as string, mrType: mr.mrType as MrType, jobDocId: mr.jobDocId, action });
   }
 
+  /** A customer's own paper (0373) goes only to a job of that customer: refused on the MR, and again when it is issued */
+  async assertOwnPaper(ctx: Ctx, jobDocId: string | null, itemIds: string[]) {
+    if (!itemIds.length) return;
+    const owned = await ctx.tx.select({ name: items.name, clientId: items.ownerClientId }).from(items).where(and(inArray(items.id, [...new Set(itemIds)]), isNotNull(items.ownerClientId)));
+    if (!owned.length) return;
+    const [job] = jobDocId ? (await ctx.tx.execute<{ client_id: string }>(sql`select o.client_id from work_orders w join orders_received o on o.id = w.order_id where w.id = ${jobDocId}`)).rows : [];
+    const other = owned.find((o) => o.clientId !== job?.client_id);
+    if (other) throw new DomainError(`${other.name} is the customer's own paper: it goes only to that customer's job`, 422);
+  }
+
   /** The module owning the MR's job document checks the MR (an open Job Card, its paper limit …) */
   private async checkJob(ctx: Ctx, e: { stage: 'create' | 'update' | 'submit'; mrId: string | null; mrType: MrType; plantId: string; jobDocId: string | null; lines: { itemId: string; quantity: number }[]; purposeCategory?: string | null }) {
+    await this.assertOwnPaper(ctx, e.jobDocId, e.lines.map((l) => l.itemId));
     if (!e.jobDocId) return;
     const job = await this.docs.get(ctx, e.jobDocId);
     await this.jobHooks.check(ctx, job.docType, { ...e, jobDocId: e.jobDocId });
@@ -326,6 +340,43 @@ export class MrService {
     return live.length;
   }
 
+  /**
+   * Stock Reservations › Extend (0369): approved job lines of an open MR hold until the day given (today or later), with
+   * the reason. A line whose hold was already past its last day comes back behind the lines holding now (the first held
+   * keeps it). Recorded on the MR
+   */
+  async extendHold(ctx: Ctx, mrId: string, lineIds: string[], until: unknown, reason: unknown) {
+    const text = typeof reason === 'string' ? reason.trim() : '';
+    if (text.length < 3) throw new DomainError('Give the reason for keeping the stock longer (at least 3 characters)', 422);
+    const day = typeof until === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(until) && !Number.isNaN(Date.parse(`${until}T00:00:00Z`)) ? until : null;
+    if (!day) throw new DomainError('Give the day the stock is kept until', 422);
+    await this.lock(ctx, mrId);
+    const mr = await this.get(ctx, mrId);
+    const [company] = await ctx.tx.select({ timeZone: companies.timeZone }).from(companies).where(eq(companies.id, mr.companyId));
+    if (day < localToday(company.timeZone)) throw new DomainError('The day the stock is kept until can\'t be before today', 422);
+    if (!isJobDemand(mr.mrType as MrType, mr.jobDocId) || !MR_RESERVING.includes(mr.status)) throw new DomainError(`${mr.number} holds no stock now: only an open job MR's lines do`, 409);
+    const lines = mr.lines.filter((l) => lineIds.includes(l.id));
+    if (lines.length !== new Set(lineIds).size) throw new DomainError('A line is not on this MR', 404);
+    const live = lines.filter((l) => l.decision === 'approved' && l.stillToIssue > 0);
+    if (!live.length) throw new DomainError('Nothing to extend: no approved line still needs stock', 409);
+    const pairs = live.map((l) => ({ itemId: l.itemId, plantId: mr.plantId }));
+    await this.holds.touch(ctx, pairs, { kind: 'status', act: `Kept the stock of ${mr.number} until ${day}`, lineIds: live.map((l) => l.id), by: { id: mrId, label: mr.number as string }, reason: text });
+    // The lines past their last day now: they hold again from this moment, behind the others
+    const past = new Set<string>();
+    for (const itemId of new Set(live.map((l) => l.itemId))) {
+      for (const d of await this.reservations.demands(ctx, itemId, mr.plantId)) if (d.expired) past.add(d.lineId);
+    }
+    const before = await ctx.tx.select({ id: mrLines.id, holdUntil: mrLines.holdUntil }).from(mrLines).where(inArray(mrLines.id, live.map((l) => l.id)));
+    await ctx.tx.update(mrLines).set({ holdUntil: day }).where(inArray(mrLines.id, live.map((l) => l.id)));
+    const back = live.filter((l) => past.has(l.id)).map((l) => l.id);
+    if (back.length) await ctx.tx.update(mrLines).set({ heldSince: new Date() }).where(inArray(mrLines.id, back));
+    await this.audit.record(ctx, {
+      docType: MR, docId: mrId, action: 'update', reason: text,
+      changes: live.map((l) => ({ field: `line ${l.lineNo} stock kept until`, from: before.find((b) => b.id === l.id)?.holdUntil ?? null, to: day })),
+    });
+    return live.length;
+  }
+
   /** ERPNext's Reserve: lines given up hold again, behind the lines holding now (the first held keeps it, owner 2026-11-17) */
   async reserveLines(ctx: Ctx, mrId: string, lineIds: string[]) {
     const lines = await ctx.tx.select({ id: mrLines.id, lineNo: mrLines.lineNo, released: mrLines.holdReleasedAt }).from(mrLines)
@@ -395,7 +446,9 @@ export class MrService {
     if (it?.itemType !== 'paper' || !it.paperTypeId) return { paperTypeName: null as string | null, papers: [] as OtherPaper[] };
     const [type] = (await ctx.tx.execute<{ name: string }>(sql`select name from paper_types where id = ${it.paperTypeId}`)).rows;
     const rows = await ctx.tx.select({ id: items.id, name: items.name, code: items.code, uom: items.stockUom, attributes: items.attributes }).from(items)
-      .where(and(eq(items.itemType, 'paper'), eq(items.status, 1), eq(items.hasVariants, false), eq(items.paperTypeId, it.paperTypeId), sql`${items.id} <> ${line.itemId}`));
+      .where(and(eq(items.itemType, 'paper'), eq(items.status, 1), eq(items.hasVariants, false), eq(items.paperTypeId, it.paperTypeId), sql`${items.id} <> ${line.itemId}`,
+        // A customer's own paper (0373): offered only to that customer's job
+        sql`(${items.ownerClientId} is null or ${items.ownerClientId} in (select c.client_id from material_requisitions m join work_orders w on w.id = m.job_doc_id join orders_received c on c.id = w.order_id where m.id = ${mr.id}))`));
     if (!rows.length) return { paperTypeName: type?.name ?? null, papers: [] as OtherPaper[] };
     const alloc = await this.reservations.allocations(ctx, rows.map((r) => r.id), [mr.plantId]);
     const mine = new Map(mr.lines.filter((l) => l.alternativeOf === lineId).map((l) => [l.itemId, l]));
@@ -533,13 +586,15 @@ export class MrService {
     let lineNo = mr.lines.reduce((t, l) => Math.max(t, l.lineNo), 0);
     for (const x of alts) {
       if (x.lineId) {
-        await ctx.tx.update(mrLines).set({ quantity: String(x.quantity), entryQuantity: String(x.quantity), entryUom: x.uom }).where(eq(mrLines.id, x.lineId));
+        // Another quantity of it: signed again
+        const same = Math.abs((existing.find((l) => l.id === x.lineId)?.quantity ?? 0) - x.quantity) < 1e-9;
+        await ctx.tx.update(mrLines).set({ quantity: String(x.quantity), entryQuantity: String(x.quantity), entryUom: x.uom, ...(same ? {} : { substituteBy: actor.userId, substituteOkBy: null, substituteOkAt: null, substituteNote: null }) }).where(eq(mrLines.id, x.lineId));
         continue;
       }
       lineNo += 1;
       await ctx.tx.insert(mrLines).values({
         tenantId: ctx.tenantId, mrId, lineNo, itemId: x.itemId, specification: `Instead of ${line.itemName}`.slice(0, 200), quantity: String(x.quantity), entryQuantity: String(x.quantity), entryUom: x.uom,
-        decision: 'pending', alternativeOf: lineId,
+        decision: 'pending', alternativeOf: lineId, substituteBy: actor.userId,
       });
     }
     await this.audit.record(ctx, {
@@ -574,6 +629,25 @@ export class MrService {
     const total = round3(lots.reduce((t, l) => t + l.quantity, 0));
     if (Math.abs(total - fromStock) > 1e-6) throw new DomainError(`The lots chosen come to ${total} ${line.uom}, but ${fromStock} ${line.uom} comes from stock: make them the same`, 422);
     return lots;
+  }
+
+  /**
+   * Another paper signed for (owner 2027-01-01): whoever may sign says how it was agreed (the customer, the press); until
+   * then it is not issued. Who chose it signs only with the right to sign their own
+   */
+  async signSubstitute(ctx: Ctx, actor: Principal, mrId: string, lineId: string, note: unknown) {
+    const mr = await this.get(ctx, mrId);
+    const org = { companyId: mr.companyId, plantId: mr.plantId };
+    assertCan(actor, SUBSTITUTE, org, `sign for another paper on ${mr.number}`);
+    const line = mr.lines.find((l) => l.id === lineId);
+    if (!line?.alternativeOf) throw new DomainError('That line is not another paper used instead', 422);
+    if (line.substituteOkAt) throw new DomainError(`${line.itemName} is signed already`, 409);
+    if (line.substituteBy === actor.userId && !can(actor, `${SUBSTITUTE}_own`, org)) throw new DomainError(`You chose ${line.itemName}: someone else signs for it`, 403);
+    const said = typeof note === 'string' ? note.trim() : '';
+    if (said.length < 5) throw new DomainError('Say how it was agreed (at least 5 characters)', 422);
+    await ctx.tx.update(mrLines).set({ substituteOkBy: actor.userId, substituteOkAt: new Date(), substituteNote: said.slice(0, 500) }).where(eq(mrLines.id, lineId));
+    await this.audit.record(ctx, { docType: MR, docId: mrId, action: 'update', reason: said.slice(0, 500), changes: [{ field: `line ${line.lineNo} ${line.itemName}: used instead`, from: 'not signed', to: 'signed' }] });
+    return this.get(ctx, mrId);
   }
 
   async submit(ctx: Ctx, mrId: string) {
@@ -712,7 +786,8 @@ export class MrService {
       docType: MR, docId: mrId, action: 'update', changes: lines.map((l) => ({ field: `line ${l.lineNo}`, from: 'rejected', to: 'rejection accepted' })),
       reason: `Rejection accepted: ${lines.map((l) => l.itemName).join(', ')}`,
     });
-    return this.get(ctx, mrId);
+    // The last answer a job's MR waited for: fulfilled when all it approved is issued
+    return mr.mrType === 'job' ? this.fulfilIfDone(ctx, mrId) : this.get(ctx, mrId);
   }
 
   /**
@@ -1184,7 +1259,7 @@ export class MrService {
     units.assertQuantity(input.quantity, units.of(input.uom || line.uom), `Line ${line.lineNo}`);
     const asked = units.round(await this.items.toStockUnits(ctx, line.itemId, input.quantity, input.uom || line.uom), line.uom);
     if (roundTo(asked - line.issueRoom, 3) > 0) throw new DomainError(`Line ${line.lineNo} needs only ${line.stillToIssue} ${line.uom} more${line.issueRoom > line.stillToIssue ? ` (${line.issueRoom} with the over-issue allowance)` : ''} (${asked} asked)`, 422);
-    const way = mr.jobDocId ? await this.jobHooks.issuing(ctx, (await this.docs.get(ctx, mr.jobDocId)).docType, { mrNumber: mr.number as string, jobDocId: mr.jobDocId, mrLineIds: [input.lineId] }) : { intoWip: false };
+    const way = mr.jobDocId ? await this.jobHooks.issuing(ctx, (await this.docs.get(ctx, mr.jobDocId)).docType, { mrNumber: mr.number as string, jobDocId: mr.jobDocId, mrLineIds: [input.lineId], usedAtStep: input.usedAtStep }) : { intoWip: false };
     // Into the job's work in process (manufacturing F3; ERPNext: Material Transfer for Manufacture, SAP 311 to the order):
     // its own lots at the plant's WIP, still stock until a step uses it; else plainly out of the store (SAP 261)
     // Floor stock used at a job's step (manufacturing F4, D4): plainly out of the Production Floor, never into the WIP
@@ -1328,11 +1403,13 @@ export class MrService {
   /**
    * Every line decided and every approved one issued in full: an approved MR is fulfilled (SAP: final issue). After an
    * issue, and after a job's demand changed without one (ERP deep dive 2026-12-22): its extra item rejected at Review, or
-   * its Job Card needing no more than was issued, leaves nothing to issue
+   * its Job Card needing no more than was issued, leaves nothing to issue. A Work Order's MR waits for the requester's
+   * answer on a rejected line first (owner 2027-01-02): fulfilled, it could be neither resubmitted nor accepted
    */
   async fulfilIfDone(ctx: Ctx, mrId: string) {
     const after = await this.get(ctx, mrId);
-    const done = after.lines.some((l) => l.decision === 'approved') && after.lines.every((l) => l.decision === 'rejected' || (l.decision === 'approved' && l.stillToIssue === 0));
+    const answers = after.status === 'approved' && after.jobDocId && after.lines.some((l) => l.rejectionOpen && !l.alternativeOf) && (await this.docs.get(ctx, after.jobDocId)).docType === WORK_ORDER;
+    const done = after.lines.some((l) => l.decision === 'approved') && after.lines.every((l) => (l.decision === 'rejected' && !(answers && l.rejectionOpen && !l.alternativeOf)) || (l.decision === 'approved' && l.stillToIssue === 0));
     if (after.status !== 'approved' || !done) return after;
     await this.docs.transition(ctx, { id: mrId, action: 'fulfil' });
     return this.get(ctx, mrId);
@@ -1433,7 +1510,7 @@ export class MrService {
           // The quantity the reviewer chose to approve in the Stock ▸ popup (owner 2026-11-23); none: as asked
           reviewQty: l.reviewQty === null ? null : Number(l.reviewQty),
           // Another paper taken for that line (owner 2026-11-23): this line stands in for it, following its decision
-          alternativeOf: l.alternativeOf ?? null,
+          alternativeOf: l.alternativeOf ?? null, substituteBy: l.substituteBy ?? null, substituteOkBy: l.substituteOkBy ?? null, substituteOkAt: l.substituteOkAt ?? null, substituteNote: l.substituteNote ?? null,
           // The most an issue may give it now: what it still needs and the over-issue allowance (stock.over_issue_percent)
           issueRoom: issueRoomOf(state, overIssue),
         };

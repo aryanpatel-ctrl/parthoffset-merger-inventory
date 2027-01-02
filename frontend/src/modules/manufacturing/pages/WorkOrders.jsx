@@ -32,7 +32,7 @@ export default function WorkOrders({ initialTab = "all" }) {
         status="all"
         jobSheetStyle
         columns={[
-          { name: "Work Order", value: "number", render: (w) => <Text as="span" fontWeight="semibold">{w.number}{w.makeUpOfNumber ? <Text as="span" fontWeight="normal" color="gray.600">{` (make-up of ${w.makeUpOfNumber})`}</Text> : null}</Text> },
+          { name: "Work Order", value: "number", render: (w) => <Text as="span" fontWeight="semibold">{w.number}{w.makeUpOfNumber ? <Text as="span" fontWeight="normal" color="gray.600">{` (${w.sample ? "sample" : "make-up"} of ${w.makeUpOfNumber})`}</Text> : null}</Text> },
           { name: "Status", value: "status", render: (w) => <StatusBadge tabs={WO_TABS} status={w.status} label={w.stopped ? "Stopped" : undefined} /> },
           { name: "Job Plan", value: "jobPlanNumber", render: (w) => w.jobPlanNumber || "-" },
           { name: "Job", value: "jobType", render: (w) => <JobTypeBadge type={w.jobType} /> },

@@ -33,6 +33,7 @@ import { getErrorMessage } from "../../api/query";
  * @param {Function} onClose
  * @param {boolean} isLoading
  * @param {boolean} hideReason - only the extra inputs, no text asked
+ * @param {string} size - the dialog's width (md; a wider one for a table of figures)
  */
 export default function ReasonDialog({
   isOpen,
@@ -49,6 +50,7 @@ export default function ReasonDialog({
   onClose,
   isLoading = false,
   hideReason = false,
+  size = "md",
 }) {
   const cancelRef = useRef();
   const [reason, setReason] = useState("");
@@ -95,7 +97,7 @@ export default function ReasonDialog({
   };
 
   return (
-    <AlertDialog isOpen leastDestructiveRef={cancelRef} onClose={close} isCentered size="md">
+    <AlertDialog isOpen leastDestructiveRef={cancelRef} onClose={close} isCentered size={size}>
       <AlertDialogOverlay>
         <AlertDialogContent>
           <AlertDialogHeader fontSize="sm" fontWeight="600" py={2} px={3}>

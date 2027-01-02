@@ -58,7 +58,7 @@ export class ReceivingModule implements OnModuleInit {
         where l.item_id = ${lot.itemId} and l.batch = ${lot.batch} and g.company_id = ${lot.companyId} and d.status <> 'cancelled' order by d.created_at desc limit 1`)).rows;
       return grn?.supplier_id ?? null;
     });
-    this.receipts.provide({ inOpenGrns: (ctx, poId) => this.grns.openGrnQuantities(ctx, poId), owedOnReturns: (ctx, poId) => this.returns.owedOn(ctx, poId), debitedSuppliers: (ctx, ids) => this.debitNotes.debitedSuppliers(ctx, ids), receivedLots: receivedLotsOf, openGateEntries: (ctx, poId) => this.gates.openNumbersForPo(ctx, poId) });
+    this.receipts.provide({ inOpenGrns: (ctx, poId) => this.grns.openGrnQuantities(ctx, poId), owedOnReturns: (ctx, poId) => this.returns.owedOn(ctx, poId), debitedSuppliers: (ctx, ids) => this.debitNotes.debitedSuppliers(ctx, ids), receivedLots: receivedLotsOf, openGateEntries: (ctx, poId) => this.gates.openNumbersForPo(ctx, poId), arrivedOn: (ctx, poIds) => this.grns.arrivedOn(ctx, poIds) });
     // The current app's over_receipt_tolerance_percent and require_batch_number (S5b)
     this.settings.define({ key: OVER_RECEIPT_PERCENT, label: 'A PO line may receive this % more than it ordered (over-receipt tolerance; 0: never more)', schema: z.number().min(0).max(100), default: 0, scopes: ['tenant', 'company', 'plant'] });
     // A delivery bought by weight and counted (catch weight): how far the count may be from the weight's figure

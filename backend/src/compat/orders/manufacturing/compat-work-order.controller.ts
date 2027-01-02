@@ -16,7 +16,7 @@ import { machines, ordersReceived, shifts, suppliers } from '../../../db/schema'
 import { platformId, platformIdIn } from '../../compat-ids';
 import { CompatController, oldOk } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
-import { docOfType, oldPaging, ownedDoc, readAs, runAs, textOf } from '../orders-shared';
+import { docOfType, oldPaging, ownedDoc, readInPlants, runAs, textOf } from '../orders-shared';
 import { listAsk } from '../production/list-ask';
 import { jobHead, processRows, sendPdf, sideRows } from './job-papers';
 
@@ -43,13 +43,13 @@ export class CompatWorkOrderController {
   async list(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
     const { page, limit } = oldPaging(query, 25);
     const { statuses, q, status } = listAsk(query, 'status');
-    return oldOk('Work Orders', mongoIds(await readAs(this.db, who, (ctx) => this.orders.list(ctx, { q, statuses: statuses.length ? statuses : status ? [status] : [], page, limit, order: textOf(query.order) }))));
+    return oldOk('Work Orders', mongoIds(await readInPlants(this.db, who, READ, (ctx) => this.orders.list(ctx, { q, statuses: statuses.length ? statuses : status ? [status] : [], page, limit, order: textOf(query.order) }))));
   }
 
   @Get('counts')
   @RequirePermission(READ)
   async counts(@Auth() who: Principal) {
-    return oldOk('Work Order counts', await readAs(this.db, who, (ctx) => this.orders.counts(ctx)));
+    return oldOk('Work Order counts', await readInPlants(this.db, who, READ, (ctx) => this.orders.counts(ctx)));
   }
 
   /** Tooling Requests: every tool the open work orders need, ?tab= to_request / in_progress / not_ready / ready, ?search= */
@@ -59,54 +59,61 @@ export class CompatWorkOrderController {
     const { page, limit } = oldPaging(query, 25);
     // The list's tab as its filter ({ tab: { $in: [to_request] } }), or ?tab=
     const { q, statuses } = listAsk(query, 'tab');
-    return oldOk('Tooling requests', mongoIds(await readAs(this.db, who, (ctx) => this.orders.tooling(ctx, { tab: statuses[0] ?? textOf(query.tab) ?? null, q, page, limit }))));
+    return oldOk('Tooling requests', mongoIds(await readInPlants(this.db, who, READ, (ctx) => this.orders.tooling(ctx, { tab: statuses[0] ?? textOf(query.tab) ?? null, q, page, limit }))));
   }
 
   @Get('tooling/counts')
   @RequirePermission(READ)
   async toolingCounts(@Auth() who: Principal) {
-    return oldOk('Tooling request counts', await readAs(this.db, who, (ctx) => this.orders.toolingCounts(ctx)));
+    return oldOk('Tooling request counts', await readInPlants(this.db, who, READ, (ctx) => this.orders.toolingCounts(ctx)));
   }
 
   /** The Schedule Board for a day (?date=YYYY-MM-DD, today by default): machines and their slots, by hand, at job workers, the ready list */
   @Get('schedule-board')
   @RequirePermission(READ)
   async board(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
-    return oldOk('Schedule board', mongoIds(await readAs(this.db, who, (ctx) => this.schedule.board(ctx, { date: textOf(query.date) || null }))));
+    return oldOk('Schedule board', mongoIds(await readInPlants(this.db, who, READ, (ctx) => this.schedule.board(ctx, { date: textOf(query.date) || null }))));
   }
 
   /** The live work order of a Job Plan (its button: open it, or make one), null when none */
   @Get('by-job-plan/:planId')
   @RequirePermission(READ)
   async ofJobPlan(@Auth() who: Principal, @Param('planId') planId: string) {
-    return oldOk('Work Order of the Job Plan', mongoIds(await readAs(this.db, who, async (ctx) => this.orders.liveOf(ctx, await docOfType(ctx, planId, JOB_PLAN, 'Job Plan not found')))));
+    return oldOk('Work Order of the Job Plan', mongoIds(await readInPlants(this.db, who, READ, async (ctx) => this.orders.liveOf(ctx, await docOfType(ctx, planId, JOB_PLAN, 'Job Plan not found')))));
   }
 
   /** Time and waste over a period (owner 2026-12-28): ?by= process / machine / operator, ?from= / ?to= YYYY-MM-DD, ?operation= */
   @Get('time-report')
   @RequirePermission(READ)
   async timeReport(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
-    return oldOk('Time and waste', mongoIds(await readAs(this.db, who, (ctx) => this.times.compare(ctx, { by: textOf(query.by), from: textOf(query.from) || null, to: textOf(query.to) || null, operation: textOf(query.operation) || null }))));
+    return oldOk('Time and waste', mongoIds(await readInPlants(this.db, who, READ, (ctx) => this.times.compare(ctx, { by: textOf(query.by), from: textOf(query.from) || null, to: textOf(query.to) || null, operation: textOf(query.operation) || null }))));
+  }
+
+  /** Each machine's use over a period (owner 2027-01-01; OEE): ?from= / ?to= YYYY-MM-DD, ?operation= */
+  @Get('machine-efficiency')
+  @RequirePermission(READ)
+  async machineEfficiency(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
+    return oldOk('Machine efficiency', mongoIds(await readInPlants(this.db, who, READ, (ctx) => this.times.machines(ctx, { from: textOf(query.from) || null, to: textOf(query.to) || null, operation: textOf(query.operation) || null }))));
   }
 
   /** One work order's: each process's Make Ready and Production time, pauses, setup sheets, Sorting and Scrap, and the wait before it */
   @Get(':id/time-report')
   @RequirePermission(READ)
   async jobTimes(@Auth() who: Principal, @Param('id') id: string) {
-    return oldOk('Time and waste', mongoIds(await readAs(this.db, who, async (ctx) => this.times.job(ctx, await docOfType(ctx, id, WORK_ORDER, NOT_FOUND)))));
+    return oldOk('Time and waste', mongoIds(await readInPlants(this.db, who, READ, async (ctx) => this.times.job(ctx, await docOfType(ctx, id, WORK_ORDER, NOT_FOUND)))));
   }
 
   @Get(':id')
   @RequirePermission(READ)
   async get(@Auth() who: Principal, @Param('id') id: string) {
-    return oldOk('Work Order', mongoIds(await readAs(this.db, who, async (ctx) => this.orders.get(ctx, await docOfType(ctx, id, WORK_ORDER, NOT_FOUND)))));
+    return oldOk('Work Order', mongoIds(await readInPlants(this.db, who, READ, async (ctx) => this.orders.get(ctx, await docOfType(ctx, id, WORK_ORDER, NOT_FOUND)))));
   }
 
   /** Its job's details (the Job Plan's: colours, plates, coatings, paper, products), read from the Job Sheet */
   @Get(':id/details')
   @RequirePermission(READ)
   async job(@Auth() who: Principal, @Param('id') id: string) {
-    return oldOk('Job details', mongoIds(await readAs(this.db, who, async (ctx) => {
+    return oldOk('Job details', mongoIds(await readInPlants(this.db, who, READ, async (ctx) => {
       const wo = await this.orders.get(ctx, await docOfType(ctx, id, WORK_ORDER, NOT_FOUND));
       return { ...await this.details.of(ctx, wo.jobSheetId), plan: await this.details.sheetPlan(ctx, wo.jobPlanId) };
     })));
@@ -116,7 +123,7 @@ export class CompatWorkOrderController {
   @Get(':id/whole')
   @RequirePermission(READ)
   async whole(@Auth() who: Principal, @Param('id') id: string) {
-    return oldOk('Job details', mongoIds(await readAs(this.db, who, async (ctx) => {
+    return oldOk('Job details', mongoIds(await readInPlants(this.db, who, READ, async (ctx) => {
       const wo = await this.orders.get(ctx, await docOfType(ctx, id, WORK_ORDER, NOT_FOUND));
       return this.details.whole(ctx, wo.jobPlanId);
     })));
@@ -126,7 +133,7 @@ export class CompatWorkOrderController {
   @Get(':id/pdf')
   @RequirePermission(READ)
   async pdf(@Auth() who: Principal, @Param('id') id: string, @Res() res: Response) {
-    const file = await readAs(this.db, who, async (ctx) => {
+    const file = await readInPlants(this.db, who, READ, async (ctx) => {
       const wo = await this.orders.get(ctx, await docOfType(ctx, id, WORK_ORDER, NOT_FOUND));
       const d = await this.details.of(ctx, wo.jobSheetId);
       const sheet = await this.details.sheetPlan(ctx, wo.jobPlanId);
@@ -139,7 +146,8 @@ export class CompatWorkOrderController {
         head: [['Job Plan', wo.jobPlanNumber], ...jobHead(d), ['Order', wo.orderNumber], ['To make (pcs)', wo.targetQty], ['UPS', d.ups], ['Paper cut', sheet.paperCutWords], ['Paper sheets', sheet.paperSheets], ['Extra sheets', sheet.extraSheets], ['Total job sheets', sheet.printingSheets], ['Trim waste', sheet.trimWaste], ['Due', day(wo.dueDate)], ['Material needed by', day(wo.needBy)], ['Priority', wo.priority.charAt(0).toUpperCase() + wo.priority.slice(1)]],
         sides: sideRows(d), processes: processRows(d), products: d.products,
         route: wo.operations.map((o) => ({ seq: o.seq, label: o.label, takes: `${q(o.inQty)} ${o.inUnit ?? ''}`, gives: `${q(o.outQty)} ${o.outUnit ?? ''}`, where: o.machine ? [o.machine, o.shift].filter(Boolean).join(', ') : 'Not placed yet' })),
-        materials: (wo.mr?.lines ?? []).map((l) => ({ itemName: l.itemName, step: stepOf(l.stepSeq), quantity: `${q(l.quantity)} ${l.uom}` })), notes: wo.notes,
+        // A paper wholly covered by another one is not on the ticket: what the job runs on is
+        materials: (wo.mr?.lines ?? []).filter((l) => l.stepSeqs.length > 0).map((l) => ({ itemName: l.itemName, step: stepOf(l.stepSeq), quantity: `${q(l.planned + l.extra)} ${l.uom}` })), notes: wo.notes,
       });
       return { name: wo.number, content };
     });
@@ -150,7 +158,7 @@ export class CompatWorkOrderController {
   @Get(':id/schedule')
   @RequirePermission(READ)
   async plan(@Auth() who: Principal, @Param('id') id: string) {
-    return oldOk('Work Order schedule', mongoIds(await readAs(this.db, who, async (ctx) => this.schedule.plan(ctx, await docOfType(ctx, id, WORK_ORDER, NOT_FOUND)))));
+    return oldOk('Work Order schedule', mongoIds(await readInPlants(this.db, who, READ, async (ctx) => this.schedule.plan(ctx, await docOfType(ctx, id, WORK_ORDER, NOT_FOUND)))));
   }
 
   /** Places operation :seq { mode: machine | manual | outside, machineId, shiftId, date } or { mode: outside, machineId, sendDate, returnDate } */
@@ -261,7 +269,7 @@ export class CompatWorkOrderController {
   @Get(':id/completion')
   @RequirePermission(READ)
   async completionOf(@Auth() who: Principal, @Param('id') id: string) {
-    return oldOk('Completion', mongoIds(await readAs(this.db, who, async (ctx) => this.completion.view(ctx, await docOfType(ctx, id, WORK_ORDER, NOT_FOUND)))));
+    return oldOk('Completion', mongoIds(await readInPlants(this.db, who, READ, async (ctx) => this.completion.view(ctx, await docOfType(ctx, id, WORK_ORDER, NOT_FOUND)))));
   }
 
   /** Finished goods received { quantity? (all that is ready by default) or orders: [{ orderId, quantity }], postingDate? } */
@@ -306,6 +314,24 @@ export class CompatWorkOrderController {
   async makeUp(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
     const out = await runAs(this.db, who, async (ctx) => this.orders.makeUp(ctx, await ownedDoc(this.docs, ctx, who, id, WORK_ORDER, COMPLETE_RIGHT, NOT_FOUND), { pieces: body?.pieces }));
     return oldOk(`${out.made.number} made to make up the scrap: send its MR`, mongoIds(out));
+  }
+
+  /** A sample job first (owner 2027-01-01) { pieces }: a small work order of the same plan; the job waits for the customer's approval of it */
+  @Post(':id/sample')
+  @HttpCode(200)
+  @RequirePermission('jobcardgenerate_create')
+  async makeSample(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const out = await runAs(this.db, who, async (ctx) => this.orders.makeSample(ctx, await ownedDoc(this.docs, ctx, who, id, WORK_ORDER, 'jobcardgenerate_create', NOT_FOUND), { pieces: body?.pieces }));
+    return oldOk(`${out.made.number} made for the sample: send its MR`, mongoIds(out));
+  }
+
+  /** The customer's word on a sample job { result: approved / changes, by, on?, note? } */
+  @Post(':id/sample-answer')
+  @HttpCode(200)
+  @RequirePermission('jobcardgenerate_update')
+  async sampleAnswer(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    const out = await runAs(this.db, who, async (ctx) => this.orders.sampleAnswer(ctx, await ownedDoc(this.docs, ctx, who, id, WORK_ORDER, 'jobcardgenerate_update', NOT_FOUND), { result: body?.result, by: body?.by, on: body?.on, note: body?.note }));
+    return oldOk(out.sample?.result === 'approved' ? 'Sample approved: the job may be released' : 'Changes noted', mongoIds(out));
   }
 
   /** Short by QC's scrap, not made up { reason (Close short code), note? } */

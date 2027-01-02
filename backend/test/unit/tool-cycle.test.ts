@@ -5,7 +5,7 @@
  */
 import { describe, expect, test } from 'vitest';
 import { DomainError } from '../../src/core/domain-error';
-import { blockedWhy, checkMove, moveOf, reuseBlockedWhy, TOOL_MOVES, usesOf } from '../../src/modules/masters/domain/tool-cycle';
+import { blockedWhy, checkMove, lifeOf, lifeOver, maxUsesOf, moveOf, reuseBlockedWhy, TOOL_MOVES, usesOf } from '../../src/modules/masters/domain/tool-cycle';
 import { reusableTool } from '../../src/modules/process-steps/domain/process-step-rules';
 
 const refused = (f: () => unknown) => { try { f(); return null; } catch (e) { return e instanceof DomainError ? e.message : String(e); } };
@@ -53,5 +53,22 @@ describe('the tool cycle', () => {
     const tool = (code: string, condition: string) => ({ id: code, code, productId: 'p', artworkNumber: null, ups: 6, condition });
     expect(reusableTool('offset_die', [tool('OD-2', 'damaged')], [row], 6)).toEqual({ tool: null, why: 'Repeat order, but OD-2 is damaged: it is repaired and inspected again first' });
     expect(reusableTool('offset_die', [tool('OD-2', 'damaged'), tool('OD-1', 'ready')], [row], 6).tool?.code).toBe('OD-1');
+  });
+
+  test('its life (the architecture flow): the uses of its present life against its limit; over it, it is refurbished before the next job', () => {
+    expect(lifeOf({ usageCount: 3000, maxUses: 5000, lifeFrom: 0, lifeExtra: 0 })).toEqual({ used: 3000, limit: 5000, left: 2000 });
+    expect(lifeOver({ usageCount: 4999, maxUses: 5000, lifeFrom: 0, lifeExtra: 0 })).toBe(false);
+    expect(lifeOver({ usageCount: 5000, maxUses: 5000, lifeFrom: 0, lifeExtra: 0 })).toBe(true);
+    // Refurbished at 5,500: a new life from there; allowed 500 more: its limit is that much further
+    expect(lifeOf({ usageCount: 6000, maxUses: 5000, lifeFrom: 5500, lifeExtra: 0 })).toEqual({ used: 500, limit: 5000, left: 4500 });
+    expect(lifeOver({ usageCount: 5500, maxUses: 5000, lifeFrom: 0, lifeExtra: 1000 })).toBe(false);
+    // No life given: no limit
+    expect([lifeOf({ usageCount: 900000, maxUses: null, lifeFrom: 0, lifeExtra: 0 }).left, lifeOver({ usageCount: 900000, maxUses: null, lifeFrom: 0, lifeExtra: 0 })]).toEqual([null, false]);
+    expect([maxUsesOf(''), maxUsesOf('5000'), refused(() => maxUsesOf(0)), refused(() => maxUsesOf(1.5))]).toEqual([null, 5000, 'The life is a whole number of uses from 1 to 10,00,00,000 (blank: no limit)', 'The life is a whole number of uses from 1 to 10,00,00,000 (blank: no limit)']);
+    // Blocked like a damaged one, for a new job and a repeat order alike; refurbished or allowed, each said why
+    expect(blockedWhy('OD-1', 'refurbish')).toBe('OD-1 has used up its life: it is refurbished, or its further use allowed, first (Master › Tools)');
+    expect(reuseBlockedWhy('OD-1', 'refurbish')).toBe(blockedWhy('OD-1', 'refurbish'));
+    expect([checkMove('OD-1', 'refurbish', 'refurbished', 'rules replaced'), checkMove('OD-1', 'refurbish', 'allow_use', 'urgent'), refused(() => checkMove('OD-1', 'ready', 'refurbished', 'x'))])
+      .toEqual(['inspect', 'ready', 'OD-1 is ready: refurbished is for a tool that is refurbish required']);
   });
 });

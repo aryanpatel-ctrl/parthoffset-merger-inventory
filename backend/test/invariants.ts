@@ -20,15 +20,17 @@
  *   stock-place     a movement's plant and company are its storage location's
  *   stock-cancelled a cancelled document's postings are all reversed
  *   stock-draft     a draft has posted nothing
+ *   stock-kept      what is counted outside the store is in the stock ledger too (0375): our blanks at tooling vendors,
+ *                   and reusable waste (its process's count less what was used, scrapped or stayed at a job worker)
  */
 import type { Pool } from 'pg';
 import { MOVEMENT_TYPES } from '../src/modules/stock/domain/movement-types';
 
 export type Rule =
   | 'parent-link' | 'cancel-guard' | 'numbered' | 'same-company'
-  | 'stock-balance' | 'stock-zero' | 'stock-reversal' | 'stock-lines' | 'stock-direction' | 'stock-place' | 'stock-cancelled' | 'stock-draft';
+  | 'stock-balance' | 'stock-zero' | 'stock-reversal' | 'stock-lines' | 'stock-direction' | 'stock-place' | 'stock-cancelled' | 'stock-draft' | 'stock-kept';
 
-export const RULES: Rule[] = ['parent-link', 'cancel-guard', 'numbered', 'same-company', 'stock-balance', 'stock-zero', 'stock-reversal', 'stock-lines', 'stock-direction', 'stock-place', 'stock-cancelled', 'stock-draft'];
+export const RULES: Rule[] = ['parent-link', 'cancel-guard', 'numbered', 'same-company', 'stock-balance', 'stock-zero', 'stock-reversal', 'stock-lines', 'stock-direction', 'stock-place', 'stock-cancelled', 'stock-draft', 'stock-kept'];
 
 declare global {
   // eslint-disable-next-line no-var
@@ -203,6 +205,30 @@ export const checkInvariants = async (db: Q, since: Date, life: Lifecycles, skip
       select distinct d.doc_type, d.number, d.id from documents d join material_documents md on md.reference_doc_id = d.id
       where d.status = 'draft' and md.created_at >= $1 and md.reversal_of is null and not (d.doc_type = any($2))`, [since, POSTS_WHILE_DRAFT])).rows
       .map((r) => `${name(r)} is a draft but has posted stock`));
+  }
+
+  if (on('stock-kept')) {
+    const blanks = (await db.query<{ name: string; kind: string; counted: number; ledger: string }>(`
+      select s.name, v.kind, sum(v.quantity)::int counted, coalesce((select sum(b.quantity) from stock_balances b join items i on i.id = b.item_id join storage_locations l on l.id = b.storage_location_id
+        where i.tenant_id = v.tenant_id and i.system_key = 'blank_' || v.kind and l.supplier_id = v.supplier_id), 0) ledger
+      from vendor_tool_stock_moves v join suppliers s on s.id = v.supplier_id
+      where v.supplier_id in (select supplier_id from vendor_tool_stock_moves where created_at >= $1) group by v.tenant_id, v.supplier_id, s.name, v.kind`, [since])).rows
+      .filter((r) => Number(r.counted) !== Number(r.ledger)).map((r) => `${r.name} has ${r.counted} of our ${r.kind}, the stock ledger says ${Number(r.ledger)}`);
+    const waste = (await db.query<{ number: string; seq: number; there: string; ledger: string }>(`
+      select d.number, l.seq, greatest(0,
+          coalesce((select sum(o.scrap_qty - o.scrap_final_qty) from work_order_outputs o where o.wo_id = l.wo_id and o.seq = l.seq and o.cancelled_at is null and o.order_id is null), 0)
+          + coalesce((select sum(q.scrap_qty - q.scrap_final_qty) from work_order_qc_decisions q where q.wo_id = l.wo_id and q.seq = l.seq and q.cancelled_at is null), 0)
+          + coalesce((select sum(i.sorting_rejected_qty - i.sorting_final_qty) from work_order_inspections i where i.wo_id = l.wo_id and i.seq = l.seq and i.cancelled_at is null), 0)
+          - coalesce((select sum(u.quantity) from work_order_make_ready_uses u join work_order_runs r on r.id = u.run_id where u.from_seq = l.seq and coalesce(u.from_wo_id, r.wo_id) = l.wo_id), 0)
+          - coalesce((select sum(m.quantity) from reusable_waste_moves m where m.wo_id = l.wo_id and m.seq = l.seq and m.kind = 'scrap' and m.cancelled_at is null), 0)
+          - coalesce((select sum(case when m.kind = 'job_work_out' then m.quantity else -m.quantity end) from reusable_waste_moves m join documents j on j.id = m.job_work_id and j.status = 'closed'
+              where m.wo_id = l.wo_id and m.seq = l.seq and m.kind <> 'scrap' and m.cancelled_at is null), 0)) there,
+        coalesce((select sum(b.quantity) from stock_balances b join items i on i.id = b.item_id where i.tenant_id = l.tenant_id and i.system_key like 'reusable_%' and b.batch = d.number || '/' || l.seq), 0) ledger
+      from reusable_waste_lots l join documents d on d.id = l.wo_id
+      -- Only where scrap is kept apart (the sheet flow): elsewhere no reusable waste is kept
+      where exists (select 1 from work_order_runs r where r.wo_id = l.wo_id and r.seq = l.seq and r.scrap_apart and r.phase is not null)`)).rows
+      .filter((r) => Number(r.there) !== Number(r.ledger)).map((r) => `${r.number} operation ${r.seq} has ${Number(r.there)} reusable, the stock ledger says ${Number(r.ledger)}`);
+    add('stock-kept', [...blanks, ...waste]);
   }
 
   return out;

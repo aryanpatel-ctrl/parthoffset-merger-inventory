@@ -2,6 +2,7 @@ import { Module, OnModuleInit } from '@nestjs/common';
 import { z } from 'zod';
 import { DocumentTypeRegistry } from '../../core/documents/document-types';
 import { defineLifecycle } from '../../core/documents/lifecycle';
+import { ProgressQueue } from '../../core/progress/progress-queue.service';
 import { SettingsService } from '../../core/settings/settings.service';
 import { MastersModule } from '../masters/masters.module';
 import { JobSheetHooks } from '../production/job-sheet-hooks';
@@ -35,11 +36,14 @@ export class ProcessStepsModule implements OnModuleInit {
     private readonly steps: ProcessStepsService,
     private readonly vendorHooks: VendorStockHooks,
     private readonly vendorStock: VendorStockService,
+    private readonly progress: ProgressQueue,
   ) {}
 
   onModuleInit(): void {
     // A stock transfer sent to a tooling vendor, and a PO delivered there, count in the vendor's stock of ours
     this.vendorHooks.provide(this.vendorStock);
+    // Each change of that count is in the stock ledger before it commits (0375)
+    this.progress.provide('vendor_stock', this.vendorStock);
     this.settings.define({ key: PS_LINK_DAYS, label: 'A process step\'s tracking link works this many days after it is sent', schema: z.number().int().min(1).max(365), default: 30, scopes: ['tenant', 'company'] });
     // pending → sent (only by the send) → viewed (the link first opened) → responded (the vendor's answer on the page)
     // → done; a die drawing: approved / correction required / rejected by the designer after a response, sent again

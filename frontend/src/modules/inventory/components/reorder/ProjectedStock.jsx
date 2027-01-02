@@ -83,7 +83,7 @@ export function ProjectedHint({ line, excludeMrId, ...rest }) {
         data-testid="projected-hint"
         {...rest}
       >
-        Free {formatNumber(l.freeNow) || "0"} · Coming {formatNumber(l.coming) || "0"} · Projected {formatNumber(l.projected) || "0"} {l.unit}
+        Free {formatNumber(l.freeNow) || "0"} · Coming {formatNumber(l.coming) || "0"}{l.late > 0 ? ` · Late ${formatNumber(l.late)}` : ""} · Projected {formatNumber(l.projected) || "0"} {l.unit}
       </Text>
     </Tooltip>
   );

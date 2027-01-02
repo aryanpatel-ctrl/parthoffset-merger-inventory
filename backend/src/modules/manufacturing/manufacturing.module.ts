@@ -2,6 +2,7 @@ import { Module, OnModuleInit } from '@nestjs/common';
 import { z } from 'zod';
 import { DocumentTypeRegistry } from '../../core/documents/document-types';
 import { defineLifecycle } from '../../core/documents/lifecycle';
+import { ProgressQueue } from '../../core/progress/progress-queue.service';
 import { SettingsService } from '../../core/settings/settings.service';
 import { MastersModule } from '../masters/masters.module';
 import { DEFAULT_GLUE_RATES } from '../production/domain/glue-rules';
@@ -19,12 +20,24 @@ import { FloorMaterialService } from './floor-material.service';
 import { JobWorkService } from './job-work.service';
 import { OperatorLinkService } from './operator-link.service';
 import { ShopFloorService } from './shop-floor.service';
+import { INSTRUMENT_OVERDUE } from '../masters/qc-instruments.service';
 import { FloorReportService } from './floor-report.service';
 import { SheetFlowService } from './sheet-flow.service';
 import { WorkOrderService } from './work-order.service';
 import { NEXT_STARTS, RELEASE_LATE_RULES, TOOL_KINDS } from './domain/work-order-rules';
+import { COLOURS_OVER_RULES } from './domain/schedule-rules';
+import { CapaService } from './capa.service';
+import { ReusableWasteService } from './reusable-waste.service';
+import { ScrapService } from './scrap.service';
+import { WipService } from './wip.service';
+import { OutboxService } from '../../core/events/outbox.service';
+import { OrderFlowHooks } from '../sales/order-flow-hooks';
+import { SalesModule } from '../sales/sales.module';
+import { workUnderWay } from './held-work-views';
+import { ScanService } from './scan.service';
+import { MaintenanceService } from './maintenance.service';
 import { FgDecisionService } from './fg-decision.service';
-import { DOWNTIME, FG_DECISION, FG_RECEIPT, FINAL_QC, GLUE_RATES, JOB_PLAN, JOB_WORK, JOB_PLAN_ALLOWANCE, MAKER_MAY_APPROVE, NEXT_STEP_STARTS, PLACE_AFTER_DONE, SHEET_FLOW, START_WAITS_FOR_FLOOR, RELEASE_AFTER_DAYS, RELEASE_LATE, RELEASE_TOOLS, STANDARD_PRODUCTION_DAYS, WORK_ORDER, QC_EVERY_PROCESS, FIRST_SHEET_AT_START } from './manufacturing-types';
+import { FLOOR_RIGHT, JOB_WORK_RIGHT, USE_AS_IS_CUSTOMER_OK, OPERATOR_LINK_DAYS, DOWNTIME, FG_DECISION, FG_RECEIPT, FINAL_QC, GLUE_RATES, REUSABLE_ACROSS_JOBS, JOB_PLAN, JOB_WORK, JOB_WORK_CHALLAN, JOB_WORK_RECEIPT, JOB_PLAN_ALLOWANCE, MAKER_MAY_APPROVE, NEXT_STEP_STARTS, PLACE_AFTER_DONE, COLOURS_OVER_PRESS, PLACE_ON_HOLIDAYS, SHEET_FLOW, START_WAITS_FOR_FLOOR, RELEASE_AFTER_DAYS, RELEASE_LATE, RELEASE_TOOLS, STANDARD_PRODUCTION_DAYS, WORK_ORDER, SCRAP_ITEM, SCRAP_NOTE, SCRAP_SALE, QC_EVERY_PROCESS, FIRST_SHEET_AT_START } from './manufacturing-types';
 
 /**
  * Manufacturing, built again from scratch one step at a time (owner 2026-12-24; backend/docs/manufacturing-plan-2026-12-24.md,
@@ -32,17 +45,31 @@ import { DOWNTIME, FG_DECISION, FG_RECEIPT, FINAL_QC, GLUE_RATES, JOB_PLAN, JOB_
  * from an approved plan, with its process orders and its one MR
  */
 @Module({
-  imports: [MastersModule, ProductionModule, ProcessStepsModule, StockModule],
-  providers: [JobPlanService, JobDetailsService, WorkOrderService, ScheduleService, ShopFloorService, SheetFlowService, FloorReportService, InProcessQcService, JobWorkService, DowntimeService, FloorMaterialService, CompletionService, FgDecisionService, OperatorLinkService],
-  exports: [JobPlanService, JobDetailsService, WorkOrderService, ScheduleService, ShopFloorService, SheetFlowService, FloorReportService, InProcessQcService, JobWorkService, DowntimeService, FloorMaterialService, CompletionService, FgDecisionService, OperatorLinkService],
+  imports: [MastersModule, SalesModule, ProductionModule, ProcessStepsModule, StockModule],
+  providers: [JobPlanService, JobDetailsService, WorkOrderService, ScheduleService, ShopFloorService, SheetFlowService, ReusableWasteService, FloorReportService, InProcessQcService, JobWorkService, DowntimeService, MaintenanceService, CapaService, ScrapService, WipService, ScanService, FloorMaterialService, CompletionService, FgDecisionService, OperatorLinkService],
+  exports: [JobPlanService, JobDetailsService, WorkOrderService, ScheduleService, ShopFloorService, SheetFlowService, ReusableWasteService, FloorReportService, InProcessQcService, JobWorkService, DowntimeService, MaintenanceService, CapaService, ScrapService, WipService, ScanService, FloorMaterialService, CompletionService, FgDecisionService, OperatorLinkService],
 })
 export class ManufacturingModule implements OnModuleInit {
   constructor(
     private readonly types: DocumentTypeRegistry, private readonly settings: SettingsService,
     private readonly workOrders: WorkOrderService, private readonly mrHooks: MrJobHooks,
+    private readonly progress: ProgressQueue, private readonly reusable: ReusableWasteService,
+    private readonly orderFlow: OrderFlowHooks, private readonly outbox: OutboxService,
   ) {}
 
   onModuleInit(): void {
+    // An order held or resumed: whoever looks after what is under way for it is told, one message each (owner 2027-01-02)
+    this.orderFlow.onHeld(async (ctx, e) => {
+      for (const w of await workUnderWay(ctx, e.orderId)) {
+        const at = `${w.woNumber}, operation ${w.seq} ${w.label} (${w.where})`;
+        await this.outbox.publish(ctx, {
+          type: 'ORDER.held', docType: w.jobWorkId ? JOB_WORK : WORK_ORDER, docId: w.jobWorkId ?? w.woId,
+          payload: { right: w.jobWorkId ? JOB_WORK_RIGHT : FLOOR_RIGHT, message: e.on ? `Stop: ${e.orderNumber} is on hold (${e.reason}) · ${at}` : `${e.orderNumber} is resumed, it may go on · ${at}` },
+        });
+      }
+    });
+    // Reusable waste is in the stock ledger before what changed it commits (0375)
+    this.progress.provide('reusable_waste', this.reusable);
     this.settings.define({
       key: QC_EVERY_PROCESS, label: 'In-process QC: every process is checked (the first sheet in house, each lot it makes, before it goes on), or only as each process asks on the Process Master',
       schema: z.boolean(), default: false, scopes: ['tenant', 'company', 'plant'],
@@ -50,6 +77,18 @@ export class ManufacturingModule implements OnModuleInit {
     this.settings.define({
       key: FIRST_SHEET_AT_START, label: 'In-process QC: the first sheet is checked at Start (its result in the Start dialog; it starts once a first sheet passes), or after it starts',
       schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'],
+    });
+    this.settings.define({
+      key: USE_AS_IS_CUSTOMER_OK, label: 'QC: faulty goods are used as is only with the customer\'s OK recorded (who agreed and when)',
+      schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'],
+    });
+    this.settings.define({
+      key: INSTRUMENT_OVERDUE, label: 'QC: an instrument past its calibration date (Master › QC Instruments)',
+      schema: z.enum(['stop', 'allow']), default: 'stop', scopes: ['tenant', 'company', 'plant'],
+    });
+    this.settings.define({
+      key: OPERATOR_LINK_DAYS, label: 'An operator\'s link works this many days from its last send or copy (0: until it is stopped)',
+      schema: z.number().int().min(0).max(3650), default: 90, scopes: ['tenant', 'company', 'plant'],
     });
     this.settings.define({
       key: JOB_PLAN_ALLOWANCE, label: 'A Job Plan counts losses as the Job Sheet\'s wastage (one combined allowance), or by each step\'s yield and setup loss',
@@ -96,6 +135,15 @@ export class ManufacturingModule implements OnModuleInit {
     this.settings.define({
       key: RELEASE_LATE, label: 'Release: a work order finishing after its due date is released with it shown (allow) or kept back (stop)',
       schema: z.enum(RELEASE_LATE_RULES), default: 'allow', scopes: ['tenant', 'company', 'plant'],
+    });
+    // Machine capability (the architecture flow, APS): a job with more colours on a side than a press prints in one pass
+    this.settings.define({
+      key: COLOURS_OVER_PRESS, label: 'Scheduling: a job with more colours on a side than a press prints in one pass is not placed on it (stop), or is placed and run in passes (allow)',
+      schema: z.enum(COLOURS_OVER_RULES), default: 'stop', scopes: ['tenant', 'company', 'plant'],
+    });
+    this.settings.define({
+      key: PLACE_ON_HOLIDAYS, label: 'Scheduling: a card may be placed on a holiday of the machine\'s Holiday List (off: a holiday takes no card; the list is the machine\'s, else the plant\'s, else the company\'s)',
+      schema: z.boolean(), default: false, scopes: ['tenant', 'company', 'plant'],
     });
     // One operation at a time on the floor (owner 2026-12-24): the next starts once the one before is finished
     this.settings.define({
@@ -197,6 +245,15 @@ export class ManufacturingModule implements OnModuleInit {
         },
       }),
     });
+    // Its challan (made when it is sent) and each receipt against it (0367): read as the order
+    this.types.register({
+      type: JOB_WORK_CHALLAN, label: 'Job Work Challan', readRights: ['jobcardgenerate_read'], numberPattern: 'JWC-{YYYY}-{####}',
+      lifecycle: defineLifecycle({ initial: 'sent', closed: ['cancelled'], actions: { cancel: { from: ['sent'], to: 'cancelled', label: 'cancel', requiresReason: true } } }),
+    });
+    this.types.register({
+      type: JOB_WORK_RECEIPT, label: 'Job Work Receipt', readRights: ['jobcardgenerate_read'], numberPattern: 'JWR-{YYYY}-{####}',
+      lifecycle: defineLifecycle({ initial: 'received', closed: ['cancelled'], actions: { cancel: { from: ['received'], to: 'cancelled', label: 'cancel', requiresReason: true } } }),
+    });
     // Machine breakdowns (step 11; PDF page 14): Open > Under repair > Tested > Released > Closed; cancelled while open
     this.types.register({
       type: DOWNTIME,
@@ -216,6 +273,21 @@ export class ManufacturingModule implements OnModuleInit {
           cancel: { from: ['open'], to: 'cancelled', label: 'cancel', requiresReason: true },
         },
       }),
+    });
+    // Scrap as stock (0366): a Scrap Note (into the scrap yard) and a Scrap Sale (out of it): posted at once, cancelled with why
+    for (const [type, label, numberPattern] of [[SCRAP_NOTE, 'Scrap Note', 'SCN-{YYYY}-{####}'], [SCRAP_SALE, 'Scrap Sale', 'SCS-{YYYY}-{####}']] as const) {
+      this.types.register({
+        type, label, readRights: ['jobcardgenerate_read'], numberPattern,
+        lifecycle: defineLifecycle({ initial: 'posted', closed: ['cancelled'], actions: { cancel: { from: ['posted'], to: 'cancelled', label: 'cancel', requiresReason: true } } }),
+      });
+    }
+    this.settings.define({
+      key: SCRAP_ITEM, label: 'Scrap: the item scrap is kept as in the scrap yard when none is chosen (none: "Paper scrap" in Kg is made at the first Scrap Note)',
+      schema: z.string().uuid().nullable(), default: null, scopes: ['tenant'],
+    });
+    this.settings.define({
+      key: REUSABLE_ACROSS_JOBS, label: 'Shop Floor: a Make Ready may use the reusable waste of another job on the same sheet and board (off: only its own job\'s)',
+      schema: z.boolean(), default: true, scopes: ['tenant', 'company', 'plant'],
     });
     this.workOrders.hookInto(this.mrHooks);
   }

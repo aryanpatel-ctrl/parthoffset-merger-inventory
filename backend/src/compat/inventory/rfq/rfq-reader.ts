@@ -18,6 +18,7 @@ import { L, people, person, supplierRefs } from '../shared';
 import {
   ChangeRow, Comparison, CS_LABELS, csStatusOf, endOfDay, HistoryEntry, itemModelOf, lastSelection, oldPoRef, oldQuote, oldSnapshot, PlatformQuote, reviewHistory, rfqListStatusOf, rfqStatusOf,
 } from './old-rfq';
+import { paperSpecs } from '../../../modules/inventory-desk/item-views';
 
 type Rfq = Awaited<ReturnType<RfqService['get']>>;
 type Review = Awaited<ReturnType<QuotationReviewService['get']>>;
@@ -57,12 +58,13 @@ export class CompatRfqReader {
     }).from(rfqLines).innerJoin(mrLines, eq(mrLines.id, rfqLines.mrLineId)).innerJoin(materialRequisitions, eq(materialRequisitions.id, mrLines.mrId))
       .innerJoin(documents, eq(documents.id, mrLines.mrId)).innerJoin(items, eq(items.id, rfqLines.itemId)).where(eq(rfqLines.rfqId, rfq.id));
     const byId = new Map(rows.map((r) => [r.id, r]));
+    const specs = await paperSpecs(ctx, rfq.lines.map((l) => l.itemId));
     const out: LineInfo[] = [];
     for (const [index, l] of rfq.lines.entries()) {
       const r = byId.get(l.id);
       const factor = l.askedUom === l.uom ? 1 : await this.items.toStockUnits(ctx, l.itemId, 1, l.askedUom);
       out.push({
-        id: l.id, index, lineNo: l.lineNo, itemId: l.itemId, itemName: l.itemName, itemType: r?.itemType ?? 'other', itemCode: r?.itemCode ?? '', hsnCode: r?.hsnCode ?? null, specification: l.specification,
+        id: l.id, index, lineNo: l.lineNo, itemId: l.itemId, itemName: l.itemName, itemType: r?.itemType ?? 'other', itemCode: r?.itemCode ?? '', hsnCode: r?.hsnCode ?? null, specification: l.specification || specs.get(l.itemId) || '',
         unit: l.askedUom, quantity: l.askedQuantity, stockUom: l.uom, stockQuantity: l.quantity, factor, mrLineId: l.mrLineId, mrId: r?.mrId ?? '', mrNumber: r?.mrNumber ?? '',
         mrItemIndex: (r?.mrLineNo ?? 1) - 1, requiredBy: r?.requiredBy ?? null, mrType: r?.mrType ?? '',
       });

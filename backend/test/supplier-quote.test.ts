@@ -190,7 +190,7 @@ describe('the supplier\'s page', () => {
       supplier: { name: 'Shree Paper Mart' },
       rfq: {
         number: rfq.number, quoteDeadline: inDays(5), deliveryTerms: null, validityDays: null, paymentTerms: 'net_30', paymentTermsLabel: 'Net 30 days (100% 30 days after invoice date)', paymentTermsLocked: true,
-        lines: [{ rfqLineId: paper.id, lineNo: 1, itemName: PAPER, specification: '', quantity: 6, uom: 'Ream', gstPercent: 12, inStock: { quantity: 3000, uom: 'Sheets' } }, { rfqLineId: ink.id, lineNo: 2, itemName: 'Process Cyan', specification: '', quantity: 5, uom: 'Kg', gstPercent: 18 }],
+        lines: [{ rfqLineId: paper.id, lineNo: 1, itemName: PAPER, specification: 'Art Card, 300 GSM, 23 × 36 in', quantity: 6, uom: 'Ream', gstPercent: 12, inStock: { quantity: 3000, uom: 'Sheets' } }, { rfqLineId: ink.id, lineNo: 2, itemName: 'Process Cyan', specification: null, quantity: 5, uom: 'Kg', gstPercent: 18 }],
       },
       // A fresh quote's starting days (stock.default_lead_days, purchasing.quote_validity_days) and the GST rates offered
       defaults: { deliveryDays: 7, validityDays: 30 },

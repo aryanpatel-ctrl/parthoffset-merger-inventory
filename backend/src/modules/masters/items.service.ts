@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { likeText } from '../../common/like';
-import { and, asc, eq, ilike, inArray, ne, or, sql } from 'drizzle-orm';
+import { and, asc, eq, ilike, inArray, ne, or, sql, isNull } from 'drizzle-orm';
 import { paged, parsePaging } from '../../common/paging';
 import { AuditService } from '../../core/audit/audit.service';
 import { diff } from '../../core/audit/diff';
@@ -343,6 +343,32 @@ export class ItemsService {
     return this.get(ctx, made.id);
   }
 
+  /**
+   * The platform's own item for stock no one picks (0375: reusable waste, our blanks at tooling vendors), by its key:
+   * found, or made the first time. Inactive, so it is on no list and no document; only the ledger names it
+   */
+  async systemItem(ctx: Ctx, key: string, name: string, stockUom: string): Promise<string> {
+    const find = async () => (await ctx.tx.select({ id: items.id }).from(items).where(eq(items.systemKey, key)).limit(1))[0]?.id;
+    const found = await find();
+    if (found) return found;
+    const group = await this.groups.resolve(ctx, 'other', null, null);
+    const code = `SYS-${key.toUpperCase().replace(/_/g, '-')}`.slice(0, 30);
+    const [row] = await ctx.tx.insert(items).values({ tenantId: ctx.tenantId, code, itemType: 'other', name, stockUom, itemGroupId: group.id, systemKey: key, status: 0, createdBy: ctx.userId })
+      .onConflictDoNothing().returning({ id: items.id });
+    if (!row) {
+      const other = await find();
+      if (!other) throw new DomainError(`Item code ${code} is the platform's own: give that item another code`, 409);
+      return other;
+    }
+    await this.audit.record(ctx, { docType: 'ITEM', docId: row.id, action: 'create', changes: [{ field: 'code', from: null, to: code }, { field: 'name', from: null, to: name }], reason: 'Kept by the platform for the stock ledger' });
+    return row.id;
+  }
+
+  private async assertNotSystem(ctx: Ctx, id: string) {
+    const [row] = await ctx.tx.select({ key: items.systemKey, name: items.name }).from(items).where(eq(items.id, id)).limit(1);
+    if (row?.key) throw new DomainError(`${row.name} is kept by the platform for the stock ledger: it can't be changed`, 422);
+  }
+
   /** Its product renamed, or made active or inactive: the finished goods item follows (when it has one) */
   async followProduct(ctx: Ctx, product: { id: string; name: string; status: number }) {
     const [row] = await ctx.tx.select({ id: items.id, name: items.name, status: items.status }).from(items)
@@ -412,6 +438,7 @@ export class ItemsService {
 
   async update(ctx: Ctx, id: string, input: ItemInput, opts: { form?: boolean } = {}) {
     const before = await this.get(ctx, id);
+    await this.assertNotSystem(ctx, id);
     if (input.itemType && input.itemType !== before.itemType) throw new DomainError('An item\'s type can\'t change: make a new item', 422);
     if (input.code && input.code.trim().toUpperCase() !== before.code) throw new DomainError('An item\'s code can\'t change', 422);
     // The stored name is not passed as input: only a name sent now counts as one given by hand (paper names follow
@@ -505,6 +532,7 @@ export class ItemsService {
     if (status !== 0 && status !== 1) throw new DomainError('Status is 1 (active) or 0 (inactive)', 422);
     const before = await this.get(ctx, id);
     if (before.status === status) return before;
+    await this.assertNotSystem(ctx, id);
     if (before.itemType === 'finished') throw new DomainError('A finished goods item is active while its product is: change the product', 422);
     if (status === 1) await this.assertNameFree(ctx, before.itemType as ItemType, before.name, id);
     await ctx.tx.update(items).set({ status, updatedAt: new Date() }).where(eq(items.id, id));
@@ -566,6 +594,7 @@ export class ItemsService {
     const paging = parsePaging(query);
     const branch = query.groupId ? await this.groups.branch(ctx, query.groupId) : null;
     const where = and(
+      isNull(items.systemKey),
       query.type ? eq(items.itemType, itemTypeOf(query.type)) : undefined,
       branch ? inArray(items.itemGroupId, branch.length ? branch : [query.groupId as string]) : undefined,
       query.variantOf ? eq(items.variantOf, query.variantOf) : undefined,
@@ -584,7 +613,7 @@ export class ItemsService {
   /** The ids a picker offers: the same rows in the same order as the list above (no templates), read at once and not page by page */
   async pickerIds(ctx: Ctx, query: { type: string; status?: string; limit: number }): Promise<string[]> {
     const rows = await ctx.tx.select({ id: items.id }).from(items).where(and(
-      eq(items.itemType, itemTypeOf(query.type)), eq(items.hasVariants, false),
+      eq(items.itemType, itemTypeOf(query.type)), eq(items.hasVariants, false), isNull(items.systemKey),
       query.status === 'all' ? undefined : eq(items.status, query.status === '0' ? 0 : 1),
     )).orderBy(asc(items.name), asc(items.code)).limit(query.limit);
     return rows.map((r) => r.id);
@@ -602,6 +631,11 @@ export class ItemsService {
     const factor = item.purchaseUoms.find((u) => u.uom === unit)?.factor ?? book.factor(unit, item.stockUom);
     if (factor === null) throw new DomainError(`${item.name} has no conversion from ${unit} to ${item.stockUom} (give it one on the item, or in Master › Unit Conversions)`, 422);
     return quantity * factor;
+  }
+
+  /** Whose goods an item is (0373): a customer's own paper, or its scrap, and who gets the scrap of it */
+  async ownedBy(ctx: Ctx, itemId: string, clientId: string, scrapOwner: 'customer' | 'us') {
+    await ctx.tx.update(items).set({ ownerClientId: clientId, scrapOwner, status: 1 }).where(eq(items.id, itemId));
   }
 }
 

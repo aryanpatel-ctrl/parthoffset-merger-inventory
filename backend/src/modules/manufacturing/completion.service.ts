@@ -10,10 +10,14 @@ import { OrgService } from '../../core/org/org.service';
 import { SettingsService } from '../../core/settings/settings.service';
 import type { Ctx } from '../../db/db.service';
 import {
-  documents, jobSheetRows, ordersReceived, products, workOrderReceiptLines, workOrderReceipts, workOrders,
+  documents, jobSheetRows, ordersReceived, products, workOrderOperations, workOrderReceiptLines, workOrderReceipts, workOrders,
 } from '../../db/schema';
 import { activeReasonsOf, reasonByCode } from '../masters/reason-views';
 import { ItemsService } from '../masters/items.service';
+import { companyToday } from '../../common/company-today';
+import { QcInstrumentsService } from '../masters/qc-instruments.service';
+import { QcCheckListService } from '../masters/qc-check-list.service';
+import { markPoints, TemplatePoint } from './domain/in-process-qc-rules';
 import { MrService } from '../stock/mr.service';
 import { StockLedgerService } from '../stock/stock-ledger.service';
 import { FG_RECEIPT, FINAL_QC, WORK_ORDER } from './manufacturing-types';
@@ -25,7 +29,7 @@ import { WorkOrderService } from './work-order.service';
 
 export interface ReceiveInput { quantity?: unknown; /** Each sales order's pieces (owner 2026-12-28: one may be received before the others) */ orders?: { orderId?: unknown; quantity?: unknown }[]; postingDate?: string | null }
 export interface StopInput { reason?: unknown; note?: unknown }
-export interface FinalQcInput { lines?: { lineNo?: unknown; accepted?: unknown; rejected?: unknown; reason?: unknown }[]; note?: unknown }
+export interface FinalQcInput { lines?: { lineNo?: unknown; accepted?: unknown; rejected?: unknown; reason?: unknown; /** Its check list's points, each marked */ points?: { parameter?: unknown; value?: unknown }[] }[]; note?: unknown }
 
 const textOf = (v: unknown, what: string, max = 500): string | null => {
   const t = typeof v === 'string' ? v.trim() : '';
@@ -68,6 +72,8 @@ export class CompletionService {
     private readonly settings: SettingsService,
     private readonly workOrders: WorkOrderService,
     private readonly material: FloorMaterialService,
+    private readonly lists: QcCheckListService,
+    private readonly instruments: QcInstrumentsService,
   ) {}
 
   private async lock(ctx: Ctx, woId: string) {
@@ -87,8 +93,30 @@ export class CompletionService {
       lines: lines.filter((l) => l.l.receiptId === r.r.id).map((l) => ({
         lineNo: l.l.lineNo, orderId: l.l.orderId, orderNumber: l.orderNumber, itemId: l.l.itemId, batch: l.l.batch, quantity: l.l.quantity,
         accepted: l.l.accepted, rejected: l.l.rejected, rejectReason: l.l.rejectReason,
+        qcTemplate: l.l.qcTemplateName ? `${l.l.qcTemplateName} v${l.l.qcTemplateVersion}` : null, qcPoints: l.l.qcPoints,
       })),
     }));
+  }
+
+  /**
+   * The check points Final QC marks for each order's pieces (owner 2027-01-01): the final check list of its product's
+   * category, else the one for every category (Master › QC Check Lists). None: only counted, as before
+   */
+  private async finalTemplates(ctx: Ctx, woId: string, orderIds: string[]) {
+    const out = new Map<string, { id: string; name: string; version: number; points: TemplatePoint[] }>();
+    if (!orderIds.length) return out;
+    const rows = await ctx.tx.select({ orderId: ordersReceived.id, categoryId: products.categoryId }).from(ordersReceived).leftJoin(products, eq(products.id, ordersReceived.productId)).where(inArray(ordersReceived.id, orderIds));
+    const ops = (await ctx.tx.select({ operation: workOrderOperations.operation }).from(workOrderOperations).where(eq(workOrderOperations.woId, woId))).map((o) => o.operation as string);
+    for (const r of rows) {
+      const list = await this.lists.listFor(ctx, { stage: 'final', categoryIds: [r.categoryId] });
+      const points = (list?.parameters ?? []).filter((p) => !p.whenOperations?.length || p.whenOperations.some((w) => ops.includes(w)));
+      if (!list || !points.length) continue;
+      out.set(r.orderId, { id: list.id, name: list.name, version: list.version, points: points.map((p) => ({
+        parameter: p.parameter, numeric: p.numeric, min: p.min ?? null, max: p.max ?? null, expected: p.expected ?? null, unit: p.unit ?? null,
+        ...(p.target != null ? { target: p.target } : {}), ...(p.instrument ? { instrument: p.instrument } : {}), ...(p.instrumentId ? { instrumentId: p.instrumentId } : {}), ...((p.samples ?? 1) > 1 ? { samples: p.samples } : {}),
+      })) });
+    }
+    return out;
   }
 
   /** The Job Sheet's rows (an order each, its UPS) with their product's finished goods item */
@@ -124,6 +152,7 @@ export class CompletionService {
     const waitingQc = live.filter((r) => r.status === 'posted' && r.waitsQc);
     const accepted = live.reduce((t, r) => t + r.lines.reduce((s, l) => s + (l.accepted ?? (r.waitsQc ? 0 : l.quantity)), 0), 0);
     const rejected = live.reduce((t, r) => t + r.lines.reduce((s, l) => s + (l.rejected ?? 0), 0), 0);
+    const templates = await this.finalTemplates(ctx, woId, [...new Set(waitingQc.flatMap((r) => r.lines.map((l) => l.orderId)))]);
     const reconciliation = await this.reconciliation(ctx, view);
     const done = view.operations.every((o) => o.state === 'Done');
     const status = view.status;
@@ -131,7 +160,9 @@ export class CompletionService {
       : status === 'completed' ? 'It is completed' : available <= 0 ? (last.some((o) => o.waitingQc > 0) ? `Nothing more is ready: ${last.map((o) => `${o.label} has ${o.waitingQc} waiting for QC`).join(', ')}` : 'Nothing more is ready from its last operation') : null;
     return {
       lastOperations: last, orders, forward, received, available, finalQc, accepted, rejected, waitingQc: waitingQc.reduce((t, r) => t + r.quantity, 0),
-      target: view.targetQty, receipts, reconciliation, receiveWhy,
+      target: view.targetQty, reconciliation, receiveWhy, forecast: await this.floor.forecast(ctx, woId),
+      // Each line waiting for Final QC with the check points asked of it
+      receipts: receipts.map((r) => ({ ...r, lines: r.lines.map((l) => ({ ...l, template: r.status === 'posted' && r.waitsQc ? templates.get(l.orderId) ?? null : null })) })),
       // Short by QC's scrap (owner 2026-12-26): what is still to settle, the make-up work orders, Make up / Close short's why
       shortage: await this.workOrders.shortage(ctx, woId),
       stop: await this.stopOf(ctx, view, { available, waitingLast: last.reduce((t, o) => t + o.waitingQc, 0), reconciliation }),
@@ -319,6 +350,9 @@ export class CompletionService {
     const lines = await ctx.tx.select().from(workOrderReceiptLines).where(eq(workOrderReceiptLines.receiptId, id)).orderBy(asc(workOrderReceiptLines.lineNo));
     const given = Array.isArray(input.lines) ? input.lines : [];
     const decided = [];
+    const templates = await this.finalTemplates(ctx, woId, [...new Set(lines.map((l) => l.orderId))]);
+    const late = await this.instruments.overdueWhy(ctx, [...templates.values()].flatMap((t) => t.points), await companyToday(ctx, doc.companyId), { plantId: r.plantId });
+    if (late) throw new DomainError(late, 409);
     for (const l of lines) {
       const g = given.find((x) => Number(x?.lineNo) === l.lineNo);
       if (!g) throw new DomainError(`Line ${l.lineNo}: give what was accepted and rejected`, 422);
@@ -327,7 +361,12 @@ export class CompletionService {
       if (accepted + rejected !== l.quantity) throw new DomainError(`Line ${l.lineNo}: accepted and rejected add up to its ${l.quantity} pieces (${accepted + rejected} given)`, 422);
       const reason = textOf(g.reason, 'The reason');
       if (rejected > 0 && (reason ?? '').length < MIN_REASON) throw new DomainError(`Line ${l.lineNo}: why are ${rejected} rejected? (at least ${MIN_REASON} characters)`, 422);
-      decided.push({ l, accepted, rejected, reason: rejected > 0 ? reason : null });
+      // Its check points: every one marked; one failed, nothing of the line is accepted
+      const template = templates.get(l.orderId);
+      const marked = template ? markPoints(template.points, Array.isArray(g.points) ? g.points as { parameter?: unknown; value?: unknown }[] : []) : null;
+      if (marked?.missing.length) throw new DomainError(`Line ${l.lineNo}: mark every check point: ${marked.missing.join(', ')}`, 422);
+      if (marked?.result === 'rejected' && accepted > 0) throw new DomainError(`Line ${l.lineNo}: ${marked.marks.filter((m) => !m.pass).map((m) => m.parameter).join(', ')} failed: nothing can be accepted (reject the pieces; what is used as is is decided on Rejected Goods)`, 422);
+      decided.push({ l, accepted, rejected, reason: rejected > 0 ? reason : null, qc: template && marked ? { qcTemplateName: template.name, qcTemplateVersion: template.version, qcPoints: marked.marks } : {} });
     }
     const { fg } = await this.org.manufacturingPlaces(ctx, r.plantId);
     const quarantine = decided.some((d) => d.rejected > 0) ? await this.org.quarantineOf(ctx, r.plantId) : null;
@@ -338,7 +377,7 @@ export class CompletionService {
     ]);
     const note = textOf(input.note, 'The note');
     const posted = await this.ledger.post(ctx, { reference: { docId: woId }, idempotencyKey: `FGR:${id}:qc`, reason: `${doc.label}: Final QC${note ? `: ${note}` : ''}`, lines: legs as never }, { fromDocument: true });
-    for (const d of decided) await ctx.tx.update(workOrderReceiptLines).set({ accepted: d.accepted, rejected: d.rejected, rejectReason: d.reason }).where(eq(workOrderReceiptLines.id, d.l.id));
+    for (const d of decided) await ctx.tx.update(workOrderReceiptLines).set({ accepted: d.accepted, rejected: d.rejected, rejectReason: d.reason, ...d.qc }).where(eq(workOrderReceiptLines.id, d.l.id));
     await ctx.tx.update(workOrderReceipts).set({ qcDocId: posted.id, qcAt: new Date(), qcBy: ctx.userId, qcNote: note }).where(eq(workOrderReceipts.id, id));
     await this.docs.transition(ctx, { id, action: 'check' });
     return this.view(ctx, woId);

@@ -9,10 +9,13 @@ import type { Ctx } from '../../db/db.service';
 import { fgDecisions } from '../../db/schema';
 import { activeReasonsOf, reasonByCode } from '../masters/reason-views';
 import { StockLedgerService } from '../stock/stock-ledger.service';
-import { FG_DECISION } from './manufacturing-types';
+import { SettingsService } from '../../core/settings/settings.service';
+import { companyToday } from '../../common/company-today';
+import { customerOkOf } from './domain/customer-ok';
+import { FG_DECISION, USE_AS_IS_CUSTOMER_OK } from './manufacturing-types';
 
 export interface FgLotInput { orderId?: string | null; itemId?: string | null; storageLocationId?: string | null; batch?: string | null }
-export interface FgDecideInput extends FgLotInput { good?: unknown; rework?: unknown; scrap?: unknown; reason?: unknown; note?: unknown }
+export interface FgDecideInput extends FgLotInput { good?: unknown; /** Faulty but used as is: how many, why, who at the customer agreed and when */ useAsIs?: unknown; concession?: unknown; customerBy?: unknown; customerOn?: unknown; rework?: unknown; scrap?: unknown; reason?: unknown; note?: unknown }
 export interface FgReworkInput { good?: unknown; scrap?: unknown; reason?: unknown; note?: unknown }
 
 /** A return's own reason, from its posting's words "CRT-…: back from … on … (reason)" */
@@ -38,7 +41,7 @@ const noteOf = (v: unknown): string | null => {
  */
 @Injectable()
 export class FgDecisionService {
-  constructor(private readonly docs: DocumentService, private readonly ledger: StockLedgerService, private readonly org: OrgService) {}
+  constructor(private readonly docs: DocumentService, private readonly ledger: StockLedgerService, private readonly org: OrgService, private readonly settings: SettingsService) {}
 
   /** The plants' lots in quarantine: how many, how many are at rework, what is left to decide, and where they came from */
   async lots(ctx: Ctx, plantIds: string[]) {
@@ -71,7 +74,7 @@ export class FgDecisionService {
   async list(ctx: Ctx, plantIds: string[]) {
     if (!plantIds.length) return [];
     const rows = (await ctx.tx.execute<Record<string, string | null>>(sql`
-      select f.id, d.number, d.status, f.order_id, od.number as order_number, i.name as product_name, f.batch, f.good_qty, f.rework_qty, f.scrap_qty, f.rework_good, f.rework_scrap,
+      select f.id, d.number, d.status, f.order_id, od.number as order_number, i.name as product_name, f.batch, f.good_qty, f.use_as_is_qty, f.concession, f.customer_by, f.customer_on::text as customer_on, f.rework_qty, f.scrap_qty, f.rework_good, f.rework_scrap,
         f.note, f.rework_note, r.label as reason, rr.label as rework_reason, f.created_at
       from fg_decisions f join documents d on d.id = f.id join documents od on od.id = f.order_id join items i on i.id = f.item_id
       left join reasons r on r.id = f.reason_id left join reasons rr on rr.id = f.rework_reason_id
@@ -79,13 +82,19 @@ export class FgDecisionService {
     const n = (v: string | null) => (v === null ? null : Number(v));
     return rows.map((r) => ({
       id: r.id as string, number: this.docs.labelOf(FG_DECISION, r.number), status: r.status as string, orderId: r.order_id as string, orderNumber: r.order_number, productName: r.product_name, batch: r.batch as string,
-      good: Number(r.good_qty), rework: Number(r.rework_qty), scrap: Number(r.scrap_qty), reworkGood: n(r.rework_good), reworkScrap: n(r.rework_scrap),
+      good: Number(r.good_qty), useAsIs: Number(r.use_as_is_qty), concession: r.concession, customerBy: r.customer_by, customerOn: r.customer_on, rework: Number(r.rework_qty), scrap: Number(r.scrap_qty), reworkGood: n(r.rework_good), reworkScrap: n(r.rework_scrap),
       reason: r.reason, reworkReason: r.rework_reason, note: r.note, reworkNote: r.rework_note, createdAt: r.created_at,
     }));
   }
 
   /** Why pieces are scrapped (Master › Reasons › Finished goods write-off) */
   reasons(ctx: Ctx) { return activeReasonsOf(ctx, 'fg_write_off'); }
+
+  /** Whether the customer's OK is asked for what is used as is (a setting), at any of the plants */
+  async customerOkAsked(ctx: Ctx, plantIds: string[]) {
+    for (const plantId of plantIds) if ((await this.settings.get<boolean>(ctx, USE_AS_IS_CUSTOMER_OK, { plantId })).value !== false) return true;
+    return false;
+  }
 
   private async scrapReason(ctx: Ctx, scrap: number, code: unknown, note: string | null) {
     if (!scrap) return null;
@@ -120,19 +129,23 @@ export class FgDecisionService {
     const good = whole(input.good, 'Good again');
     const rework = whole(input.rework, 'Rework');
     const scrap = whole(input.scrap, 'Scrap');
-    const total = good + rework + scrap;
-    if (!total) throw new DomainError('How many are good, for rework or scrap?', 422);
+    const useAsIs = whole(input.useAsIs, 'Use as is');
+    const total = good + useAsIs + rework + scrap;
+    if (!total) throw new DomainError('How many are good, used as is, for rework or scrap?', 422);
     if (total > lot.left) throw new DomainError(`Only ${lot.left} pieces are left to decide (${total} given)${lot.rework ? `; ${lot.rework} are at rework` : ''}`, 422);
     const note = noteOf(input.note);
     const reason = await this.scrapReason(ctx, scrap, input.reason, note);
+    const concession = useAsIs > 0 ? noteOf(input.concession) : null;
+    if (useAsIs > 0 && (concession ?? '').length < 3) throw new DomainError('Say why they are used as is (at least 3 characters)', 422);
+    const ok = customerOkOf(input, useAsIs, (await this.settings.get<boolean>(ctx, USE_AS_IS_CUSTOMER_OK, { plantId: loc.plant_id })).value !== false, await companyToday(ctx, loc.company_id));
     const id = randomUUID();
     const reg = await this.docs.register(ctx, { id, docType: FG_DECISION, companyId: loc.company_id, plantId: loc.plant_id });
-    const words = [good && `${good} good`, rework && `${rework} to rework`, scrap && `${scrap} scrapped (${reason?.label})`].filter(Boolean).join(', ');
+    const words = [good && `${good} good`, useAsIs && `${useAsIs} used as is (${concession}${ok.customerBy ? `; ${ok.customerBy} at the customer agreed` : ''})`, rework && `${rework} to rework`, scrap && `${scrap} scrapped (${reason?.label})`].filter(Boolean).join(', ');
     const f = { id, plantId: loc.plant_id, orderId: input.orderId, itemId: input.itemId, storageLocationId: input.storageLocationId, batch: input.batch };
-    const materialDocId = await this.post(ctx, f, 'decide', good, scrap, `${reg.label}: ${words}${note ? `: ${note}` : ''}`);
-    await ctx.tx.insert(fgDecisions).values({ ...f, tenantId: ctx.tenantId, goodQty: good, reworkQty: rework, scrapQty: scrap, reasonId: reason?.id ?? null, note, materialDocId, createdBy: ctx.userId });
+    const materialDocId = await this.post(ctx, f, 'decide', good + useAsIs, scrap, `${reg.label}: ${words}${note ? `: ${note}` : ''}`);
+    await ctx.tx.insert(fgDecisions).values({ ...f, tenantId: ctx.tenantId, goodQty: good, useAsIsQty: useAsIs, concession, ...ok, reworkQty: rework, scrapQty: scrap, reasonId: reason?.id ?? null, note, materialDocId, createdBy: ctx.userId });
     if (!rework) await this.docs.transition(ctx, { id, action: 'finish' });
-    return { id, number: reg.label, good, rework, scrap };
+    return { id, number: reg.label, good, useAsIs, rework, scrap };
   }
 
   private async rowOf(ctx: Ctx, id: string) {

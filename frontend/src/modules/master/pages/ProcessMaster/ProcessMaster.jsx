@@ -67,7 +67,7 @@ const figureIssue = (key, value) => {
 
 const formOf = (r) => ({
   code: r.code, builtIn: r.builtIn, label: r.label, description: r.description || "", stage: r.stage, stageLabel: r.stageLabel, perSide: r.perSide, askedWhen: r.askedWhen,
-  needsMaterials: r.needsMaterials || [], needsTools: r.needsTools || [], inProcessCheck: !!r.inProcessCheck, waitsForPrevious: !!r.waitsForPrevious, isPress: !!r.isPress, defaultRework: !!r.defaultRework, isCorrectiveOperation: !!r.isCorrectiveOperation,
+  needsMaterials: r.needsMaterials || [], needsTools: r.needsTools || [], inProcessCheck: !!r.inProcessCheck, waitsForPrevious: !!r.waitsForPrevious, isPress: !!r.isPress, defaultRework: !!r.defaultRework, isCorrectiveOperation: !!r.isCorrectiveOperation, makeReadyReusable: !!r.makeReadyReusable, reusableScope: r.reusableScope || "any", waitMinutes: String(r.waitMinutes || 0),
   // Its QC (owner 2026-12-14, the final flow): the QC template, rework allowed, where it runs, part batches
   qcTemplateId: r.qcTemplate ? idOf(r.qcTemplate) : "", reworkAllowed: r.reworkAllowed !== false, execution: r.execution || "ask", partialTransfer: r.partialTransfer !== false, firstPieceCheck: !!r.firstPieceCheck, firstPieceByQc: !!r.firstPieceByQc,
   // Minimum transfer quantity (owner 2026-12-21): empty, any quantity
@@ -144,6 +144,9 @@ function ProcessForm({ row, options, processes, checkLists, reworkBy, canEdit, o
         ...(form.isPress !== !!row.isPress ? { isPress: form.isPress } : {}),
         ...(form.defaultRework !== !!row.defaultRework ? { defaultRework: form.defaultRework } : {}),
         ...(form.isCorrectiveOperation !== !!row.isCorrectiveOperation ? { isCorrectiveOperation: form.isCorrectiveOperation } : {}),
+        ...(form.makeReadyReusable !== !!row.makeReadyReusable ? { makeReadyReusable: form.makeReadyReusable } : {}),
+        ...(form.reusableScope !== (row.reusableScope || "any") ? { reusableScope: form.reusableScope } : {}),
+        ...(Number(form.waitMinutes || 0) !== (row.waitMinutes || 0) ? { waitMinutes: Number(form.waitMinutes || 0) } : {}),
         machineIds: form.machineIds, jobWorkerIds: form.outsource ? form.jobWorkerIds : [], normallyAt: { kind, id: id || null },
         standards: form.standards.map((f) => ({ ...f, plantId: f.plantId || null })),
         subOperations: form.subOperations.map((x) => ({ subOperation: x.subOperation, timeInMins: Number(x.timeInMins || 0), description: x.description.trim() || null })),
@@ -266,6 +269,22 @@ function ProcessForm({ row, options, processes, checkLists, reworkBy, canEdit, o
               <FormControl gridColumn={{ md: "span 2" }} data-testid="process-waits-for-previous">
                 <Checkbox size="sm" isChecked={form.waitsForPrevious} isDisabled={!canEdit} onChange={(e) => set("waitsForPrevious", e.target.checked)}>Waits for the step before to finish</Checkbox>
                 <Text fontSize="xs" color="gray.500" mt={1}>{form.waitsForPrevious ? "It starts only once the step before it is completed." : "It starts on what the step before has given so far (steps overlap)."}</Text>
+              </FormControl>
+              {/* Owner 2027-01-01: ink or coating dries before the next process may start on it */}
+              <FormControl gridColumn={{ md: "span 2" }} data-testid="process-wait">
+                <CustomFormLabel>Drying time before the next process (minutes)</CustomFormLabel>
+                <Input size="sm" type="number" min={0} max={10080} maxW="160px" value={form.waitMinutes} isDisabled={!canEdit} onChange={(e) => set("waitMinutes", e.target.value)} aria-label="Drying time" />
+              </FormControl>
+              {/* Owner 2027-01-01: its Make Ready may set up with reusable waste (waste sheets still good for a setting) */}
+              <FormControl gridColumn={{ md: "span 2" }} data-testid="process-make-ready-reusable">
+                <Checkbox size="sm" isChecked={form.makeReadyReusable} isDisabled={!canEdit} onChange={(e) => set("makeReadyReusable", e.target.checked)}>Make Ready may use reusable waste</Checkbox>
+                {form.makeReadyReusable && (
+                  <Select size="sm" mt={1} maxW="360px" value={form.reusableScope} isDisabled={!canEdit} onChange={(e) => set("reusableScope", e.target.value)} aria-label="Whose reusable waste" data-testid="process-reusable-scope">
+                    <option value="job">Of its own job only</option>
+                    <option value="product">Of its own job, or another job of the same product</option>
+                    <option value="any">Of any job on the same sheet and board</option>
+                  </Select>
+                )}
               </FormControl>
               {/* Owner 2026-11-30 (MANUFACTURING-16): the two Process Master flags the floor's rules read */}
               <FormControl data-testid="process-is-press">

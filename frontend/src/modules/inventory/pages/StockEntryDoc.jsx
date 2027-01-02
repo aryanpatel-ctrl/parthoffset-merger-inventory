@@ -43,8 +43,8 @@ function ItemPicker({ value, onPick, testId }) {
       {open && found.length > 0 && (
         <Box position="absolute" zIndex={10} bg="white" border="1px solid" borderColor="border.default" borderRadius="md" mt={1} w="100%" maxH="14rem" overflowY="auto" boxShadow="md">
           {found.map((i) => (
-            <Box key={i._id} px={3} py={1.5} fontSize="sm" cursor="pointer" _hover={{ bg: "bg.subtle" }} onMouseDown={() => { onPick(i); setText(i.name); setOpen(false); }}>
-              {i.name} <Text as="span" color="fg.subtle">· {i.code} · {i.stockUom}</Text>
+            <Box key={i._id} px={3} py={1.5} fontSize="sm" cursor="pointer" _hover={{ bg: "bg.subtle" }} onMouseDown={() => { onPick(i); setText(i.said || i.name); setOpen(false); }}>
+              {i.said || i.name} <Text as="span" color="fg.subtle">· {i.code} · {i.stockUom}</Text>
             </Box>
           ))}
         </Box>

@@ -7,6 +7,7 @@ import { DocumentService } from '../../core/documents/documents.service';
 import { MIN_REASON } from '../../core/documents/lifecycle';
 import { DomainError } from '../../core/domain-error';
 import type { Ctx } from '../../db/db.service';
+import { inPlants } from '../../common/plant-scope';
 import { documents, jobWorkOrders, machineDowntimes, machines, reasons, workOrderRunPauses, workOrderRuns } from '../../db/schema';
 import { activeReasonsOf, reasonByCode } from '../masters/reason-views';
 import { BLOCKS_MACHINE, DOWNTIME_BACK, DOWNTIME_NEXT, DOWNTIME_STATUSES, DOWNTIME_WORDS, DowntimeStatus, JOB_WORK_WHILE, minutesBetween } from './domain/job-work-rules';
@@ -150,6 +151,29 @@ export class DowntimeService {
     return this.get(ctx, id);
   }
 
+  /**
+   * The other jobs waiting for this machine (owner 2027-01-02): placed on it and not started, or paused on it; the first
+   * planned first, each with the earliest due date of its orders
+   */
+  private async othersOn(ctx: Ctx, machineId: string, own: { woId: string; seq: number } | null) {
+    const rows = (await ctx.tx.execute<{ wo_id: string; number: string; seq: number; label: string; starts_at: string | null; state: string; released: boolean; product: string | null; due: string | null; qty: number; unit: string }>(sql`
+      with waiting as (
+        select s.wo_id, s.seq, s.starts_at, null::text as run from schedule_slots s where s.machine_id = ${machineId} and s.status = 'assigned' and s.mode = 'machine'
+          and not exists (select 1 from work_order_runs r where r.wo_id = s.wo_id and r.seq = s.seq)
+        union all
+        select r.wo_id, r.seq, r.started_at, r.status from work_order_runs r where r.machine_id = ${machineId} and r.way = 'in_house' and r.status <> 'done' and r.operator_done_at is null)
+      select w.wo_id, d.number, w.seq, coalesce(t.label, op.operation) as label, w.starts_at, w.run as state, op.released_at is not null as released, op.in_qty as qty, op.in_unit as unit,
+        (select string_agg(distinct p.name, ', ') from job_sheet_rows jr join orders_received o on o.id = jr.order_id join products p on p.id = o.product_id where jr.sheet_id = wo.job_sheet_id and (op.order_id is null or o.id = op.order_id)) as product,
+        (select min(o.order_date + o.etc_days)::text from job_sheet_rows jr join orders_received o on o.id = jr.order_id where jr.sheet_id = wo.job_sheet_id and (op.order_id is null or o.id = op.order_id)) as due
+      from waiting w join documents d on d.id = w.wo_id join work_orders wo on wo.id = w.wo_id join work_order_operations op on op.wo_id = w.wo_id and op.seq = w.seq left join operation_types t on t.code = op.operation
+      where d.status not in ('completed', 'closed', 'cancelled') ${own ? sql`and not (w.wo_id = ${own.woId} and w.seq = ${own.seq})` : sql``}
+      order by w.starts_at, d.number, w.seq`)).rows;
+    return rows.map((r) => ({
+      woId: r.wo_id, woNumber: this.docs.labelOf(WORK_ORDER, r.number), seq: Number(r.seq), label: r.label, productName: r.product, quantity: Number(r.qty), unit: r.unit, startsAt: r.starts_at ? new Date(r.starts_at) : null, due: r.due,
+      state: r.state ? 'Paused on it' : r.released ? 'Released, not started' : 'Planned',
+    }));
+  }
+
   /** One breakdown: the machine, the operation it stopped, its steps with who and when, how long so far, its job work */
   async get(ctx: Ctx, id: string) {
     const [d] = await ctx.tx.select().from(machineDowntimes).where(eq(machineDowntimes.id, id)).limit(1);
@@ -165,6 +189,7 @@ export class DowntimeService {
     }
     const jobWork = await ctx.tx.select({ id: jobWorkOrders.id, number: documents.number, status: documents.status, quantity: jobWorkOrders.quantity }).from(jobWorkOrders)
       .innerJoin(documents, eq(documents.id, jobWorkOrders.id)).where(eq(jobWorkOrders.downtimeId, id)).orderBy(asc(jobWorkOrders.createdAt));
+    const affected = BLOCKS_MACHINE.includes(status) ? await this.othersOn(ctx, d.machineId, op ? { woId: op.woId, seq: op.seq } : null) : [];
     const next = DOWNTIME_NEXT[status] ?? null;
     const end = d.releasedAt ?? (status === 'cancelled' ? doc.updatedAt : new Date());
     // Its failed tests (PDF page 17), each with the test that failed: from its change log, as the row keeps the last test only
@@ -180,7 +205,7 @@ export class DowntimeService {
       startedAt: d.startedAt, repairAt: d.repairAt, repairNote: d.repairNote, testedAt: d.testedAt, testNote: d.testNote, releasedAt: d.releasedAt, closedAt: d.closedAt,
       failedTests,
       minutes: minutesBetween(d.startedAt, end), blocksMachine: BLOCKS_MACHINE.includes(status),
-      op, jobWork: jobWork.map((j) => ({ ...j, quantity: Number(j.quantity) })),
+      op, affected, jobWork: jobWork.map((j) => ({ ...j, quantity: Number(j.quantity) })),
       next: next ? { action: next.action, label: next.label } : null,
       back: DOWNTIME_BACK[status] ? { action: DOWNTIME_BACK[status]!.action, label: DOWNTIME_BACK[status]!.label } : null,
       // Job work from here (PDF page 14 step 02): while open or under repair, for what is still to run
@@ -199,7 +224,7 @@ export class DowntimeService {
       select m.id, d.number, d.status, m.machine_id, mc.name as machine_name, wd.number as wo_number, m.seq, r.label as reason_label, m.fault, m.started_at, m.released_at, d.updated_at, m.last_good
       from machine_downtimes m join documents d on d.id = m.id join machines mc on mc.id = m.machine_id join reasons r on r.id = m.reason_id
       left join documents wd on wd.id = m.wo_id
-      ${query.machineId ? sql`where m.machine_id = ${query.machineId}` : sql``}
+      where ${inPlants(ctx, sql`m.plant_id`)} ${query.machineId ? sql`and m.machine_id = ${query.machineId}` : sql``}
       order by m.started_at desc`)).rows;
     const now = new Date();
     const all = rows.map((r) => ({

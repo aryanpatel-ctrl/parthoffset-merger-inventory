@@ -15,6 +15,7 @@ import { LEGACY_ID, platformId } from '../../compat-ids';
 import { mongoIds } from '../../compat-shapes';
 import { defaultOrg, idIn, itemByName, L, read, refId, resolveItem, run } from '../shared';
 import { oldProjection, oldReorderRule, PlatformRule, round3 } from './old-stock';
+import { withSpecs } from '../../../modules/inventory-desk/item-views';
 
 const text = (v: unknown) => (typeof v === 'string' ? v : '');
 /** An item name as the current app keeps it (spaces collapsed: "reorder  TAPE" is the tape) */
@@ -122,12 +123,12 @@ export class CompatReorderController {
         const f = figures.get(i.id);
         return {
           itemId: i.id, itemCode: i.code, itemName: i.name, stockUom: i.uom,
-          actualQty: round3(f?.onHand ?? 0), reservedQty: round3(f?.heldForMrs ?? 0), orderedQty: round3(f?.onOrder ?? 0),
+          actualQty: round3(f?.onHand ?? 0), reservedQty: round3(f?.heldForMrs ?? 0), orderedQty: round3(f?.onOrder ?? 0), lateQty: round3(f?.late ?? 0),
           requestedQty: round3((f?.inRfq ?? 0) + (f?.requested ?? 0)), wantedQty: round3(f?.wanted ?? 0), projectedQty: round3(f?.projected ?? 0),
         };
       });
-      const shown = text(q.all) === '1' ? rows : rows.filter((r) => r.actualQty || r.reservedQty || r.orderedQty || r.requestedQty || r.wantedQty);
-      return shown.sort((a, b) => a.itemName.localeCompare(b.itemName));
+      const shown = text(q.all) === '1' ? rows : rows.filter((r) => r.actualQty || r.reservedQty || r.orderedQty || r.lateQty || r.requestedQty || r.wantedQty);
+      return withSpecs(ctx, shown.sort((a, b) => a.itemName.localeCompare(b.itemName)), (r) => r.itemId);
     });
     return oldOk('Stock Projected Qty', mongoIds(data));
   }
@@ -152,8 +153,8 @@ export class CompatReorderController {
       const itemId = given ? await platformId(ctx.tx, items, given).catch(() => null) : (await itemByName(ctx, itemType, name))?.id ?? null;
       const asked = text(q.unit) ? (await unitsOf(ctx)).find(text(q.unit))?.code ?? null : null;
       if (!itemId) {
-        const zero = { onHand: 0, heldForMrs: 0, freeNow: 0, onOrder: 0, inRfq: 0, requested: 0, wanted: 0, waiting: 0, projected: 0 };
-        return { itemType, item: null, itemName: name, ...oldProjection(zero, []), unit: asked ?? text(q.unit), rule: null, line: { unit: asked ?? text(q.unit), factor: 1, freeNow: 0, coming: 0, projected: 0 } };
+        const zero = { onHand: 0, heldForMrs: 0, freeNow: 0, onOrder: 0, late: 0, inRfq: 0, requested: 0, wanted: 0, waiting: 0, projected: 0 };
+        return { itemType, item: null, itemName: name, ...oldProjection(zero, []), unit: asked ?? text(q.unit), rule: null, line: { unit: asked ?? text(q.unit), factor: 1, freeNow: 0, coming: 0, late: 0, projected: 0 } };
       }
       const exclude = text(q.excludeMrId) ? await idIn(ctx.tx, materialRequisitions, refId(q.excludeMrId)).catch(() => undefined) : undefined;
       const p = await this.reorder.projectedForItem(ctx, { itemId, companyId, excludeMrId: exclude });
@@ -165,7 +166,7 @@ export class CompatReorderController {
       return {
         itemType, item: L(itemId), itemName: p.itemName, ...oldProjection(p, p.openReorderMrs), unit: p.uom,
         rule: p.rule ? { _id: L(p.rule.id), itemName: p.itemName, unit: p.uom, reorderLevel: p.rule.reorderLevel, reorderQty: p.rule.reorderQty, leadTimeDays: p.rule.leadTimeDays, isLow: p.rule.isLow, suggestedQty: p.rule.suggestedQty } : null,
-        line: { unit: inUnit, factor: f, freeNow: round3(p.freeNow / f), coming: round3(coming / f), projected: round3(p.projected / f) },
+        line: { unit: inUnit, factor: f, freeNow: round3(p.freeNow / f), coming: round3(coming / f), late: round3(p.late / f), projected: round3(p.projected / f) },
       };
     });
     return oldOk('Projected stock', data);

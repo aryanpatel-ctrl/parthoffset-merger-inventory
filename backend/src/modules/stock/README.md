@@ -100,6 +100,10 @@ Registries this module owns (others plug in):
 Hooks this module registers elsewhere:
 - `DocumentService.onBeforeTransition` (core): `HoldHistoryService.statusChanging`, before any document changes status.
 - `ProgressQueue.provide('mr', MrProgressService)` (core progress queue).
+- Stock counted outside the store is in the ledger too (0375), under the platform's own inactive items (`items.system_key`):
+  `ProgressQueue` `vendor_stock` (process-steps `VendorStockService`, `blank_in` / `blank_out`) and `reusable_waste`
+  (manufacturing `ReusableWasteService`, `reuse_*`). Database triggers queue each change; it posts before the commit.
+  Counted before 0375: `node scripts/reconcile-progress.cjs` once (or the scheduler's daily check).
 - `ItemUsageHooks.provide` (masters): stock postings, MRs, batches, stock counts, stock adjustments, material issues,
   stock transfers, reorder levels.
 

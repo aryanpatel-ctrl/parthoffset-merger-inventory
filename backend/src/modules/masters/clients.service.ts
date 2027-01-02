@@ -34,6 +34,8 @@ export interface ClientInput {
   contactEmail?: string | null;
   /** Rupees; empty: no limit */
   creditLimit?: number | string | null;
+  /** Its jobs' waste sheets never set up another job, nor another job's its own */
+  wasteOwnJobOnly?: boolean | string | null;
   /** Its Payment Terms Template: an active one's id, code or name; null: none */
   paymentTermsTemplateId?: string | null;
   /** Its default Price List (ERPNext Customer.default_price_list): an enabled selling list's id; null: none (the selling setting's) */
@@ -50,7 +52,7 @@ const creditLimitOf = (value: unknown): string | null => {
 };
 
 const FIELDS = ['name', 'mailingName', 'gstRegistrationType', 'gstin', 'pan', 'stateCode', 'taxId', 'phone', 'email', 'website',
-  'contactName', 'contactPhone', 'contactEmail', 'creditLimit', 'paymentTermsTemplateId', 'defaultPriceListId'] as const;
+  'contactName', 'contactPhone', 'contactEmail', 'creditLimit', 'wasteOwnJobOnly', 'paymentTermsTemplateId', 'defaultPriceListId'] as const;
 
 /** An address as the client form keeps it (address-views' row without the link's own fields) */
 const asAddress = ({ clientId: _c, position: _p, status: _s, addressType: _t, isPrimary: _i, ...a }: ClientAddressRow): Address => a;
@@ -95,6 +97,7 @@ export class ClientsService {
       contactPhone: checkPhone(input.contactPhone, 'contact phone'),
       contactEmail: checkEmail(input.contactEmail, 'contact email'),
       creditLimit: creditLimitOf(input.creditLimit),
+      wasteOwnJobOnly: input.wasteOwnJobOnly === true || input.wasteOwnJobOnly === 'true',
     };
   }
 

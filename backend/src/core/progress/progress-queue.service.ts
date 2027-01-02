@@ -2,8 +2,8 @@ import { Injectable, Logger } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 import { Ctx, DbService } from '../../db/db.service';
 
-/** The kinds of document whose progress is stored, worked out in this order (an Order's roll-up moves its Customer PO) */
-export const PROGRESS_KINDS = ['mr', 'order', 'cpo'] as const;
+/** The kinds of document whose progress is stored, worked out in this order (an Order's roll-up moves its Customer PO; vendor_stock and reusable_waste post what changed in the stock ledger) */
+export const PROGRESS_KINDS = ['mr', 'order', 'cpo', 'vendor_stock', 'reusable_waste'] as const;
 export type ProgressKind = (typeof PROGRESS_KINDS)[number];
 
 /** A stored figure that differs from what its document's rows give now */

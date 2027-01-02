@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Helmet } from "react-helmet";
+import { expectedMore, expectedWords } from "../components/Expected";
+import { asksOf, manySamples, markWords, pointEmpty, pointFails } from "../qcPoints";
 import { Box, FormControl, HStack, Link, Select, SimpleGrid, Skeleton, Table, Tbody, Td, Text, Th, Thead, Tooltip, Tr } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import FormLayout from "../../../Admin/layouts/FormLayout";
@@ -11,6 +13,7 @@ import CustomInput from "../../../shared/components/forms/CustomInput";
 import CustomButton from "../../../shared/components/forms/CustomButton";
 import { ReasonDialog } from "../../../shared/doc";
 import { formatDate } from "../../../shared/doc/format.js";
+import { printLabels } from "../../../shared/scan/printLabels";
 import { useDocAction } from "../../../shared/doc/useFlowDoc";
 import { usePermission } from "../../../hooks/usePermission";
 import { StatusBadge } from "../../../shared/list/StatusParts";
@@ -20,12 +23,15 @@ import JobTypeBadge from "../components/JobTypeBadge";
 import { JobWholeButton } from "../components/JobWhole";
 import PrintJob from "../components/PrintJob";
 import { LINE_TABS, PRIORITY_WORDS, STEP_PAGES, WO_TABS } from "../woWords";
+import { dayIn } from "../../../utils/companyTime";
 
 const th = { px: "4px", py: "4px", fontSize: "0.75rem", border: "1px solid #4C585B", whiteSpace: "normal", textAlign: "left", lineHeight: "1.2" };
 const td = { px: "4px", py: "2px", fontSize: "0.75rem", border: "1px solid #4C585B", whiteSpace: "normal", textAlign: "left" };
 const n = (v) => (v === null || v === undefined || v === "" ? "-" : Number(v).toLocaleString("en-IN", { maximumFractionDigits: 3 }));
 const btn = { height: "1.5rem", fontSize: "0.75rem" };
 const idOf = (x) => x?._id ?? x?.id;
+/** A sample job and the customer's word on it (owner 2027-01-01) */
+const sampleWords = (s) => (s.result ? `${s.result === "approved" ? "Approved" : "Changes asked"} by ${s.by}, ${formatDate(s.on)}` : "Waits for the customer");
 
 /**
  * One Work Order (manufacturing step 2; the 40-page PDF "Job sheet to shop floor", pages 4, 19): the job it makes, its
@@ -54,6 +60,7 @@ export default function WorkOrderDoc() {
   const [qcLines, setQcLines] = useState({});
   // Short by QC's scrap (owner 2026-12-26): made up (a make-up work order) or closed short with a reason
   const [mu, setMu] = useState({ pieces: "", reason: "" });
+  const [ans, setAns] = useState({ result: "", by: "", on: "" });
 
   const take = useCallback((w) => {
     setWo(w);
@@ -148,8 +155,13 @@ export default function WorkOrderDoc() {
             ))}
             <FormControl><CustomFormLabel>Product</CustomFormLabel><CustomInput value={wo.productName || "-"} isReadOnly /></FormControl>
             <FormControl><CustomFormLabel>To make (pcs)</CustomFormLabel><CustomInput value={n(wo.targetQty)} isReadOnly /></FormControl>
-            {wo.makeUpOf && <FormControl><CustomFormLabel>Make-up of</CustomFormLabel>
+            {wo.makeUpOf && <FormControl><CustomFormLabel>{wo.sample ? "Sample of" : "Make-up of"}</CustomFormLabel>
               <Link fontSize="0.8rem" color="blue.500" onClick={() => navigate(`/admin/work-order/view/${idOf(wo.makeUpOf)}`)} data-testid="wo-make-up-of">{wo.makeUpOf.number}</Link></FormControl>}
+            {wo.sample && <FormControl><CustomFormLabel>Customer&apos;s word</CustomFormLabel><CustomInput value={sampleWords(wo.sample)} title={wo.sample.note || ""} isReadOnly data-testid="wo-sample-word" /></FormControl>}
+            {(wo.samples || []).map((s) => (
+              <FormControl key={idOf(s)}><CustomFormLabel>Sample</CustomFormLabel>
+                <Tooltip label={s.note || ""} isDisabled={!s.note} hasArrow><Link fontSize="0.8rem" color="blue.500" onClick={() => navigate(`/admin/work-order/view/${idOf(s)}`)} data-testid={`wo-sample-${s.number}`}>{`${s.number}, ${n(s.targetQty)} pcs: ${sampleWords(s)}`}</Link></Tooltip></FormControl>
+            ))}
             <FormControl><CustomFormLabel>Due</CustomFormLabel><CustomInput value={formatDate(wo.dueDate)} isReadOnly /></FormControl>
             <FormControl>
               <Tooltip label={`Proposed: ${wo.needByHow}`} hasArrow><span><CustomFormLabel>Material needed by</CustomFormLabel></span></Tooltip>
@@ -257,6 +269,7 @@ export default function WorkOrderDoc() {
                 {n(fin.received)} of {n(fin.target)} received; {n(fin.available)} ready to receive{fin.orders ? "" : ` from ${(fin.lastOperations || []).map((o) => o.label).join(", ") || "its last step"}`}
                 {fin.finalQc ? `; ${n(fin.accepted)} accepted, ${n(fin.rejected)} rejected, ${n(fin.waitingQc)} waiting for Final QC` : ""}
               </Text>
+              {fin.forecast && <Text as="span" fontSize="0.75rem" color={fin.forecast.short > 0 ? "red.600" : "gray.600"} data-testid="wo-expected">{`Will give ${expectedWords(fin.forecast)}${expectedMore(fin.forecast) ? `; ${expectedMore(fin.forecast)}` : ""}`}</Text>}
             </HStack>
             {/* Each sales order by itself after Blanking (owner 2026-12-28) */}
             {fin.orders && (
@@ -273,7 +286,7 @@ export default function WorkOrderDoc() {
             )}
             <Box overflowX="auto">
               <Table size="sm" data-testid="wo-receipts" style={{ width: "100%", minWidth: "max-content" }}>
-                <Thead><Tr><Th {...th}>Receipt</Th><Th {...th}>Date</Th><Th {...th}>Pieces</Th><Th {...th}>Order</Th><Th {...th}>Batch</Th><Th {...th}>Accepted</Th><Th {...th}>Rejected</Th><Th {...th}>Status</Th><Th {...th}></Th></Tr></Thead>
+                <Thead><Tr><Th {...th}>Receipt</Th><Th {...th}>Date</Th><Th {...th}>Pieces</Th><Th {...th}>Order</Th><Th {...th}>Batch</Th><Th {...th}>Accepted</Th><Th {...th}>Rejected</Th><Th {...th}>Check points</Th><Th {...th}>Status</Th><Th {...th}></Th></Tr></Thead>
                 <Tbody>
                   {(fin.receipts || []).flatMap((r) => r.lines.map((l, i) => (
                     <Tr key={`${r.id}-${l.lineNo}`} color={r.status === "cancelled" ? "gray.500" : undefined}>
@@ -281,6 +294,7 @@ export default function WorkOrderDoc() {
                       <Td {...td}>{n(l.quantity)}</Td><Td {...td}>{l.orderNumber || "-"}</Td><Td {...td}>{l.batch || "-"}</Td>
                       <Td {...td}>{l.accepted ?? (r.waitsQc ? "-" : n(l.quantity))}</Td>
                       <Td {...td}>{l.rejected ? `${n(l.rejected)}${l.rejectReason ? ` (${l.rejectReason})` : ""}` : "-"}</Td>
+                      <Td {...td} title={l.qcTemplate || undefined}><Text as="span" display="inline-block" maxW="260px" whiteSpace="normal">{(l.qcPoints || []).map(markWords).join(", ") || "-"}</Text></Td>
                       {i === 0 && (
                         <>
                           <Td {...td} rowSpan={r.lines.length}>{r.status === "posted" && r.waitsQc ? "Waiting for Final QC" : r.status === "cancelled" ? "Cancelled" : "In finished goods"}</Td>
@@ -289,7 +303,7 @@ export default function WorkOrderDoc() {
                               <HStack spacing={1}>
                                 <Tooltip label={may("workOrder_qc")} isDisabled={!may("workOrder_qc")} shouldWrapChildren hasArrow>
                                   <CustomButton style={btn} isDisabled={!!may("workOrder_qc")} data-testid={`wo-final-qc-${r.number}`}
-                                    onClick={() => { setQcLines((x) => ({ ...x, [r.id]: Object.fromEntries(r.lines.map((ln) => [ln.lineNo, { accepted: String(ln.quantity), rejected: "0" }])) })); setFinAsk({ kind: "qc", r }); }}>Final QC</CustomButton>
+                                    onClick={() => { setQcLines((x) => ({ ...x, [r.id]: Object.fromEntries(r.lines.map((ln) => [ln.lineNo, { accepted: String(ln.quantity), rejected: "0", points: Object.fromEntries((ln.template?.points || []).map((p) => [p.parameter, p.numeric ? "" : "Pass"])) }])) })); setFinAsk({ kind: "qc", r }); }}>Final QC</CustomButton>
                                 </Tooltip>
                                 {wo.status === "running" && (
                                   <Tooltip label={may("workOrder_complete")} isDisabled={!may("workOrder_complete")} shouldWrapChildren hasArrow>
@@ -374,12 +388,37 @@ export default function WorkOrderDoc() {
             </Tooltip>
           );
         })()}
+        {/* A few pieces first for the customer (owner 2027-01-01), before the job is released */}
+        {["created", "material_pending", "ready_to_schedule"].includes(wo.status) && !wo.makeUpOf && (() => {
+          const why = may("jobcardgenerate_create") || wo.sampleWhy || "";
+          return (
+            <Tooltip label={why} isDisabled={!why} shouldWrapChildren hasArrow>
+              <CustomButton designType={3} onClick={() => { setMu({ pieces: "", reason: "" }); setFinAsk({ kind: "sample" }); }} isDisabled={!!why} style={btn} data-testid="wo-make-sample">Make a sample first</CustomButton>
+            </Tooltip>
+          );
+        })()}
+        {wo.sample && !wo.sample.result && wo.status !== "cancelled" && (() => {
+          const why = may("jobcardgenerate_update") || wo.sample.answerWhy || "";
+          return (
+            <Tooltip label={why} isDisabled={!why} shouldWrapChildren hasArrow>
+              <CustomButton onClick={() => { setAns({ result: "", by: "", on: dayIn() }); setFinAsk({ kind: "answer" }); }} isDisabled={!!why} style={btn} data-testid="wo-sample-answer">Customer&apos;s answer</CustomButton>
+            </Tooltip>
+          );
+        })()}
         {/* Placed and released step by step on its Shop Floor card (owner 2026-12-24) */}
         {(wo.status === "ready_to_schedule" || onFloor) && <CustomButton onClick={() => navigate(`/admin/manufacturing/shop-floor/${id}`)} style={btn} data-testid="wo-open-board">Open Shop Floor</CustomButton>}
+        {/* The job ticket that goes with the job on the floor: a QR for the work order and one for each operation (scanned at the machine) */}
+        <CustomButton designType={3} isLoading={busy} style={btn} data-testid="wo-ticket" onClick={() => act(() => printLabels({
+          title: `${wo.number} job ticket`, heading: `Job ticket ${wo.number}`, big: true,
+          facts: [["Product", wo.productName], ["Customer", wo.clientName], ["To make", `${n(wo.targetQty)} pcs`], ["Due", formatDate(wo.dueDate)]],
+          labels: [{ code: wo.number, title: `Work Order ${wo.number}`, lines: [wo.productName] },
+            ...(wo.operations || []).map((o) => ({ code: `${wo.number}/${o.seq}`, title: `${o.seq} ${o.label}`, lines: [`In ${n(o.inQty)} ${o.inUnit} · Out ${n(o.outQty)} ${o.outUnit}`, o.machine ? `Machine: ${o.machine}` : null] }))],
+        }), null, "Not printed")}>Print job ticket</CustomButton>
+        {["running", "completed", "closed"].includes(wo.status) && hasPermission("scrap_declare") && <CustomButton designType={3} onClick={() => navigate(`/admin/manufacturing/scrap?wo=${id}`)} style={btn} data-testid="wo-declare-scrap">Declare scrap</CustomButton>}
         {/* Its end, one button at a time: receive what its last step gave, then Complete, then Close after Final QC */}
         {fin && wo.status === "running" && fin.available > 0 && (
           <Tooltip label={receiveWhy} isDisabled={!receiveWhy} shouldWrapChildren hasArrow>
-            <CustomButton onClick={() => { setRecv({ quantity: String(fin.available || ""), postingDate: new Date().toISOString().slice(0, 10), orders: Object.fromEntries((fin.orders || []).map((o) => [o.orderId, String(o.available)])) }); setFinAsk({ kind: "receive" }); }} isDisabled={!!receiveWhy} style={btn} data-testid="wo-receive">Receive finished goods</CustomButton>
+            <CustomButton onClick={() => { setRecv({ quantity: String(fin.available || ""), postingDate: dayIn(), orders: Object.fromEntries((fin.orders || []).map((o) => [o.orderId, String(o.available)])) }); setFinAsk({ kind: "receive" }); }} isDisabled={!!receiveWhy} style={btn} data-testid="wo-receive">Receive finished goods</CustomButton>
           </Tooltip>
         )}
         {/* Short by QC's scrap: made up or closed short before it completes (owner 2026-12-26) */}
@@ -423,6 +462,39 @@ export default function WorkOrderDoc() {
         {!["running", "cancelled", "completed", "closed"].includes(wo.status) && !fin?.stop && hasPermission("jobcardgenerate_delete") && <CustomButton designType={3} onClick={() => setCancelAsk(true)} style={btn}>Cancel work order</CustomButton>}
         <CustomButton designType={3} onClick={() => navigate(-1)} style={btn}>Close</CustomButton>
       </ButtonsLayout>
+
+      <ReasonDialog
+        isOpen={finAsk?.kind === "sample"}
+        title={`Make a sample first: ${wo.number}`}
+        prompt="A small work order of the same plan. This job is released once the customer approves the sample."
+        hideReason
+        minLength={0}
+        confirmLabel="Make the sample job"
+        colorScheme="blue"
+        validate={() => (Number.isInteger(Number(mu.pieces)) && Number(mu.pieces) > 0 && Number(mu.pieces) < wo.targetQty ? "" : `1 to ${n(wo.targetQty - 1)} pieces`)}
+        onClose={() => setFinAsk(null)}
+        onConfirm={async () => { const res = await apiClient.post(`/work-order/${id}/sample`, { pieces: Number(mu.pieces) }); setFinAsk(null); navigate(`/admin/work-order/view/${idOf(res.data.made)}`); }}
+      >
+        <FormControl mb={2}><CustomFormLabel>Sample pieces</CustomFormLabel><CustomInput type="number" min={1} value={mu.pieces} onChange={(e) => setMu((x) => ({ ...x, pieces: e.target.value }))} aria-label="Sample pieces" data-testid="wo-sample-pieces" /></FormControl>
+      </ReasonDialog>
+      <ReasonDialog
+        isOpen={finAsk?.kind === "answer"}
+        title={`Customer's answer: ${wo.number}`}
+        placeholder={ans.result === "changes" ? "What the customer wants changed" : "Note (optional)"}
+        minLength={ans.result === "changes" ? 5 : 0}
+        confirmLabel="Save"
+        colorScheme="blue"
+        validate={() => (!ans.result ? "Approved, or changes asked?" : ans.by.trim().length < 2 ? "Who at the customer said so?" : "")}
+        onClose={() => setFinAsk(null)}
+        onConfirm={async (note) => { const res = await apiClient.post(`/work-order/${id}/sample-answer`, { ...ans, note: note || null }); setFinAsk(null); take(res.data); }}
+      >
+        <SimpleGrid columns={3} spacing={2} mb={2}>
+          <FormControl><CustomFormLabel>Answer</CustomFormLabel>
+            <Select size="sm" fontSize="0.8rem" value={ans.result} onChange={(e) => setAns((x) => ({ ...x, result: e.target.value }))} aria-label="Answer" data-testid="wo-answer-result"><option value="">Choose</option><option value="approved">Approved</option><option value="changes">Changes asked</option></Select></FormControl>
+          <FormControl><CustomFormLabel>Who said so</CustomFormLabel><CustomInput value={ans.by} maxLength={120} onChange={(e) => setAns((x) => ({ ...x, by: e.target.value }))} aria-label="Who said so" data-testid="wo-answer-by" /></FormControl>
+          <FormControl><CustomFormLabel>When</CustomFormLabel><CustomInput type="date" value={ans.on} max={dayIn()} onChange={(e) => setAns((x) => ({ ...x, on: e.target.value }))} aria-label="When" /></FormControl>
+        </SimpleGrid>
+      </ReasonDialog>
 
       {/* Finished goods received from its last step: into finished goods for its orders, split by the sheet's UPS */}
       <ReasonDialog
@@ -471,11 +543,15 @@ export default function WorkOrderDoc() {
             const g = qcOf(r)[l.lineNo] || {};
             if (Number(g.accepted || 0) + Number(g.rejected || 0) !== l.quantity) return `Line ${l.lineNo}: accepted and rejected add up to ${l.quantity}`;
             if (Number(g.rejected) > 0 && (g.reason || "").trim().length < 5) return `Line ${l.lineNo}: why are they rejected?`;
+            const points = l.template?.points || [];
+            const empty = points.filter((p) => pointEmpty(p, g.points?.[p.parameter]));
+            if (empty.length) return `Line ${l.lineNo}: mark ${empty.map((p) => p.parameter).join(", ")}`;
+            if (Number(g.accepted) > 0 && points.some((p) => pointFails(p, g.points?.[p.parameter]))) return `Line ${l.lineNo}: a check point failed, nothing can be accepted`;
           }
           return "";
         }}
         onClose={() => setFinAsk(null)}
-        onConfirm={(note) => finish(`receipts/${finAsk.r.id}/final-qc`, { note: note || undefined, lines: finAsk.r.lines.map((l) => ({ lineNo: l.lineNo, accepted: Number(qcOf(finAsk.r)[l.lineNo]?.accepted || 0), rejected: Number(qcOf(finAsk.r)[l.lineNo]?.rejected || 0), reason: qcOf(finAsk.r)[l.lineNo]?.reason || undefined })) }, "Final QC recorded")}
+        onConfirm={(note) => finish(`receipts/${finAsk.r.id}/final-qc`, { note: note || undefined, lines: finAsk.r.lines.map((l) => ({ lineNo: l.lineNo, accepted: Number(qcOf(finAsk.r)[l.lineNo]?.accepted || 0), rejected: Number(qcOf(finAsk.r)[l.lineNo]?.rejected || 0), reason: qcOf(finAsk.r)[l.lineNo]?.reason || undefined, points: Object.entries(qcOf(finAsk.r)[l.lineNo]?.points || {}).map(([parameter, value]) => ({ parameter, value })) })) }, "Final QC recorded")}
       >
         <Table size="sm" mb={2}>
           <Thead><Tr><Th {...th}>Order</Th><Th {...th}>Pieces</Th><Th {...th}>Accepted</Th><Th {...th}>Rejected</Th><Th {...th}>Why rejected</Th></Tr></Thead>
@@ -494,6 +570,25 @@ export default function WorkOrderDoc() {
             })}
           </Tbody>
         </Table>
+        {(finAsk?.kind === "qc" ? finAsk.r.lines : []).filter((l) => l.template).map((l) => {
+          const g = qcOf(finAsk.r)[l.lineNo] || {};
+          const mark = (p, v) => setQcLines((x) => ({ ...x, [finAsk.r.id]: { ...x[finAsk.r.id], [l.lineNo]: { ...g, points: { ...g.points, [p.parameter]: v } } } }));
+          return (
+            <Table size="sm" mb={2} key={l.lineNo} data-testid={`final-points-${l.lineNo}`}>
+              <Thead><Tr><Th {...th}>{`${l.orderNumber || ""} ${l.template.name}`}</Th><Th {...th}>Asks</Th><Th {...th}>Found</Th></Tr></Thead>
+              <Tbody>
+                {l.template.points.map((p) => (
+                  <Tr key={p.parameter}>
+                    <Td {...td}>{p.parameter}</Td><Td {...td}>{asksOf(p)}</Td>
+                    <Td {...td}>{p.numeric
+                      ? <CustomInput type={manySamples(p) ? "text" : "number"} step="any" placeholder={manySamples(p) ? `${p.samples} readings, commas between` : undefined} color={pointFails(p, g.points?.[p.parameter]) ? "red.600" : undefined} value={g.points?.[p.parameter] ?? ""} onChange={(e) => mark(p, e.target.value)} aria-label={`Line ${l.lineNo} ${p.parameter}`} />
+                      : <Select size="sm" fontSize="0.8rem" value={g.points?.[p.parameter] ?? "Pass"} onChange={(e) => mark(p, e.target.value)} aria-label={`Line ${l.lineNo} ${p.parameter}`}><option value="Pass">Pass</option><option value="Fail">Fail</option></Select>}</Td>
+                  </Tr>
+                ))}
+              </Tbody>
+            </Table>
+          );
+        })}
       </ReasonDialog>
 
       <ReasonDialog

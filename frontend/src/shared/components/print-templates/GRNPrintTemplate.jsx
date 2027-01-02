@@ -13,6 +13,12 @@ import {
 } from "@chakra-ui/react";
 import BasePrintTemplate from "./BasePrintTemplate";
 import { formatDateForDisplay } from "../../../utils/dateHelpers";
+import { acceptedSheets, isPaperLine } from "../../../modules/inventory/pallets/sheets";
+
+/** Paper as it was counted, in sheets, whatever unit it was bought in (owner 2027-01-01) */
+const inCountedUnit = (l) => (!isPaperLine(l) || !Number.isFinite(Number(l.countedSheets)) ? l : {
+  ...l, unit: l.stockUom, orderedQty: l.orderedStockQty ?? l.orderedQty, receivedQty: l.countedSheets, acceptedQty: l.acceptedStockQty === null ? 0 : acceptedSheets(l), rejectedQty: l.rejectedStockQty ?? 0,
+});
 
 /**
  * Goods Receipt Note Print Template
@@ -131,7 +137,7 @@ const GRNPrintTemplate = ({ data }) => {
           </Tr>
         </Thead>
         <Tbody>
-          {data?.items?.map((item, idx) => (
+          {(data?.items || []).map(inCountedUnit).map((item, idx) => (
             <Tr key={idx}>
               <Td borderColor="gray.300" fontSize="xs" py={1}>
                 {idx + 1}

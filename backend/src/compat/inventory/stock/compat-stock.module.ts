@@ -6,6 +6,7 @@ import { CompatPlanningPoliciesController } from './compat-planning-policies.con
 import { CompatStoragePoliciesController } from './compat-storage-policies.controller';
 import { CompatSystemSettingsController } from './compat-system-settings.controller';
 import { Module } from '@nestjs/common';
+import { InventoryDeskModule } from '../../../modules/inventory-desk/inventory-desk.module';
 import { CompatInventoryDashboardController } from './compat-dashboard.controller';
 import { StockModule } from '../../../modules/stock/stock.module';
 import { PurchasingModule } from '../../../modules/purchasing/purchasing.module';
@@ -24,6 +25,7 @@ import { LineStockService } from './line-stock.service';
 import { CompatLocationsController, CompatStockController } from './compat-stock.controller';
 import { StockViewService } from './stock-view.service';
 import { CompatQualityHoldsController } from './compat-quality-holds.controller';
+import { CompatStockReservationsController } from './compat-stock-reservations.controller';
 
 /**
  * Phase S2, stock: the current screens' inventory paths (see ../compat-inventory.module.ts) for stock, the ledger
@@ -31,7 +33,7 @@ import { CompatQualityHoldsController } from './compat-quality-holds.controller'
  * forms read and the stock reports; stock transfers and material issue slips (S5b) on the platform's own documents. StockReportsService and BatchTraceService (the reports module's, stateless) are provided here too.
  */
 @Module({
-  imports: [StockModule, PurchasingModule, ReceivingModule, MastersModule],
+  imports: [StockModule, PurchasingModule, ReceivingModule, MastersModule, InventoryDeskModule],
   controllers: [
     CompatStockController, CompatLocationsController, CompatOrganisationController, CompatShiftsController, CompatReasonsController, CompatProcessTypesController, CompatNumberSeriesController, CompatFloorPeopleController, CompatOperationStandardsController, CompatApprovalRulesController, CompatRoutingsController, CompatReorderController, CompatPlanningPoliciesController, CompatStoragePoliciesController, CompatAdjustmentsController, CompatCancelledAdjustmentsController,
     CompatStockActivityController, CompatStockTransfersController, CompatMaterialIssueController, CompatInventorySettingsController, CompatInventoryReportsController,
@@ -43,6 +45,8 @@ import { CompatQualityHoldsController } from './compat-quality-holds.controller'
     CompatStockEntryTypesController, CompatStockEntriesController,
     // Quality Holds of a material lot (owner 2026-12-21, plan.txt step 25)
     CompatQualityHoldsController,
+    // Stock Reservations: the holds line by line, with their last day (0369)
+    CompatStockReservationsController,
   ],
   providers: [StockViewService, StockReportsService, BatchTraceService, LineStockService],
 })

@@ -80,7 +80,7 @@ describe('return lines', () => {
   test('review: never more than still to decide; retest only when allowed; something to do', () => {
     const lines = [{ id: 'r1', lineNo: 1, decidable: 300, uom: 'Sheets', decimals: 0 }];
     const opts = { retestAllowed: false, retestRefusal: 'sent already' };
-    expect(checkReview(lines, [{ lineId: 'r1', keep: 100, scrap: 50 }], opts).get('r1')).toEqual({ keep: 100, retest: 0, scrap: 50 });
+    expect(checkReview(lines, [{ lineId: 'r1', keep: 100, scrap: 50 }], opts).get('r1')).toEqual({ keep: 100, retest: 0, scrap: 50, discount: 0 });
     expect(() => checkReview(lines, [{ lineId: 'r1', keep: 250, scrap: 100 }], opts)).toThrow('Line 1: 350 Sheets is more than the 300 Sheets still to decide');
     expect(() => checkReview(lines, [{ lineId: 'r1', retest: 10 }], opts)).toThrow('sent already');
     expect(() => checkReview(lines, [{ lineId: 'r1', keep: 0 }], opts)).toThrow('Give a quantity to keep, retest or scrap on at least one line');

@@ -40,6 +40,8 @@ import React, { useMemo } from "react";
 import { FaSignOutAlt, FaUser, FaBell } from "react-icons/fa";
 import CustomAlertDialog from "../CustomAlertDialog";
 import WhatsAppConnect from "../WhatsAppConnect";
+import ScanBox from "../ScanBox";
+import MovesWaiting from "../../../shared/scan/MovesWaiting";
 import { useUser } from "../../context/UserContext";
 import { useNotifications } from "../../context/NotificationContext";
 import { useBreadCumb } from "../../context/BreadcumbContext";
@@ -330,6 +332,8 @@ export default function Breadcumb() {
         display={{ base: "inline-flex", md: "none" }}
         ml="auto"
       />
+      {user && <MovesWaiting />}
+      {user && <ScanBox />}
       <HStack spacing={{ base: 2, md: 4 }}>
         {/* WhatsApp Web (QR): shown only when the server is set to it, to a user who may change settings */}
         {user && <WhatsAppConnect />}
@@ -428,7 +432,8 @@ export default function Breadcumb() {
                 fontSize="13px"
                 lineHeight={0}
                 color="#4C585B"
-                display={{ base: "flex" }}
+                // On a phone the photo alone: the bar has to hold Search, Scan and the bell at 390 px
+                display={{ base: "none", sm: "flex" }}
               >
                Hello,&nbsp;
                 <Box as="span" fontWeight="bold">

@@ -6,7 +6,7 @@ import { roundTo } from '../../common/numbers';
 import { beforeCommit, Ctx, txState } from '../../db/db.service';
 import { changeLog } from '../../db/schema';
 import { allocate } from './domain/mr-rules';
-import { JOB_DEMAND, ReservationService, USABLE_KINDS } from './reservation.service';
+import { HOLDABLE_KINDS, JOB_DEMAND, ReservationService } from './reservation.service';
 
 /**
  * Why what a line holds changed:
@@ -236,7 +236,7 @@ export class HoldHistoryService {
     const freed = `Freed ${n(b.held)} ${of}: the line no longer holds stock`;
     switch (c.kind) {
       case 'approved':
-        return a.holding && a.need > 0 ? held : freed;
+        return a.holding && a.need > 0 ? held : b.held > 0 ? freed : `Nothing of ${l.item} is held: this line needs none`;
       case 'demand':
         // A job's demand made and approved with it (the review off): held from now; a line it asks no more: freed
         return !b.holding && a.holding ? held : !a.holding ? freed : generic();
@@ -272,7 +272,7 @@ export class HoldHistoryService {
       join companies c on c.id = b.company_id
       join stock_batches sb on sb.company_id = b.company_id and sb.item_id = b.item_id and sb.batch = b.batch
       join stock_batches r on r.id = coalesce(sb.parent_id, sb.id)
-      where ${itemIds ? sql`b.item_id in ${itemIds} and` : sql``} b.stock_type = 'unrestricted' and b.special_stock = '' and l.kind in ${USABLE_KINDS} and b.quantity > 0
+      where ${itemIds ? sql`b.item_id in ${itemIds} and` : sql``} b.stock_type = 'unrestricted' and b.special_stock = '' and l.kind in ${HOLDABLE_KINDS} and b.quantity > 0
         and r.status = 'usable' and r.expiry_date < (now() at time zone c.time_zone)::date and r.hold_expiry_noted is distinct from r.expiry_date
       group by 1, 2, 3, 4, 5 order by 1, 2, 4`);
     if (!res.rows.length) return 0;
@@ -337,7 +337,7 @@ export class HoldHistoryService {
       from stock_balances b join storage_locations l on l.id = b.storage_location_id join companies c on c.id = b.company_id
       join stock_batches sb on sb.company_id = b.company_id and sb.item_id = b.item_id and sb.batch = b.batch
       join stock_batches r on r.id = coalesce(sb.parent_id, sb.id)
-      where b.item_id in ${items} and b.plant_id = ${plantId} and b.stock_type = 'unrestricted' and b.special_stock = '' and l.kind in ${USABLE_KINDS} and b.quantity > 0
+      where b.item_id in ${items} and b.plant_id = ${plantId} and b.stock_type = 'unrestricted' and b.special_stock = '' and l.kind in ${HOLDABLE_KINDS} and b.quantity > 0
         and r.status = 'usable' and r.expiry_date < (now() at time zone c.time_zone)::date and r.hold_expiry_noted is distinct from r.expiry_date
       order by 1, 2`);
     for (const r of pending.rows) add(r.item_id, `batch ${r.batch} expired on ${dayWords(r.expiry)}`);

@@ -61,6 +61,7 @@ import CustomSelect from "../../../shared/components/forms/CustomSelect";
 import CustomButton from "../../../shared/components/forms/CustomButton";
 import { PrintButton } from "../../../shared/components/PrintButton";
 import DateInputField from "../../../components/forms/DateInputField";
+import { fromSheets, isPaperLine, n, sheetRate, toSheets } from "../pallets/sheets";
 
 // Reusable Card Section Component
 const CardSection = ({ title, children, bg = "white" }) => (
@@ -90,21 +91,6 @@ const InfoBox = ({ label, value, color }) => (
   </Box>
 );
 
-/**
- * Paper bought in another unit than its sheets (Kg, Ream): its sheets may be counted at receipt (catch weight, owner
- * 2026-11-03). The weight gives the expected sheets by the PO's conversion; the count, when given, is what stock takes
- */
-const countable = (item) => item.itemType === "paper" && !!item.stockUom && item.unit !== item.stockUom;
-const expectedSheetsOf = (item) => Math.round((parseFloat(item.receivedQuantity) || 0) * (Number(item.conversionFactor) || 1));
-const countHint = (item) => {
-  const expected = expectedSheetsOf(item);
-  const counted = parseFloat(item.countedStockQty);
-  if (!(counted > 0)) return `expected ${expected.toLocaleString("en-IN")}`;
-  const diff = counted - expected;
-  const pct = expected > 0 ? Math.round((diff / expected) * 1000) / 10 : 0;
-  return `expected ${expected.toLocaleString("en-IN")} (${diff > 0 ? "+" : ""}${diff.toLocaleString("en-IN")}, ${diff > 0 ? "+" : ""}${pct}%)`;
-};
-
 // How much of a PO line this receipt may still take: ordered (less what was closed short) × (1 + over-receipt
 // tolerance %) in all, less what was received before. The same figure while typing and on save, and the one the
 // server checks against (setting over_receipt_tolerance_percent). Less what other GRNs not checked yet (a draft, at
@@ -117,6 +103,8 @@ const maxReceivableOf = (item, tolerancePercent) => {
   const allowedInAll = Math.round(expected * (1 + (Number(tolerancePercent) || 0) / 100) * 1e6) / 1e6;
   return Math.max(0, Math.round((allowedInAll - previousReceived - inOtherGrns) * 1e6) / 1e6);
 };
+// Rows of one PO line stand together: its pallets
+const samePoLine = (a, b) => !!a && !!b && a.poItem === b.poItem && (a.poItemId || "") === (b.poItemId || "") && (a.poNumber || "") === (b.poNumber || "");
 // A line's date as sent to the server ("" = not given)
 const dateOrNull = (value) => (value ? new Date(value).toISOString() : null);
 
@@ -187,7 +175,7 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
   // GRNs of the chosen PO not checked yet (a draft, at QC): they hold part of it, so only the rest is offered here
   const openGrnsOfPo = (selectedPO?.grns || []).filter((g) => ["draft", "pending_qc", "qc_passed", "qc_failed"].includes(g.grnStatus));
   const heldText = (selectedPO?.items || []).filter((l) => (l.inOpenGrnsQty || 0) > 0)
-    .map((l) => `${Number(l.inOpenGrnsQty).toLocaleString("en-IN")} ${l.unit || ""} of ${l.itemName}`).join(", ");
+    .map((l) => `${isPaperLine(l) ? `${n(toSheets(l, l.inOpenGrnsQty))} ${l.stockUom}` : `${Number(l.inOpenGrnsQty).toLocaleString("en-IN")} ${l.unit || ""}`} of ${l.itemName}`).join(", ");
   const [grnData, setGrnData] = useState(null);
   // Form as loaded (unsaved-changes check before an earlier step is opened)
   const [snapshot, setSnapshot] = useState(null);
@@ -280,10 +268,13 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
         acceptedQuantity: { transform: (val, item) => val ?? item?.acceptedQty ?? 0 },
         rejectedQuantity: { transform: (val, item) => val ?? item?.rejectedQty ?? 0 },
         challanQuantity: { transform: (val, item) => val ?? item?.challanQty ?? "" },
-        // Paper bought by the Kg, its sheets counted (catch weight): the stock unit, the PO's factor, the count
+        // Paper, a row a pallet: the sheets counted, and the challan's sheets on the first row of its PO line
         stockUom: { transform: (val, item) => val ?? item?.stockUom ?? "" },
         conversionFactor: { transform: (val, item) => val ?? item?.conversionFactor ?? 1 },
-        countedStockQty: { transform: (val, item) => val ?? item?.countedStockQty ?? "" },
+        poItemId: { transform: (val) => val || null },
+        sheets: { transform: (val, item) => val ?? item?.countedSheets ?? "" },
+        challanSheets: { transform: (val) => val ?? "" },
+        orderedSheets: { transform: (val, item) => val ?? item?.orderedStockQty ?? 0 },
         varianceCode: { transform: (val, item) => val ?? item?.varianceReason?.code ?? "" },
         rejectionReason: { default: "" },
         rejectionReasonCode: { default: "" },
@@ -399,7 +390,9 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
       unit: item.unit || "Pcs",
       stockUom: item.stockUom || "",
       conversionFactor: item.conversionFactor || 1,
-      countedStockQty: "",
+      sheets: item.itemType === "paper" && item.stockUom ? toSheets(item, pendingQty) : "",
+      challanSheets: "",
+      orderedSheets: toSheets(item, orderedQty),
       rate: unitRate,
       orderedQuantity: orderedQty,
       previousReceivedQuantity: previousReceivedQty,
@@ -497,7 +490,7 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
         challanNumber: pick("challanNumber"), challanDate: ge.challanDate ? String(ge.challanDate).slice(0, 10) : prev.challanDate,
         supplierInvoiceNo: pick("supplierInvoiceNo"), supplierInvoiceDate: ge.supplierInvoiceDate ? String(ge.supplierInvoiceDate).slice(0, 10) : prev.supplierInvoiceDate,
         numberOfPackages: pick("numberOfPackages"),
-        items: prev.items.map((it) => (challan.has(String(it.poItemId)) ? { ...it, challanQuantity: challan.get(String(it.poItemId)) } : it)),
+        items: prev.items.map((it) => (challan.has(String(it.poItemId)) ? { ...it, challanQuantity: fromSheets(it, challan.get(String(it.poItemId))), ...(isPaperLine(it) && !it.extraPallet ? { challanSheets: challan.get(String(it.poItemId)) } : {}) } : it)),
       };
     });
   };
@@ -530,6 +523,15 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
 
         // Clone the item to avoid mutation
         let updatedItem = { ...item };
+
+        // Paper: the sheets counted; the PO's Kg follows them
+        if (field === "sheets") {
+          updatedItem.sheets = value === "" ? "" : Math.max(0, Math.floor(parseFloat(value) || 0));
+          updatedItem.receivedQuantity = fromSheets(updatedItem, updatedItem.sheets);
+          updatedItem.acceptedQuantity = updatedItem.receivedQuantity;
+          updatedItem.amount = Math.round(updatedItem.receivedQuantity * (parseFloat(updatedItem.rate) || 0) * 100) / 100;
+          return updatedItem;
+        }
 
         // Validate received quantity does not exceed ordered quantity
         if (field === "receivedQuantity") {
@@ -572,6 +574,16 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
       return { ...prev, items: updatedItems };
     });
   };
+
+  // Paper comes on pallets: each is a row of its own, counted by itself, and becomes its own batch with its label
+  const addPallet = (index) => setFormData((prev) => {
+    const row = prev.items[index];
+    let last = index;
+    while (samePoLine(prev.items[last + 1], row)) last += 1;
+    const pallet = { ...row, extraPallet: true, sheets: "", challanSheets: "", challanQuantity: "", receivedQuantity: 0, acceptedQuantity: 0, amount: 0, batchNumber: "" };
+    return { ...prev, items: [...prev.items.slice(0, last + 1), pallet, ...prev.items.slice(last + 1)] };
+  });
+  const dropPallet = (index) => setFormData((prev) => ({ ...prev, items: prev.items.filter((_, i) => i !== index) }));
 
   // Quick fill: "Accept all" / "Reject all" put the numbers in the same way as typing them; the line status
   // always follows the quantities. Replacing a partial rejection already
@@ -637,7 +649,7 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
       gateEntry: data.gateEntry || null,
       dcChallan: data.dcChallan || null,
       // Only lines that arrived in this delivery (0 = not received now; the backend refuses 0)
-      items: data.items.filter((item) => (parseFloat(item.receivedQuantity) || 0) > 0).map((item) => ({
+      items: data.items.filter((item) => (parseFloat(item.receivedQuantity) || 0) > 0 || (isPaperLine(item) && Number(item.challanSheets) > 0)).map((item) => ({
         poItemIndex: item.poItem ?? item.poItemIndex,
         // Its PO line by id (lines of several POs: the index alone is not enough)
         poItemId: item.poItemId || null,
@@ -654,8 +666,8 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
         rejectedQty: parseFloat(item.rejectedQuantity) || 0,
         // Challan vs counted (#35): a difference carries its reason
         challanQty: item.challanQuantity === "" || item.challanQuantity === undefined || item.challanQuantity === null ? null : parseFloat(item.challanQuantity),
-        // Sheets counted (paper bought by the Kg): optional; none, the weight's figure stands
-        countedStockQty: countable(item) && item.countedStockQty !== "" && item.countedStockQty !== undefined && item.countedStockQty !== null ? parseFloat(item.countedStockQty) : null,
+        // Paper in sheets: the server works out the PO's Kg and why the challan differs
+        ...(isPaperLine(item) ? { inSheets: true, countedSheets: item.sheets === "" ? 0 : Number(item.sheets), challanSheets: item.challanSheets === "" || item.challanSheets === null ? null : Number(item.challanSheets) } : {}),
         varianceReason: item.varianceCode ? { code: item.varianceCode, text: item.varianceText || null } : null,
         rejectionReason: item.rejectionReason || null,
         rejectionReasonCode: item.rejectionReasonCode || null,
@@ -1135,8 +1147,6 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
                       <Th fontSize="xs" py={1} isNumeric>Ordered</Th>
                       <Th fontSize="xs" py={1} isNumeric>Challan</Th>
                       <Th fontSize="xs" py={1} isNumeric>Received</Th>
-                      {/* Paper bought by the Kg or Ream: the sheets counted (optional; owner 2026-11-03) */}
-                      <Th fontSize="xs" py={1} isNumeric>Sheets counted</Th>
                       <Th fontSize="xs" py={1} isNumeric>Rate</Th>
                       <Th fontSize="xs" py={1} isNumeric>Amount</Th>
                       <Th fontSize="xs" py={1}>Batch</Th>
@@ -1148,22 +1158,46 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
                   <Tbody>
                     {formData.items.length === 0 ? (
                       <Tr>
-                        <Td colSpan={11} textAlign="center" py={8} color="gray.500">
+                        <Td colSpan={10} textAlign="center" py={8} color="gray.500">
                           Select a Purchase Order to load items
                         </Td>
                       </Tr>
                     ) : (
-                      formData.items.map((item, index) => (
+                      formData.items.map((item, index) => {
+                        const paper = isPaperLine(item);
+                        const mine = paper ? formData.items.filter((x) => samePoLine(x, item)) : [];
+                        const first = !paper || !samePoLine(formData.items[index - 1], item);
+                        return (
                         <Tr key={index}>
                           <Td>
                             <Text fontWeight="medium" fontSize="sm">{item.itemName}</Text>
-                            <Text fontSize="xs" color="gray.500">{item.itemType}{formData.purchaseOrders?.length > 0 && item.poNumber ? ` · ${item.poNumber}` : ""}</Text>
+                            <Text fontSize="xs" color="gray.500">{item.itemType}{formData.purchaseOrders?.length > 0 && item.poNumber ? ` · ${item.poNumber}` : ""}{mine.length > 1 ? ` · pallet ${mine.indexOf(item) + 1}` : ""}</Text>
+                            {paper && !readOnly && (
+                              <HStack spacing={3} mt={1}>
+                                {first && <Button variant="link" size="xs" colorScheme="blue" onClick={() => addPallet(index)} data-testid="grn-add-pallet">Add pallet</Button>}
+                                {!first && <Button variant="link" size="xs" colorScheme="red" onClick={() => dropPallet(index)}>Remove</Button>}
+                              </HStack>
+                            )}
                           </Td>
-                          <Td>{item.unit}</Td>
-                          <Td isNumeric>{item.orderedQuantity}</Td>
+                          <Td>{paper ? item.stockUom : item.unit}</Td>
+                          <Td isNumeric>
+                            {!paper ? item.orderedQuantity : first ? n(item.orderedSheets) : ""}
+                          </Td>
                           <Td isNumeric>
                             {/* What the supplier's challan says (#35); a difference from the count needs a reason */}
-                            {readOnly ? (item.challanQuantity ?? "—") : (
+                            {paper && (readOnly || !first ? (first && item.challanSheets !== "" ? n(item.challanSheets) : "") : (
+                              <Input
+                                type="number"
+                                w="80px"
+                                min={0}
+                                aria-label={`Challan sheets ${item.itemName}`}
+                                value={item.challanSheets ?? ""}
+                                placeholder="—"
+                                onChange={(e) => handleItemChange(index, "challanSheets", e.target.value)}
+                                style={{ height: "1.5rem", fontSize: "0.75rem" }}
+                              />
+                            ))}
+                            {!paper && (readOnly ? (item.challanQuantity ?? "—") : (
                               <Input
                                 type="number"
                                 w="70px"
@@ -1173,8 +1207,8 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
                                 onChange={(e) => handleItemChange(index, "challanQuantity", e.target.value)}
                                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
                               />
-                            )}
-                            {!readOnly && item.challanQuantity !== "" && item.challanQuantity !== undefined && item.challanQuantity !== null && Number(item.challanQuantity) !== Number(item.receivedQuantity) && (
+                            ))}
+                            {!paper && !readOnly && item.challanQuantity !== "" && item.challanQuantity !== undefined && item.challanQuantity !== null && Number(item.challanQuantity) !== Number(item.receivedQuantity) && (
                               <select
                                 style={{ fontSize: "0.65rem", marginTop: 2, maxWidth: 110, borderColor: item.varianceCode ? undefined : "#e53e3e" }}
                                 value={item.varianceCode || ""}
@@ -1188,7 +1222,19 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
                             )}
                           </Td>
                           <Td isNumeric>
-                            {readOnly ? item.receivedQuantity : (
+                            {paper && (readOnly ? n(item.sheets) : (
+                              <Input
+                                type="number"
+                                w="80px"
+                                min={0}
+                                aria-label={`Sheets counted ${item.itemName}${mine.length > 1 ? ` pallet ${mine.indexOf(item) + 1}` : ""}`}
+                                value={item.sheets ?? ""}
+                                onChange={(e) => handleItemChange(index, "sheets", e.target.value)}
+                                style={{ height: "1.5rem", fontSize: "0.75rem" }}
+                              />
+                            ))}
+                            {first && mine.length > 1 && <Text fontSize="10px" color="gray.500" whiteSpace="nowrap" data-testid="grn-pallet-total">{n(mine.reduce((t, x) => t + (Number(x.sheets) || 0), 0))} in all</Text>}
+                            {!paper && (readOnly ? item.receivedQuantity : (
                               <Input
                                 type="number"
                                 w="70px"
@@ -1198,28 +1244,9 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
                                 onChange={(e) => handleItemChange(index, "receivedQuantity", e.target.value)}
                                 style={{ height: "1.5rem", fontSize: "0.75rem" }}
                               />
-                            )}
+                            ))}
                           </Td>
-                          <Td isNumeric>
-                            {countable(item) ? (
-                              <>
-                                {readOnly ? (item.countedStockQty === "" || item.countedStockQty === null ? "—" : item.countedStockQty) : (
-                                  <Input
-                                    type="number"
-                                    w="80px"
-                                    min={0}
-                                    aria-label={`Sheets counted ${item.itemName || `line ${index + 1}`}`}
-                                    value={item.countedStockQty ?? ""}
-                                    placeholder="—"
-                                    onChange={(e) => handleItemChange(index, "countedStockQty", e.target.value)}
-                                    style={{ height: "1.5rem", fontSize: "0.75rem" }}
-                                  />
-                                )}
-                                <Text fontSize="10px" color="gray.500" whiteSpace="nowrap">{countHint(item)}</Text>
-                              </>
-                            ) : "—"}
-                          </Td>
-                          <Td isNumeric>₹{(item.rate || 0).toLocaleString()}</Td>
+                          <Td isNumeric whiteSpace="nowrap">₹{(sheetRate(item) || 0).toLocaleString()}</Td>
                           <Td isNumeric fontWeight="medium">₹{(item.amount || 0).toLocaleString()}</Td>
                           <Td>
                             {readOnly ? (item.batchNumber || "-") : (
@@ -1272,18 +1299,19 @@ export default function GoodsReceiptNoteForm({ id: propId, isReadOnly, onClose, 
                             )}
                           </Td>
                         </Tr>
-                      ))
+                        );
+                      })
                     )}
                   </Tbody>
                 </Table>
               </TableContainer>
               {/* Over-receipt (report 2026-12-01 item 20): a line above what is still due says why; beyond the
                   allowance it goes only for whoever holds the over-receipt right */}
-              {!readOnly && (mayOverReceive || formData.items.some((it) => (parseFloat(it.receivedQuantity) || 0) > maxReceivableOf(it, 0) + 1e-9)) && (
+              {!readOnly && (mayOverReceive || formData.items.some((it) => !isPaperLine(it) && (parseFloat(it.receivedQuantity) || 0) > maxReceivableOf(it, 0) + 1e-9)) && (
                 <FormControl mt={3} maxW="640px" data-testid="grn-over-receipt">
                   <CustomFormLabel>Over-receipt reason</CustomFormLabel>
                   <CustomInput
-                    placeholder="Why more than the PO line still has due is received (e.g. the reel came heavier)"
+                    placeholder="Why more than the PO line still has due is received (e.g. the vendor sent a full bundle)"
                     value={formData.overReceiptReason || ""}
                     onChange={(e) => setFormData((prev) => ({ ...prev, overReceiptReason: e.target.value }))}
                     style={{ height: "1.5rem", fontSize: "0.75rem" }}

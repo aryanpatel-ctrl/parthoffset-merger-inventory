@@ -39,7 +39,7 @@ const placesSql = (plantId: string) => {
  * so not there to ask again (a second Ask the store, or a job's Floor supply after a top-up, never asks for it twice)
  */
 const ASKED_OUT = (a: 'pol' | 'pl') => sql.raw(`coalesce((select sum(tl.quantity) from stock_transfers t join documents d on d.id = t.id join stock_transfer_lines tl on tl.transfer_id = t.id
-          where tl.storage_location_id = ${a}.source_id and tl.item_id = ${a}.item_id and d.status = 'draft'), 0)`);
+          where tl.storage_location_id = ${a}.source_id and tl.item_id = ${a}.item_id and d.status = 'draft' and t.sent_at is null), 0)`);
 
 /** What the postings of one transaction moved on the floor, topped up once just before it commits */
 interface Pending { ctx: Ctx; plants: Map<string, Set<string>> }
@@ -91,7 +91,7 @@ export class FloorTopUpService {
       )
       select pol.item_id, pol.item_name, pol.uom, pol.floor_id, fl.name as floor_name, pol.source_id, sl.name as source_name, pol.floor_min, pol.floor_max,
         coalesce((select sum(b.quantity) from stock_balances b where b.item_id = pol.item_id and b.storage_location_id = pol.floor_id and b.stock_type = 'unrestricted' and b.special_stock = ''), 0) as on_floor,
-        coalesce((select sum(tl.quantity) from stock_transfers t join documents d on d.id = t.id join stock_transfer_lines tl on tl.transfer_id = t.id
+        coalesce((select sum(tl.quantity - tl.received_quantity - tl.returned_quantity - tl.lost_quantity) from stock_transfers t join documents d on d.id = t.id join stock_transfer_lines tl on tl.transfer_id = t.id
           where t.to_location_id = pol.floor_id and tl.item_id = pol.item_id and d.status = 'draft'), 0) as coming,
         coalesce((select sum(b.quantity) from stock_balances b where b.item_id = pol.item_id and b.storage_location_id = pol.source_id and b.stock_type = 'unrestricted' and b.special_stock = ''), 0)
           - ${ASKED_OUT('pol')} as in_source
@@ -132,7 +132,7 @@ export class FloorTopUpService {
       // An open top-up draft from that store to that floor takes the new lines: the store keeper sees one request
       const [open] = await ctx.tx.execute<{ id: string }>(sql`
         select t.id from stock_transfers t join documents d on d.id = t.id
-        where t.from_location_id = ${source} and t.to_location_id = ${floor} and d.status = 'draft' and t.reason like 'Floor top-up:%'
+        where t.from_location_id = ${source} and t.to_location_id = ${floor} and d.status = 'draft' and t.sent_at is null and t.reason like 'Floor top-up:%'
         order by d.created_at desc limit 1`).then((r) => r.rows);
       if (open) {
         const had = await this.transfers.get(ctx, open.id);
@@ -162,7 +162,7 @@ export class FloorTopUpService {
     // draft transfers already take of the lot
     const lots = await ctx.tx.execute<{ batch: string; q: string }>(sql`
       select b.batch, b.quantity - coalesce((select sum(tl.quantity) from stock_transfers t join documents d on d.id = t.id join stock_transfer_lines tl on tl.transfer_id = t.id
-          where tl.storage_location_id = b.storage_location_id and tl.item_id = b.item_id and tl.batch = b.batch and tl.stock_type = 'unrestricted' and d.status = 'draft'), 0) as q
+          where tl.storage_location_id = b.storage_location_id and tl.item_id = b.item_id and tl.batch = b.batch and tl.stock_type = 'unrestricted' and d.status = 'draft' and t.sent_at is null), 0) as q
       from stock_balances b ${BATCH_ROOT_JOIN}
       where b.item_id = ${itemId} and b.storage_location_id = ${sourceId} and b.stock_type = 'unrestricted' and b.special_stock = '' and b.quantity > 0
         and ${BATCH_USABLE}
@@ -195,7 +195,7 @@ export class FloorTopUpService {
         coalesce((select sum(b.quantity) from stock_balances b where b.item_id = pl.item_id and b.storage_location_id = pl.floor_id and b.stock_type = 'unrestricted' and b.special_stock = ''), 0) as on_floor,
         coalesce((select sum(b.quantity) from stock_balances b where b.item_id = pl.item_id and b.storage_location_id = pl.source_id and b.stock_type = 'unrestricted' and b.special_stock = ''), 0)
           - ${ASKED_OUT('pl')} as in_store,
-        coalesce((select sum(tl.quantity) from stock_transfers t join documents d on d.id = t.id join stock_transfer_lines tl on tl.transfer_id = t.id
+        coalesce((select sum(tl.quantity - tl.received_quantity - tl.returned_quantity - tl.lost_quantity) from stock_transfers t join documents d on d.id = t.id join stock_transfer_lines tl on tl.transfer_id = t.id
           where t.to_location_id = pl.floor_id and tl.item_id = pl.item_id and d.status = 'draft'), 0) as coming
       from places pl left join storage_locations fl on fl.id = pl.floor_id left join storage_locations sl on sl.id = pl.source_id`);
     for (const r of res.rows) {
@@ -240,7 +240,7 @@ export class FloorTopUpService {
       const reason = `Floor supply: ${label}`;
       const [open] = (await ctx.tx.execute<{ id: string }>(sql`
         select t.id from stock_transfers t join documents d on d.id = t.id
-        where t.from_location_id = ${g.sourceId} and t.to_location_id = ${g.floorId} and d.status = 'draft' and t.reason = ${reason}
+        where t.from_location_id = ${g.sourceId} and t.to_location_id = ${g.floorId} and d.status = 'draft' and t.sent_at is null and t.reason = ${reason}
         order by d.created_at desc limit 1`)).rows;
       if (open) {
         const had = await this.transfers.get(ctx, open.id);

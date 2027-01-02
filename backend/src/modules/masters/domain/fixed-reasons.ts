@@ -18,9 +18,9 @@ export const FIXED_REASON_KINDS: Partial<Record<ReasonKind, FixedReasonKind>> = 
   qc_status: { codes: ['pending', 'passed', 'partial', 'failed'], offered: false },
   // An issue slip: everything asked was issued, or part of it (compat works it out)
   issue_type: { codes: ['full', 'partial'], offered: false },
-  // The platform's one purchase return and debit note: goods rejected at the quality check
+  // The platform's one purchase return, goods rejected at the quality check; a debit note for them, or the discount on what was kept
   return_type: { codes: ['rejection'], offered: false },
-  debit_note_type: { codes: ['rejection'], offered: false },
+  debit_note_type: { codes: ['rejection', 'discount'], offered: false },
 };
 
 export const fixedReasonKindOf = (kind: string): FixedReasonKind | null => FIXED_REASON_KINDS[kind as ReasonKind] ?? null;

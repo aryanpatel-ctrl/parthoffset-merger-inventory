@@ -9,6 +9,7 @@ import { formatDate } from "../../../shared/doc/format.js";
 import ErpDialog from "../../../shared/erp/ErpDialog";
 import { StatusBadge, StatusTabs } from "../../../shared/list/StatusParts";
 import { Field } from "./Vehicles";
+import { dayIn } from "../../../utils/companyTime";
 
 /** ERPNext's Driver Status */
 const TABS = {
@@ -40,7 +41,7 @@ export default function Drivers() {
   const [transporters, setTransporters] = useState([]);
   useEffect(() => { if (form && !transporters.length) apiClient.get("/driver/transporters").then((res) => setTransporters(res.data || [])).catch(() => {}); }, [form, transporters.length]);
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
-  const today = new Date().toISOString().slice(0, 10);
+  const today = dayIn();
   const save = async () => {
     const body = Object.fromEntries(FIELDS.map(([k]) => [k, form[k] === "" ? null : form[k]]));
     const done = await act(() => (form._id ? apiClient.put(`/driver/${form._id}`, body) : apiClient.post("/driver", body)), { title: "Saved", message: `Driver ${form.fullName} saved` }, "Not saved");

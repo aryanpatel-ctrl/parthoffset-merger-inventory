@@ -26,7 +26,7 @@ const item = (over: Partial<ItemRecord> = {}): ItemRecord => ({
   id: SUP, tenantId: USER, code: 'PAP00001', itemType: 'paper', name: 'Art Card - 300 GSM - ITC', description: null, stockUom: 'Sheets', hsnCode: '4810',
   gstRate: 12, taxes: [], rate: '8.5000', rateUom: 'Sheets', shelfLifeDays: null, stockSection: 'store',
   attributes: { quality: 'Art Card', gsm: 300, mill: 'ITC', widthIn: 23, lengthIn: 36, isStandardPaper: true }, paperTypeId: null, status: 1, createdBy: USER,
-  hasVariants: false, variantOf: null, qualityValueId: null, millValueId: null, itemGroupId: null, purchaseUom: null, overDeliveryReceiptAllowance: null,
+  hasVariants: false, variantOf: null, qualityValueId: null, millValueId: null, itemGroupId: null, purchaseUom: null, overDeliveryReceiptAllowance: null, ownerClientId: null, scrapOwner: null, systemKey: null,
   createdAt: AT, updatedAt: AT, purchaseUoms: [{ uom: 'Ream', factor: 500 }], stockLevel: { reorderLevel: 50, reorderQty: 100 }, ...over,
 });
 

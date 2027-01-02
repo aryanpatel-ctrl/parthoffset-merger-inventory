@@ -75,6 +75,10 @@ describe('an operation\'s release checklist (PDF page 8; owner 2026-12-24: opera
       'artwork: Not approved now: A-1 (correction)', 'calculation: Not worked out: Glue', 'material: Board: Part reserved', 'holds: On hold: OR-7']);
     expect(blocking(facts({ tools: [{ kind: 'printing_plate', label: 'Printing Plate', says: 'PS-9: With the vendor', ready: false }] }))).toEqual(['tools: Not ready: Printing Plate (PS-9: With the vendor)']);
     expect(blocking(facts({ toolsAtRelease: ['printing_plate', 'die_drawing'] }))).toEqual(['tools: Not ready: Die Drawing (PS-1: With the vendor)']);
+    // A cancelled order: one of several only says so; every one cancelled keeps the release back
+    expect(blocking(facts({ cancelledOrders: ['OR-7'] }))).toEqual([]);
+    expect(releaseChecks(facts({ cancelledOrders: ['OR-7'] })).find((c) => c.key === 'holds')).toMatchObject({ ok: false, blocks: false, says: 'Cancelled: OR-7' });
+    expect(blocking(facts({ cancelledOrders: ['OR-7'], everyOrderCancelled: true }))).toEqual(['holds: Cancelled: OR-7 (nothing is left to make it for: stop the job)']);
     // Only its own slot is needed (owner 2026-12-24): the others may be placed later
     const later = facts({ operations: [{ seq: 1, label: 'Printing', placed: true }, { seq: 2, label: 'Die-cut', placed: false }], lastDay: null });
     expect(blocking(later)).toEqual([]);

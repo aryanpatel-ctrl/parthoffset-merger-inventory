@@ -1462,6 +1462,45 @@ describe('the tool cycle (owner 2026-12-24, step 2; the PDF pages 3 and 19)', ()
     expect([back.condition, back.usageCount]).toEqual(['ready', 2]);
   });
 
+  test('tool life (the architecture flow, tool lifecycle test): back over its life it is Refurbish Required and the next job cannot take it; refurbished starts a new life; allowed past it only with the right, said why', async () => {
+    await inT((ctx) => app.get(SettingsService).set(ctx, 'tools.received_inspection', false));
+    const die = await inT((ctx) => tools().create(ctx, { kind: 'offset_die', code: 'OD-LIFE', name: 'Life die', productId: t.product, ups: 6, maxUses: 5000 }));
+    expect([die.condition, die.maxUses, die.life]).toEqual(['ready', 5000, { used: 0, limit: 5000, left: 5000 }]);
+    // Inside its life: Ready again after its job
+    await moveTool(die.id, 'issue', { issuedTo: 'Die cutting' });
+    const first = await moveTool(die.id, 'return', { uses: 3000 });
+    expect([first.condition, first.life]).toEqual(['ready', { used: 3000, limit: 5000, left: 2000 }]);
+    // The job that crosses its life: its uses counted, then Refurbish Required
+    await moveTool(die.id, 'issue', { issuedTo: 'Die cutting' });
+    const over = await moveTool(die.id, 'return', { uses: 2500 });
+    expect([over.condition, over.conditionLabel, over.usageCount, over.life]).toEqual(['refurbish', 'Refurbish Required', 5500, { used: 5500, limit: 5000, left: 0 }]);
+    expect(await refusal(moveTool(die.id, 'issue', { issuedTo: 'Die cutting' }))).toBe('OD-LIFE has used up its life: it is refurbished, or its further use allowed, first (Master › Tools)');
+    // Allowed past its life: said why and how many more; on the screen only with its own right
+    expect(await refusal(moveTool(die.id, 'allow_use', { uses: 500 }))).toBe('Say why (allow use: OD-LIFE)');
+    expect(await refusal(moveTool(die.id, 'allow_use', { note: 'urgent repeat order' }))).toBe('Say how many uses more OD-LIFE is allowed');
+    const allowed = await moveTool(die.id, 'allow_use', { uses: 500, note: 'urgent repeat order, new die on order' });
+    expect([allowed.condition, allowed.life]).toEqual(['ready', { used: 5500, limit: 6000, left: 500 }]);
+    await moveTool(die.id, 'issue', { issuedTo: 'Die cutting' });
+    expect((await moveTool(die.id, 'return', { uses: 500 })).condition).toBe('refurbish');
+    // Refurbished: said how, a new life from here, its total kept
+    expect(await refusal(moveTool(die.id, 'refurbished'))).toBe('Say why (refurbished: OD-LIFE)');
+    const renewed = await moveTool(die.id, 'refurbished', { note: 'rules replaced' });
+    expect([renewed.condition, renewed.usageCount, renewed.life]).toEqual(['inspect', 6000, { used: 0, limit: 5000, left: 5000 }]);
+    const moves = await inT((ctx) => tools().moves(ctx, die.id));
+    expect(moves.slice(0, 5).map((m) => [m.action, m.toCondition, m.label])).toEqual([
+      ['refurbished', 'inspect', 'Refurbished'], ['life_over', 'refurbish', 'Life used up'], ['return', 'ready', 'Return'], ['issue', 'issued', 'Issue'], ['allow_use', 'ready', 'Allow use'],
+    ]);
+    // A life set below what it has given: it waits to be refurbished from then; none: no limit
+    await moveTool(die.id, 'inspect_ok');
+    await moveTool(die.id, 'issue', { issuedTo: 'Die cutting' });
+    await moveTool(die.id, 'return', { uses: 100 });
+    expect((await inT((ctx) => tools().update(ctx, die.id, { maxUses: 50 }))).condition).toBe('refurbish');
+    const free = await inT((ctx) => tools().create(ctx, { kind: 'emboss_block', code: 'EB-LIFE', name: 'No limit', artworkNumber: 'PNT-40' }));
+    await moveTool(free.id, 'issue', { issuedTo: 'Embossing' });
+    expect([(await moveTool(free.id, 'return', { uses: 900000 })).condition, free.life]).toEqual(['ready', { used: 0, limit: null, left: null }]);
+    expect(await refusal(inT((ctx) => tools().update(ctx, free.id, { maxUses: 0 })))).toBe('The life is a whole number of uses from 1 to 10,00,00,000 (blank: no limit)');
+  });
+
   test('a step finished in the old app made no tool: added by one press, Ready, once (2026-12-30: 260919-E)', async () => {
     const o = await fullOrder({ artworkNumber: 'PNT-OLD' });
     const die = await one((await plan([{ artworkId: o.aw, ups: 6, productionQty: 10000 }])).id, 'die_drawing');

@@ -18,7 +18,13 @@ import { ReasonDialog } from "../components";
 import GetItemsFromPos from "../components/GetItemsFromPos";
 import { ActivityFeed } from "../../../shared/doc";
 import { GATE_STATUS } from "./GateEntry";
+import { boughtByWeight, toSheets } from "../pallets/sheets";
 
+/** What is still to come on a PO line, paper in sheets */
+const openOf = (l) => {
+  const open = Math.max(0, (l.quantity || 0) - (l.receivedQty || 0) - (l.shortClosedQty || 0));
+  return boughtByWeight(l) ? { unit: l.stockUom, challanQty: toSheets(l, open) } : { unit: l.unit, challanQty: open };
+};
 const HEADER = ["vehicleNumber", "driverName", "driverPhone", "transporterName", "lrNumber", "challanNumber", "supplierInvoiceNo"];
 const LABEL = { vehicleNumber: "Vehicle no.", driverName: "Driver", driverPhone: "Driver phone", transporterName: "Transporter", lrNumber: "LR / GR no.", challanNumber: "Challan no.", supplierInvoiceNo: "Supplier bill no." };
 
@@ -69,12 +75,12 @@ export default function GateEntryForm({ id: idProp, isReadOnly = false }) {
   const poOfLine = (poItemId) => chosenPos.map(poOf).find((p) => (p?.items || []).some((x) => String(x._id) === String(poItemId)));
   const dueOf = (poItemId) => {
     const pl = (poOfLine(poItemId)?.items || []).find((x) => String(x._id) === String(poItemId));
-    return pl ? Math.max(0, (pl.quantity || 0) - (pl.receivedQty || 0) - (pl.shortClosedQty || 0)) : null;
+    return pl ? openOf(pl).challanQty : null;
   };
   const poDone = !!doc && doc.entryStatus === "open" && !!form.purchaseOrder && !pos.isLoading && !poOf(form.purchaseOrder);
   const { run: act } = useDocMutation((fn, ...args) => fn(...args), { entity: qk.inventory.gateEntry, id, invalidate: "gateEntry" });
 
-  const linesOf = (po) => (po.items || []).map((l) => ({ poItemId: l._id, poNumber: po.poNumber, itemName: l.itemName, unit: l.unit, challanQty: Math.max(0, (l.quantity || 0) - (l.receivedQty || 0) - (l.shortClosedQty || 0)) }));
+  const linesOf = (po) => (po.items || []).map((l) => ({ poItemId: l._id, poNumber: po.poNumber, itemName: l.itemName, ...openOf(l) }));
   // Get items from POs (report 2026-12-01 item 18): more open POs of the same supplier and plant on the same lorry
   const firstPo = poOf(form.purchaseOrder);
   const morePoChoices = firstPo ? poList.filter((p) => String(p._id) !== String(form.purchaseOrder) && !(form.purchaseOrders || []).includes(String(p._id))
@@ -91,7 +97,7 @@ export default function GateEntryForm({ id: idProp, isReadOnly = false }) {
   };
   const choosePo = (poId) => {
     const po = poOf(poId);
-    setForm((f) => ({ ...f, purchaseOrder: poId, purchaseOrders: [], supplier: po ? po.supplier?._id || po.supplier : f.supplier, items: po ? (po.items || []).map((l) => ({ poItemId: l._id, itemName: l.itemName, unit: l.unit, challanQty: Math.max(0, (l.quantity || 0) - (l.receivedQty || 0) - (l.shortClosedQty || 0)) })) : [] }));
+    setForm((f) => ({ ...f, purchaseOrder: poId, purchaseOrders: [], supplier: po ? po.supplier?._id || po.supplier : f.supplier, items: po ? (po.items || []).map((l) => ({ poItemId: l._id, itemName: l.itemName, ...openOf(l) })) : [] }));
   };
   const payload = () => ({
     ...Object.fromEntries(HEADER.map((k) => [k, form[k] || null])),

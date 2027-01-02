@@ -44,6 +44,13 @@ const DERIVED: Record<string, string[]> = {
   "compat/orders/process-steps/compat-vendor-stock.controller.ts: ['supplier_read', 'printingPlate_read', 'coatingPlate_read', 'dieDrawing_read', 'foils_read', 'emboss_read', 'stock_read', 'purchaseOrder_read']": ['supplier_read', 'printingPlate_read', 'coatingPlate_read', 'dieDrawing_read', 'foils_read', 'emboss_read', 'stock_read', 'purchaseOrder_read'],
   // The Shop Floor's own steps: the floor's right, and QC's for Blanking's Sorting pieces (owner 2026-12-28)
   'compat/orders/manufacturing/compat-shop-floor.controller.ts: right': ['workOrder_floor', 'workOrder_qc'],
+  // The pallets' own calls (owner 2027-01-01): the route's right, asked again at the plant
+  'compat/inventory/desk/compat-inventory-desk.controller.ts: right': ['stock_read', 'stock_post', 'stockAdjustment_create', 'grn_read', 'grn_create', 'grn_qc'],
+  // A supplier's complaint (owner 2027-01-01): QC's right, or who handles purchase returns
+  "compat/orders/manufacturing/compat-job-work.controller.ts: [READ, 'purchaseReturn_read']": ['jobcardgenerate_read', 'purchaseReturn_read'],
+  "compat/orders/manufacturing/compat-job-work.controller.ts: can(who, READ) ? READ : 'purchaseReturn_read'": ['jobcardgenerate_read', 'purchaseReturn_read'],
+  'compat/orders/manufacturing/compat-job-work.controller.ts: right': ['workOrder_qc', 'purchaseReturn_update'],
+  'compat/orders/manufacturing/compat-job-work.controller.ts: [QC_RIGHT, RETURN_RIGHT]': ['workOrder_qc', 'purchaseReturn_update'],
   // Master Data Check (owner 2026-12-12): who reads the items or the machines it lists
   "compat/orders/masters/compat-master-check.controller.ts: ['item_read', 'machine_read']": ['item_read', 'machine_read'],
   "compat/orders/masters/compat-master-check.controller.ts: ['item_update', 'product_update', 'coating_update', 'lamination_update']": ['item_update', 'product_update', 'coating_update', 'lamination_update'],
@@ -224,7 +231,7 @@ describe('the permission catalogue', () => {
     const own = RIGHTS.filter((r) => r.key.endsWith('_own'));
     expect(own.map((r) => [r.key, r.base])).toEqual(own.map((r) => [r.key, r.key.replace(/_own$/, '')]));
     expect(own.filter((r) => !isKnownRight(r.base as string))).toEqual([]);
-    expect(own.map((r) => r.key).sort()).toEqual(['grn_qc_own', 'materialRequisition_approve_own', 'quotationReview_approve_own', 'stockAdjustment_approve_own', 'stockEntry_approve_own']);
+    expect(own.map((r) => r.key).sort()).toEqual(['grn_qc_own', 'materialRequisition_approve_own', 'materialRequisition_substitute_own', 'quotationReview_approve_own', 'stockAdjustment_approve_own', 'stockEntry_approve_own']);
   });
 
   test('by module: an "_own" right right after its base right; nothing lost', () => {

@@ -63,8 +63,8 @@ describe('stock under attack', () => {
     expect(won(all)).toBe(1);
     const inStore = await s.inT(async (ctx) => (await ledger().balances(ctx, { itemId: s.t.paper })).filter((b) => b.batch === 'L10' && b.location === 'Main store').reduce((n, b) => n + b.quantity, 0));
     expect(inStore).toBe(4);
-    // Moved to the press side, the lot keeps its 10; issued or scrapped, 4 are left
-    expect(await qtyOf('L10')).toBe(all[1].status === 'fulfilled' ? 10 : 4);
+    // 4 are left; moved to the press side, the 6 are a part of the pallet with its own number (2027-01-01)
+    expect([await qtyOf('L10'), await qtyOf('L10-A')]).toEqual([4, all[1].status === 'fulfilled' ? 6 : 0]);
     expect(await drift()).toEqual([]);
   });
 

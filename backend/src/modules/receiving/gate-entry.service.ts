@@ -155,8 +155,9 @@ export class GateEntryService {
         const factor = pl.factor;
         const openStock = Math.max(0, pl.quantityStock - pl.receivedStock - pl.closedShortStock) || pl.quantityStock;
         const open = Math.round((openStock / factor) * 1000) / 1000;
+        const said = (v: number) => (pl.stockUom === 'Sheets' ? `${Math.round(v * factor)} ${pl.stockUom}` : `${v} ${pl.uom}`);
         if (quantity > CHALLAN_CAP_FACTOR * open + 1e-9) {
-          throw new DomainError(`"${pl.itemName}": the challan says ${quantity} ${pl.uom}, more than ${CHALLAN_CAP_FACTOR} times the ${open} ${pl.uom} still open on ${linePo?.number}. Check the quantity on the challan.`, 422);
+          throw new DomainError(`"${pl.itemName}": the challan says ${said(quantity)}, more than ${CHALLAN_CAP_FACTOR} times the ${said(open)} still open on ${linePo?.number}. Check the quantity on the challan.`, 422);
         }
       }
       const itemName = pl ? pl.itemName : text(l?.itemName, 200, `${at}: the item name`);

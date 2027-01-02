@@ -8,14 +8,17 @@ import { diff } from '../../core/audit/diff';
 import { DomainError } from '../../core/domain-error';
 import { Ctx } from '../../db/db.service';
 import { clients, documents, products, suppliers, toolMoves, tools, users } from '../../db/schema';
-import { TOOL_MOVES, ToolMove, checkMove, conditionLabel, moveOf, usesOf } from './domain/tool-cycle';
+import { TOOL_MOVES, ToolMove, checkMove, conditionLabel, lifeOf, lifeOver, maxUsesOf, moveOf, usesOf } from './domain/tool-cycle';
 import { handCode } from './domain/fields';
+import { OPERATION_TOOLS } from '../manufacturing/domain/schedule-rules';
 import { idOf, masterName, optionalText, statusOf, textOf } from '../../common/fields';
 import { TOOL_KINDS, ToolKind, toolKindOf, upsOf } from './domain/production-masters';
 import { SettingsService } from '../../core/settings/settings.service';
 import { ADD_TYPED_VALUES } from './domain/item-attributes';
 import { reasonLinkOf } from './reason-views';
 import { SuppliersService } from './suppliers.service';
+
+const blank = (v: unknown) => v === undefined || v === null || v === '';
 
 export interface ToolInput {
   kind?: string;
@@ -35,6 +38,8 @@ export interface ToolInput {
   revision?: string | null;
   /** Where it is kept in the tooling store */
   location?: string | null;
+  /** Its life: the uses it gives before it is refurbished; none: no limit */
+  maxUses?: number | string | null;
   reason?: string;
 }
 
@@ -50,7 +55,7 @@ export interface ToolMoveInput {
 /** Tools are Ready once received and once back from a job (owner 2026-12-25: received means ready); on, both go To Inspect first (the PDF's cycle) */
 export const TOOL_RECEIVED_INSPECTION = 'tools.received_inspection';
 
-const FIELDS = ['name', 'clientId', 'productId', 'artworkNumber', 'supplierId', 'ups', 'dieType', 'dieTypeId', 'reference', 'remark', 'revision', 'location'] as const;
+const FIELDS = ['name', 'clientId', 'productId', 'artworkNumber', 'supplierId', 'ups', 'dieType', 'dieTypeId', 'reference', 'remark', 'revision', 'location', 'maxUses'] as const;
 /** An offset die's type as Master › Reasons names it now */
 const dieTypeSql = sql<string | null>`(select r.label from reasons r where r.id = ${qualified(tools.dieTypeId)})`;
 
@@ -108,6 +113,7 @@ export class ToolsService {
       name, clientId, productId, artworkNumber, supplierId, ups: upsOf(pick('ups', before?.ups ?? null)), dieTypeId, dieType: die === undefined ? before?.dieType ?? null : die?.label ?? null,
       reference: optionalText(pick('reference', before?.reference ?? null), 'Reference', 100), remark: optionalText(pick('remark', before?.remark ?? null), 'Remark', 500),
       revision: optionalText(pick('revision', before?.revision ?? null), 'The revision', 30), location: optionalText(pick('location', before?.location ?? null), 'The location', 100),
+      maxUses: maxUsesOf(pick('maxUses', before?.maxUses ?? null)),
     };
   }
 
@@ -145,6 +151,8 @@ export class ToolsService {
     const { dieType: _d, ...cols } = v;
     await ctx.tx.update(tools).set({ ...cols, updatedAt: new Date() }).where(eq(tools.id, id));
     await this.audit.record(ctx, { docType: 'TOOL', docId: id, action: 'update', changes, reason: optionalText(input.reason, 'Reason') });
+    // A life set below what it has given already: it waits to be refurbished from now (in the store; an issued one on its return)
+    if (changes.some((c) => c.field === 'maxUses')) await this.lifeChecked(ctx, id);
     return this.get(ctx, id);
   }
 
@@ -166,16 +174,39 @@ export class ToolsService {
     return this.get(ctx, id);
   }
 
+  /** A tool in the store whose life is used up waits to be refurbished (its move recorded); said back so the caller knows */
+  private async lifeChecked(ctx: Ctx, id: string) {
+    const t = await this.locked(ctx, id);
+    if (!['ready', 'inspect'].includes(t.condition) || !lifeOver(t)) return false;
+    await ctx.tx.update(tools).set({ condition: 'refurbish', updatedAt: new Date() }).where(eq(tools.id, id));
+    const l = lifeOf(t);
+    await this.moved(ctx, id, { action: 'life_over', fromCondition: t.condition, toCondition: 'refurbish', note: `${l.used} of ${l.limit} uses` });
+    await this.audit.record(ctx, { docType: 'TOOL', docId: id, action: 'update', changes: [{ field: 'condition', from: t.condition, to: 'refurbish' }], reason: `Its life is used up: ${l.used} of ${l.limit} uses` });
+    return true;
+  }
+
   private async locked(ctx: Ctx, id: string) {
-    const [t] = await ctx.tx.select({ id: tools.id, code: tools.code, kind: tools.kind, status: tools.status, condition: tools.condition, usageCount: tools.usageCount, outOrderId: tools.outOrderId })
+    const [t] = await ctx.tx.select({ id: tools.id, code: tools.code, kind: tools.kind, status: tools.status, condition: tools.condition, usageCount: tools.usageCount, issuedDocId: tools.issuedDocId, outOrderId: tools.outOrderId, maxUses: tools.maxUses, lifeFrom: tools.lifeFrom, lifeExtra: tools.lifeExtra })
       .from(tools).where(eq(tools.id, id)).for('update').limit(1);
     if (!t) throw new DomainError('Tool not found', 404);
     return t;
   }
 
-  private async moved(ctx: Ctx, toolId: string, m: { action: ToolMove | 'registered'; fromCondition: string | null; toCondition: string; issuedTo?: string | null; docId?: string | null; supplierId?: string | null; uses?: number | null; note?: string | null }) {
+  private async moved(ctx: Ctx, toolId: string, m: { action: ToolMove | 'registered' | 'life_over'; fromCondition: string | null; toCondition: string; issuedTo?: string | null; docId?: string | null; supplierId?: string | null; uses?: number | null; note?: string | null }) {
     // Its own moment (clock_timestamp, not the transaction's now()): two moves of one save keep their order (return, then damaged)
     await ctx.tx.insert(toolMoves).values({ tenantId: ctx.tenantId, toolId, ...m, by: ctx.userId, at: sql`clock_timestamp()` });
+  }
+
+  /**
+   * The sheets a tool out at a work order ran there, when its return does not say its uses (owner 2027-01-01: from what
+   * ran, not typed): the input of that job's operations using its kind. None: nothing ran, or it was out at a vendor
+   */
+  private async ranOn(ctx: Ctx, t: { kind: string; issuedDocId: string | null }): Promise<number | undefined> {
+    const ops = Object.entries(OPERATION_TOOLS).filter(([, kinds]) => kinds.includes(t.kind)).map(([op]) => op);
+    if (!t.issuedDocId || !ops.length) return undefined;
+    const [r] = (await ctx.tx.execute<{ q: string | null }>(sql`select sum(x.input_qty) as q from work_order_outputs x join work_order_operations o on o.wo_id = x.wo_id and o.seq = x.seq
+      where x.wo_id = ${t.issuedDocId} and x.cancelled_at is null and o.operation in ${ops}`)).rows;
+    return Number(r?.q ?? 0) > 0 ? Math.max(1, Math.round(Number(r.q))) : undefined;
   }
 
   /**
@@ -211,13 +242,26 @@ export class ToolsService {
       set = { ...set, issuedTo, issuedDocId: docId, issuedAt: now, ...(vendor ? { outSupplierId: vendor.id, outSince: now } : {}) };
       changes.push({ field: 'issuedTo', from: null, to: issuedTo });
     } else if (move === 'return') {
-      uses = usesOf(input.uses);
+      uses = usesOf(blank(input.uses) ? await this.ranOn(ctx, t) : input.uses);
       set = { ...set, issuedTo: null, issuedDocId: null, issuedAt: null, usageCount: t.usageCount + uses, ...(t.outOrderId ? {} : { outSupplierId: null, outSince: null }) };
       changes.push({ field: 'usageCount', from: t.usageCount, to: t.usageCount + uses });
+    } else if (move === 'refurbished') {
+      // A new life from here: what it has given so far is kept as its total
+      set = { ...set, lifeFrom: t.usageCount, lifeExtra: 0 };
+      changes.push({ field: 'lifeFrom', from: t.lifeFrom, to: t.usageCount });
+    } else if (move === 'allow_use') {
+      // So many uses more than it has given in this life (authorised, said why)
+      uses = usesOf(input.uses === undefined || input.uses === null || input.uses === '' ? undefined : input.uses);
+      if (input.uses === undefined || input.uses === null || input.uses === '') throw new DomainError(`Say how many uses more ${t.code} is allowed`, 422);
+      const lifeExtra = Math.max(0, t.usageCount - t.lifeFrom - (t.maxUses ?? 0)) + uses;
+      set = { ...set, lifeExtra };
+      changes.push({ field: 'lifeExtra', from: t.lifeExtra, to: lifeExtra });
     }
     await ctx.tx.update(tools).set(set).where(eq(tools.id, id));
     await this.moved(ctx, id, { action: move, fromCondition: t.condition, toCondition: to, issuedTo, docId, supplierId, uses, note });
     await this.audit.record(ctx, { docType: 'TOOL', docId: id, action: 'update', changes, reason: note ?? `${TOOL_MOVES[move].label}: ${conditionLabel(to)}` });
+    // Back with its life used up (the architecture flow's tool lifecycle test): Refurbish Required, the next job can't take it
+    if (move === 'return') await this.lifeChecked(ctx, id);
     return this.get(ctx, id);
   }
 
@@ -229,7 +273,7 @@ export class ToolsService {
       by: toolMoves.by, byName: users.name, at: toolMoves.at,
     }).from(toolMoves).leftJoin(documents, eq(documents.id, toolMoves.docId)).leftJoin(suppliers, eq(suppliers.id, toolMoves.supplierId)).leftJoin(users, eq(users.id, toolMoves.by))
       .where(eq(toolMoves.toolId, id)).orderBy(desc(toolMoves.at), desc(toolMoves.id));
-    return rows.map((r) => ({ ...r, label: r.action === 'registered' ? 'Registered' : TOOL_MOVES[r.action as ToolMove].label, conditionLabel: conditionLabel(r.toCondition) }));
+    return rows.map((r) => ({ ...r, label: r.action === 'registered' ? 'Registered' : r.action === 'life_over' ? 'Life used up' : TOOL_MOVES[r.action as ToolMove].label, conditionLabel: conditionLabel(r.toCondition) }));
   }
 
   /**
@@ -255,7 +299,7 @@ export class ToolsService {
     const row = { ...found.t, dieType: found.dieType };
     const names = await this.names(ctx, [row]);
     const { tenantId: _t, createdBy: _c, ...rest } = row;
-    return { ...rest, kind: row.kind as ToolKind, kindLabel: TOOL_KINDS[row.kind as ToolKind].label, conditionLabel: conditionLabel(row.condition), ...names.get(row.id) };
+    return { ...rest, kind: row.kind as ToolKind, kindLabel: TOOL_KINDS[row.kind as ToolKind].label, conditionLabel: conditionLabel(row.condition), life: lifeOf(row), ...names.get(row.id) };
   }
 
   /** The client, product and vendor names of these tools */
@@ -304,10 +348,10 @@ export class ToolsService {
     const rows = await ctx.tx.select({
       id: tools.id, kind: tools.kind, code: tools.code, name: tools.name, clientId: tools.clientId, productId: tools.productId, artworkNumber: tools.artworkNumber,
       supplierId: tools.supplierId, ups: tools.ups, dieType: dieTypeSql, dieTypeId: tools.dieTypeId, status: tools.status, sourceStepId: tools.sourceStepId,
-      condition: tools.condition, usageCount: tools.usageCount, revision: tools.revision, location: tools.location, issuedTo: tools.issuedTo, issuedAt: tools.issuedAt,
+      condition: tools.condition, usageCount: tools.usageCount, maxUses: tools.maxUses, lifeFrom: tools.lifeFrom, lifeExtra: tools.lifeExtra, revision: tools.revision, location: tools.location, issuedTo: tools.issuedTo, issuedAt: tools.issuedAt,
     }).from(tools).where(where).orderBy(asc(tools.kind), asc(tools.code)).limit(paging.limit).offset(paging.offset);
     const [{ total }] = await ctx.tx.select({ total: sql<number>`count(*)::int` }).from(tools).where(where);
     const names = await this.names(ctx, rows);
-    return paged(rows.map((r) => ({ ...r, conditionLabel: conditionLabel(r.condition), ...names.get(r.id) })), total, paging);
+    return paged(rows.map((r) => ({ ...r, conditionLabel: conditionLabel(r.condition), life: lifeOf(r), ...names.get(r.id) })), total, paging);
   }
 }

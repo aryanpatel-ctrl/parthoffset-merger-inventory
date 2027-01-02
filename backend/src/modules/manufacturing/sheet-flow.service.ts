@@ -8,14 +8,20 @@ import { reasonByCode } from '../masters/reason-views';
 import { Category, CATEGORIES, CATEGORY_WORDS, countWhy } from './domain/sheet-flow-rules';
 import { PHASE_WORDS } from './domain/shop-floor-rules';
 import { WORK_ORDER } from './manufacturing-types';
+import { assertOrdersNotHeld } from './order-holds';
 import { openJobWorkOf } from './shop-floor-reads';
+import { ReusableWasteService } from './reusable-waste.service';
 import { EntryInput, ShopFloorService } from './shop-floor.service';
 import { ISSUING, WorkOrderService } from './work-order.service';
 
 /** Sheets a Make Ready used: of which category; scrap: of which process before it (its seq) */
-export interface UseInput { category?: unknown; quantity?: unknown; fromSeq?: unknown }
+export interface UseInput { category?: unknown; quantity?: unknown; fromSeq?: unknown; /** Another job's reusable waste: its work order */ fromWoId?: unknown }
 export interface CountedInput {
-  scanId?: unknown; good?: unknown; sorting?: unknown; scrap?: unknown; waste?: unknown; note?: unknown; materials?: EntryInput['materials'];
+  scanId?: unknown; good?: unknown; sorting?: unknown; waste?: unknown; note?: unknown; materials?: EntryInput['materials'];
+  /** Its scrap as two counts (owner 2027-01-01): reusable waste (good for a setting) and final scrap, each with its why (Master › Reasons › Waste) */
+  reusable?: unknown; finalScrap?: unknown; reusableReason?: unknown; scrapReason?: unknown;
+  /** As it was asked before: all of it reusable */
+  scrap?: unknown;
   /** Blanking: each sales order's pieces (its waste is what is missing of its UPS) */
   orders?: { orderId?: unknown; good?: unknown; sorting?: unknown; waste?: unknown }[];
 }
@@ -44,7 +50,7 @@ const noteOf = (v: unknown): string | null => {
  */
 @Injectable()
 export class SheetFlowService {
-  constructor(private readonly floor: ShopFloorService, private readonly workOrders: WorkOrderService, private readonly audit: AuditService) {}
+  constructor(private readonly floor: ShopFloorService, private readonly workOrders: WorkOrderService, private readonly audit: AuditService, private readonly reusable: ReusableWasteService) {}
 
   /** The operation, locked, with its run in the phase asked */
   private async at(ctx: Ctx, woId: string, seq: number, phase: RunPhase, what: string): Promise<{ c: Console; flow: Flow; run: Run }> {
@@ -66,19 +72,26 @@ export class SheetFlowService {
 
   /** Sheets the Make Ready used, thrown away: of its own Good or Sorting, or an earlier process's scrap where it may (owner 2026-12-31) */
   async use(ctx: Ctx, woId: string, seq: number, input: UseInput) {
+    // One at a time takes reusable waste: what is there is read under the lock (the work order's first, as everywhere)
+    await this.floor.lock(ctx, woId);
+    await this.reusable.lock(ctx);
     const { c, flow, run } = await this.at(ctx, woId, seq, 'make_ready', 'sheets are used in its Make Ready');
     const category = (input.category ? CATEGORIES.find((x) => x === input.category) : flow.takesFirst) as Category | undefined;
-    if (!category) throw new DomainError('Which sheets: Good, Sorting or Scrap?', 422);
+    if (!category) throw new DomainError('Which sheets: Good, Sorting or Reusable waste?', 422);
     const quantity = wholeOf(input.quantity, 'The sheets used');
     if (quantity <= 0) throw new DomainError('How many sheets were used?', 422);
-    const fromSeq = category !== 'scrap' ? null : input.fromSeq === undefined || input.fromSeq === null || input.fromSeq === '' ? (input.category ? null : flow.scrapFirst) : Number(input.fromSeq);
     if (category === 'scrap') {
-      if (!flow.canScrap) throw new DomainError(`${c.op.label} can't use scrap: only the Make Ready of Die-cut and Pasting uses it`, 409);
-      const s = flow.scraps.find((x) => x.seq === fromSeq);
-      if (!s) throw new DomainError('Which process\'s scrap?', 422);
-      if (quantity > s.there) throw new DomainError(`Only ${s.there} ${s.label} scrap ${flow.unit} ${s.there === 1 ? 'is' : 'are'} there (${quantity} given)`, 422);
-      await ctx.tx.insert(workOrderMakeReadyUses).values({ tenantId: ctx.tenantId, runId: run.id, category, quantity, fromSeq: s.seq, createdBy: ctx.userId });
-      await this.noted(ctx, woId, seq, null, `Make Ready used ${quantity} ${s.label} scrap`, c.op.label);
+      if (!flow.canScrap) throw new DomainError(`${c.op.label} can't use reusable waste: its Make Ready is not ticked for it (Master › Processes)`, 409);
+      const named = !(input.fromSeq === undefined || input.fromSeq === null || input.fromSeq === '');
+      const fromSeq = named ? Number(input.fromSeq) : input.category ? null : flow.scrapFirst;
+      // Another job's: its work order, as the screens name it (its id, whole or its first 24 characters)
+      const given = named && typeof input.fromWoId === 'string' ? input.fromWoId.trim().toLowerCase() : '';
+      const other = (id: string | null) => (given ? id !== null && id !== woId && (id === given || id.replace(/-/g, '').slice(0, 24) === given) : id === (named || input.category ? null : flow.scrapFirstWoId));
+      const s = flow.scraps.find((x) => x.seq === fromSeq && other(x.woId));
+      if (!s) throw new DomainError('Which process\'s reusable waste?', 422);
+      if (quantity > s.there) throw new DomainError(`Only ${s.there} ${s.label} reusable ${flow.unit} ${s.there === 1 ? 'is' : 'are'} there (${quantity} given)`, 422);
+      await ctx.tx.insert(workOrderMakeReadyUses).values({ tenantId: ctx.tenantId, runId: run.id, category, quantity, fromSeq: s.seq, fromWoId: s.woId, createdBy: ctx.userId });
+      await this.noted(ctx, woId, seq, null, `Make Ready used ${quantity} ${s.label} reusable waste`, c.op.label);
       return this.floor.console(ctx, woId, seq);
     }
     if (quantity > flow.left[category]) throw new DomainError(`Only ${flow.left[category]} ${CATEGORY_WORDS[category]} ${flow.unit} ${flow.left[category] === 1 ? 'is' : 'are'} there (${quantity} given)`, 422);
@@ -122,7 +135,7 @@ export class SheetFlowService {
       const at = await this.at(ctx, woId, seq, 'make_ready', 'its Make Ready is stopped');
       if (at.flow.stopMakeReadyWhy) throw new DomainError(`${at.c.op.label}: ${at.flow.stopMakeReadyWhy}`, 409);
       await ctx.tx.delete(workOrderMakeReadyUses).where(eq(workOrderMakeReadyUses.runId, at.run.id));
-      for (const u of input.uses as UseInput[]) if (wholeOf(u?.quantity, 'The sheets used') > 0) await this.use(ctx, woId, seq, { category: u.category ?? 'none', quantity: u.quantity, fromSeq: u.fromSeq });
+      for (const u of input.uses as UseInput[]) if (wholeOf(u?.quantity, 'The sheets used') > 0) await this.use(ctx, woId, seq, { category: u.category ?? 'none', quantity: u.quantity, fromSeq: u.fromSeq, fromWoId: u.fromWoId });
     }
     const { c, flow, run } = await this.at(ctx, woId, seq, 'make_ready', 'its Make Ready is stopped');
     if (flow.stopMakeReadyWhy) throw new DomainError(`${c.op.label}: ${flow.stopMakeReadyWhy}`, 409);
@@ -132,6 +145,8 @@ export class SheetFlowService {
 
   async startProduction(ctx: Ctx, woId: string, seq: number) {
     const { c, run } = await this.at(ctx, woId, seq, 'ready', 'Production starts once the Make Ready is stopped');
+    // Not while its order is on hold (owner 2027-01-02)
+    await assertOrdersNotHeld(ctx, woId, `start the Production of ${c.op.label}`, c.op.orderId);
     return this.move(ctx, woId, seq, run, 'production', `${c.op.label}: Production started`);
   }
 
@@ -157,7 +172,7 @@ export class SheetFlowService {
     const { c, flow, run } = await this.at(ctx, woId, seq, 'count', 'it is counted once its Production is stopped');
     const { op } = c;
     const f = flow.count;
-    const rows: { orderId: string | null; good: number; sorting: number; scrap: number; waste: number; input: number; setup: number }[] = [];
+    const rows: { orderId: string | null; good: number; sorting: number; scrap: number; final: number; waste: number; input: number; setup: number }[] = [];
     const setupPieces = Math.floor(flow.wasted * flow.perUnit);
     if (f.orders) {
       const given = Array.isArray(input.orders) ? input.orders : [];
@@ -168,7 +183,7 @@ export class SheetFlowService {
         const g = given.find((x) => x?.orderId === o.orderId);
         const name = o.sobNumber ?? o.productName ?? 'A sales order';
         if (!g) throw new DomainError(`${name}: its pieces are not counted yet`, 422);
-        const row = { good: wholeOf(g.good, `${name}: good`), sorting: wholeOf(g.sorting, `${name}: sorting`), scrap: 0, waste: wholeOf(g.waste, `${name}: waste`) };
+        const row = { good: wholeOf(g.good, `${name}: good`), sorting: wholeOf(g.sorting, `${name}: sorting`), scrap: 0, final: 0, waste: wholeOf(g.waste, `${name}: waste`) };
         const why = countWhy(row, o.must, op.outUnit, name);
         if (why) throw new DomainError(why, 422);
         // The sheets it used: its part by UPS, the last one the rest, so they add up to what went in
@@ -178,7 +193,10 @@ export class SheetFlowService {
         if (o.must + setup > 0) rows.push({ ...row, waste: row.waste + setup, setup, orderId: o.orderId, input: part });
       }
     } else {
-      const row = { good: wholeOf(input.good, 'Good'), sorting: f.sorting ? wholeOf(input.sorting, 'Sorting') : 0, scrap: f.scrap ? wholeOf(input.scrap, 'Scrap') : 0, waste: f.waste ? wholeOf(input.waste, 'Waste') : 0 };
+      // Its scrap as two counts: reusable waste and final scrap (as it was asked before, "scrap": all of it reusable)
+      const keeps = !f.scrap ? 0 : input.reusable === undefined || input.reusable === null || input.reusable === '' ? wholeOf(input.scrap, 'Reusable waste') : wholeOf(input.reusable, 'Reusable waste');
+      const final = f.scrap ? wholeOf(input.finalScrap, 'Final scrap') : 0;
+      const row = { good: wholeOf(input.good, 'Good'), sorting: f.sorting ? wholeOf(input.sorting, 'Sorting') : 0, scrap: keeps + final, final, waste: f.waste ? wholeOf(input.waste, 'Waste') : 0 };
       const why = countWhy(row, f.must, op.outUnit);
       if (why) throw new DomainError(why, 422);
       rows.push({ ...row, waste: row.waste + setupPieces, setup: setupPieces, orderId: null, input: Number(flow.opening.total) });
@@ -186,6 +204,15 @@ export class SheetFlowService {
     const waste = async (code: string) => {
       const r = await reasonByCode(ctx, 'waste', code);
       if (!r) throw new DomainError('No waste reason is set up (Master › Reasons › Waste)', 422);
+      return r.id;
+    };
+    // Why it is reusable waste, why final scrap: the one chosen (Master › Reasons › Waste), else the process's own
+    const whyOf = async (given: unknown, what: string) => {
+      if (typeof given !== 'string' || !given.trim()) return waste('PROCESS');
+      const r = await reasonByCode(ctx, 'waste', given);
+      if (!r) throw new DomainError(`${what}: its reason is not one of Master › Reasons › Waste`, 422);
+      if (!r.active) throw new DomainError(`"${r.label}" is turned off (Master › Reasons)`, 422);
+      if (r.needsNote && !noteOf(input.note)) throw new DomainError(`"${r.label}" needs a note: say what is wrong`, 422);
       return r.id;
     };
     const view = await this.workOrders.get(ctx, woId);
@@ -196,17 +223,20 @@ export class SheetFlowService {
     let first: { id: string; entryNo: number } | null = null;
     for (const [i, r] of rows.entries()) {
       const [out] = await ctx.tx.insert(workOrderOutputs).values({
-        tenantId: ctx.tenantId, runId: run.id, woId, seq, entryNo: n + 1 + i, goodQty: r.good, sortingQty: r.sorting, scrapQty: r.scrap, wasteQty: r.waste, orderId: r.orderId, sortingQc: r.sorting > 0 && !r.orderId && run.qcLots,
+        tenantId: ctx.tenantId, runId: run.id, woId, seq, entryNo: n + 1 + i, goodQty: r.good, sortingQty: r.sorting, scrapQty: r.scrap, scrapFinalQty: r.final, wasteQty: r.waste,
+        reusableReasonId: r.scrap - r.final > 0 ? await whyOf(input.reusableReason, 'Reusable waste') : null, scrapReasonId: r.final > 0 ? await whyOf(input.scrapReason, 'Final scrap') : null, orderId: r.orderId, sortingQc: r.sorting > 0 && !r.orderId && run.qcLots,
         wasteReasonId: r.waste > 0 ? await waste(r.waste > r.setup ? 'PROCESS' : 'MAKE_READY') : null, inputQty: String(r.input), operatorId: run.operatorId, shiftId: run.shiftId, note,
         scanId: scanId ? (i ? `${scanId}.${i}` : scanId) : null, createdBy: ctx.userId,
       }).returning({ id: workOrderOutputs.id });
       first ??= { id: out.id, entryNo: n + 1 };
       const who = r.orderId ? `${view.orders.find((o) => o.orderId === r.orderId)?.sobNumber ?? ''} ` : '';
-      said.push(`${who}${r.good} good${r.sorting ? `, ${r.sorting} sorting` : ''}${r.scrap ? `, ${r.scrap} scrap` : ''}${r.waste ? `, ${r.waste} waste` : ''}`);
+      said.push(`${who}${r.good} good${r.sorting ? `, ${r.sorting} sorting` : ''}${r.scrap - r.final ? `, ${r.scrap - r.final} reusable waste` : ''}${r.final ? `, ${r.final} final scrap` : ''}${r.waste ? `, ${r.waste} waste` : ''}`);
     }
     if (!first) throw new DomainError('Nothing came out: there is nothing to count', 422);
     // The whole count's material on its first entry (it is posted once, with it)
     await this.floor.useMaterials(ctx, view, mine, { outputId: first.id, entryNo: first.entryNo, used: Number(flow.opening.total), materials: input.materials });
+    // Its reusable waste is a lot from now on: what it is (its sheet and board) is written once
+    if (rows.some((r) => r.scrap - r.final > 0)) await this.reusable.keep(ctx, view, seq, op.outUnit);
     await ctx.tx.update(workOrderRuns).set({ phase: 'counted' }).where(eq(workOrderRuns.id, run.id));
     await this.noted(ctx, woId, seq, PHASE_WORDS.count, `${said.join('; ')} ${op.outUnit}`.slice(0, 900), `${op.label} counted`);
     // Counted whole, it is finished, or QC checks it; a job work order still open is closed first

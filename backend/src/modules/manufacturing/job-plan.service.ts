@@ -9,6 +9,7 @@ import { MIN_REASON } from '../../core/documents/lifecycle';
 import { DomainError } from '../../core/domain-error';
 import { SettingsService } from '../../core/settings/settings.service';
 import type { Ctx } from '../../db/db.service';
+import { inPlants } from '../../common/plant-scope';
 import { clients, documents, items, jobPlanLines, jobPlans, jobPlanSteps, jobSheetRows, jobSheets, ordersReceived, processOptions, products, salesOrderBookings } from '../../db/schema';
 import type { OperationCatalogue } from '../masters/domain/operations';
 import { OperationStandardsService } from '../masters/operation-standards.service';
@@ -487,7 +488,7 @@ export class JobPlanService {
    * category, paper type and GSM
    */
   async list(ctx: Ctx, query: { q?: string | null; statuses?: string[]; jobSheetId?: string | null; from?: string | null; to?: string | null; page?: number; limit?: number; maxLimit?: number }) {
-    const where: SQL[] = [];
+    const where: SQL[] = [inPlants(ctx, jobPlans.plantId)];
     if (query.statuses?.length) where.push(inArray(documents.status, query.statuses));
     if (query.jobSheetId) where.push(eq(jobPlans.jobSheetId, query.jobSheetId));
     const madeOn = sql`(${jobPlans.createdAt} at time zone (select co.time_zone from companies co where co.id = ${qualified(jobPlans.companyId)}))::date`;
@@ -526,7 +527,7 @@ export class JobPlanService {
 
   /** How many plans stand at each status, for the list's tabs */
   async counts(ctx: Ctx) {
-    const rows = await ctx.tx.select({ status: documents.status, n: sql<number>`count(*)::int` }).from(jobPlans).innerJoin(documents, eq(documents.id, jobPlans.id)).groupBy(documents.status);
+    const rows = await ctx.tx.select({ status: documents.status, n: sql<number>`count(*)::int` }).from(jobPlans).innerJoin(documents, eq(documents.id, jobPlans.id)).where(inPlants(ctx, jobPlans.plantId)).groupBy(documents.status);
     return Object.fromEntries(rows.map((r) => [r.status, r.n]));
   }
 }

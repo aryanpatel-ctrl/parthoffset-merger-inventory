@@ -1,6 +1,7 @@
 {
   "note": "Lifecycle actions of document types that no test takes yet (scripts/test-parallel.mjs). Only shrinks: a new action comes with its test.",
   "actions": [
+    "JWC.cancel",
     "PO.reopen_received",
     "PRQ.approve",
     "PRQ.cancel",
@@ -16,6 +17,7 @@
   ],
   "why": {
     "PO.reopen_received": "unreachable (report 2026-12-22 \u00a712.4)",
-    "PRQ.*": "unreachable since 0325 (2026-12-24): a Purchase Requisition was made only by the old planning (MRP), removed with the old manufacturing; the type stays so old PRQs still open"
+    "PRQ.*": "unreachable since 0325 (2026-12-24): a Purchase Requisition was made only by the old planning (MRP), removed with the old manufacturing; the type stays so old PRQs still open",
+    "JWC.cancel": "unreachable (2026-12-31): a challan is made when its Job Work Order is sent, and a sent order can't be cancelled (only a draft); the action stays for the day a sent order can be taken back"
   }
 }

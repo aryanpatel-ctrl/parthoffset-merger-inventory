@@ -32,6 +32,8 @@ export interface IncomingPart {
   quantity: number;
   /** This line's need is earlier or more urgent than the holder's: taken with a reason, no special right */
   moreUrgent: boolean;
+  /** Its PO's delivery date has passed */
+  late: boolean;
 }
 
 /**
@@ -102,7 +104,7 @@ export class IncomingSupplyService {
         const holder = h ? { mrId: h.mr_id, mrNumber: h.number, job: h.job, needBy: h.need_by, urgency: h.urgency } : null;
         return {
           poLineId: p.row.po_line_id, poId: p.row.po_id, poNumber: p.row.number, dueOn: p.row.due_on, itemId: line.itemId, holderLineId: p.holderLineId, mine: p.holderLineId === lineId,
-          free: p.free, holder, quantity: p.quantity, moreUrgent: !!holder && this.moreUrgent(mine, holder),
+          free: p.free, holder, quantity: p.quantity, moreUrgent: !!holder && this.moreUrgent(mine, holder), late: !!p.row.due_on && p.row.due_on < today,
         };
       }),
     };

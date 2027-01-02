@@ -341,7 +341,7 @@ export default function LineStockPopup({ mrId, line, onClose, onChosen = null })
                           {data.comingIn.parts.map((p) => (
                             <Box as="tr" key={partKey(p)} data-testid="line-stock-incoming">
                               <Box as="td" py={1}>{p.poNumber || "Draft PO"}</Box>
-                              <Box as="td">{p.dueOn ? formatDate(p.dueOn) : "-"}</Box>
+                              <Box as="td">{p.dueOn ? formatDate(p.dueOn) : "-"}{p.late && <Badge ml={1} colorScheme="red" variant="subtle">Late</Badge>}</Box>
                               <Box as="td" textAlign="right">{`${num(p.quantity)} ${u}`}</Box>
                               <Box as="td">
                                 {p.mine ? <Badge colorScheme="green" variant="subtle">for this job</Badge>

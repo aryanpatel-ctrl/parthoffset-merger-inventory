@@ -67,7 +67,7 @@ export default function OperatorPhone({ woId, seq, c, may, onChange }) {
   const stop = async () => { if (await act(() => apiClient.post(`${path}/stop`, {}), "Link stopped", "Not stopped")) load(); };
   const back = async () => { const res = await act(() => apiClient.post(`${path}/back`, {}), "Back to the operator", "Not changed"); if (res?.data) onChange(res.data); };
   const photo = async (path) => { const url = await fetchStoredFile(path).catch(() => null); if (url) setPicture(url); else showError("No photo", "The photo could not be read"); };
-  const linkWord = !holder ? "-" : !panel.link ? "Not sent yet" : panel.link.openedAt ? `Opened ${when(panel.link.openedAt)}` : panel.message ? { sent: `Sent ${when(panel.message.at)}, not opened`, queued: "Going on WhatsApp", failed: "WhatsApp failed: use Copy link", skipped: "Not sent: use Copy link" }[panel.message.status] || "Sent" : "Not sent: use Copy link";
+  const linkWord = !holder ? "-" : !panel.link ? "Not sent yet" : panel.link.over ? "Its days are over: use Copy link" : panel.link.openedAt ? `Opened ${when(panel.link.openedAt)}` : panel.message ? { sent: `Sent ${when(panel.message.at)}, not opened`, queued: "Going on WhatsApp", failed: "WhatsApp failed: use Copy link", skipped: "Not sent: use Copy link" }[panel.message.status] || "Sent" : "Not sent: use Copy link";
   const finished = c.run?.status === "done";
   if (finished && !panel.reports.length) return null;
 
@@ -78,6 +78,7 @@ export default function OperatorPhone({ woId, seq, c, may, onChange }) {
         <FormControl><CustomFormLabel>Given to</CustomFormLabel><CustomInput value={holder?.name || "Nobody yet"} isReadOnly data-testid="op-phone-holder" /></FormControl>
         <FormControl><CustomFormLabel>Mobile</CustomFormLabel><CustomInput value={holder ? holder.mobile || "None (Master › Employees)" : "-"} isReadOnly /></FormControl>
         <FormControl><CustomFormLabel>Link</CustomFormLabel><CustomInput value={linkWord} isReadOnly title={panel.message?.error || ""} data-testid="op-phone-link" /></FormControl>
+        {holder && panel.link?.expiresAt && <FormControl><CustomFormLabel>Link works until</CustomFormLabel><CustomInput value={panel.link.over ? `${when(panel.link.expiresAt)} (over)` : when(panel.link.expiresAt)} isReadOnly color={panel.link.over ? "red.600" : undefined} data-testid="op-phone-until" /></FormControl>}
         {(panel.countDue || panel.operatorDoneAt) && <FormControl><CustomFormLabel>Now</CustomFormLabel><CustomInput value={panel.countDue ? "Its count is still to come" : `Finished ${when(panel.operatorDoneAt)}: with QC`} isReadOnly data-testid="op-phone-now" /></FormControl>}
       </SimpleGrid>
       {may && !finished && (

@@ -19,6 +19,7 @@ const PAGES = {
   MI: (id) => `/admin/manufacturing/material-issue/${id}`,
   ADJ: (id) => `/admin/inventory/stock-adjustment/${id}`,
   STE: (id) => `/admin/inventory/stock-entry/${id}`,
+  CP: () => "/admin/inventory/customer-paper",
   TRF: (id) => `/admin/inventory/stock-transfer/edit/${id}`,
   PR: (id) => `/admin/inventory/purchase-return/${id}`,
   DN: (id) => `/admin/inventory/debit-note/${id}`,
@@ -27,7 +28,13 @@ const PAGES = {
   JP: (id) => `/admin/job-plan/view/${id}`,
   WO: (id) => `/admin/work-order/view/${id}`,
   JWO: (id) => `/admin/manufacturing/job-work/view/${id}`,
+  // A Job Work Order's challan and receipts open their order (0367)
+  JWC: (id) => `/admin/manufacturing/job-work/view/${id}`,
+  JWR: (id) => `/admin/manufacturing/job-work/view/${id}`,
   MDT: (id) => `/admin/manufacturing/downtime/view/${id}`,
+  // Scrap Notes and Scrap Sales are rows of the Scrap Yard
+  SCN: () => "/admin/manufacturing/scrap",
+  SCS: () => "/admin/manufacturing/scrap",
 };
 
 /** Each type's name, as its page calls it (the Connections panel's group names) */
@@ -35,9 +42,9 @@ const NAMES = {
   CPO: "Customer PO", OR: "Order", SOB: "SOB", AW: "ArtWork", JS: "Job Sheet",
   MR: "Material Requisition", PRQ: "Purchase Requisition", RFQ: "Vendor RFQ", QR: "Quotation Review", PO: "Purchase Order",
   GATE: "Gate Entry", GRN: "Goods Receipt", MI: "Material Issue", ADJ: "Stock Reconciliation", STE: "Stock Entry",
-  TRF: "Stock Transfer", PR: "Purchase Return", DN: "Debit Note",
+  CP: "Customer Paper", TRF: "Stock Transfer", PR: "Purchase Return", DN: "Debit Note",
   DSP: "Dispatch", QH: "Quality Hold", QT: "Supplier Quotation", PS: "Packing Slip", SHP: "Shipment",
-  JP: "Job Plan", WO: "Work Order", JWO: "Job Work Order", MDT: "Machine Downtime",
+  JP: "Job Plan", WO: "Work Order", JWO: "Job Work Order", JWC: "Job Work Challan", JWR: "Job Work Receipt", MDT: "Machine Downtime", SCN: "Scrap Note", SCS: "Scrap Sale", FGR: "Finished Goods Receipt",
 };
 
 /** The flow's order of the types (a panel lists them in it) */

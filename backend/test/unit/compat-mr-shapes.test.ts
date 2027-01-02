@@ -65,7 +65,7 @@ describe('the MR', () => {
 
   test('the document: legacy ids, statuses, job card populated, figures at review, send pending, the step dates from the history', () => {
     const at = '2026-10-31T06:00:00.000Z';
-    const decided = line({ decision: 'approved', approvedQty: 100, decidedBy: U(7), decidedAt: new Date(at), atReview: { available: 30, toRfq: 70, at, projected: 5, projection: { onHand: 30, heldForMrs: 30, freeNow: 0, onOrder: 0, inRfq: 0, requested: 0, wanted: 25, waiting: 0, projected: 5 } } });
+    const decided = line({ decision: 'approved', approvedQty: 100, decidedBy: U(7), decidedAt: new Date(at), atReview: { available: 30, toRfq: 70, at, projected: 5, projection: { onHand: 30, heldForMrs: 30, freeNow: 0, onOrder: 0, late: 0, inRfq: 0, requested: 0, wanted: 25, waiting: 0, projected: 5 } } });
     const mr = mrOf({ status: 'approved' }, [decided]);
     const history = [
       { action: 'create', changes: [{ field: 'status', from: null, to: 'draft' }], reason: null, userId: U(5), at: '2026-10-31T04:00:00Z' },

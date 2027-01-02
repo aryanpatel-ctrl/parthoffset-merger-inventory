@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   Alert, AlertIcon, Box, Button, FormControl, FormErrorMessage, FormLabel, Input, Modal, ModalBody, ModalCloseButton,
-  ModalContent, ModalFooter, ModalHeader, ModalOverlay, Table, Tbody, Td, Text, Textarea, Th, Thead, Tr,
+  ModalContent, ModalFooter, ModalHeader, ModalOverlay, Table, Tbody, Td, Text, Textarea, Th, Thead, Tooltip, Tr,
 } from "@chakra-ui/react";
 import { formatNumber } from "../../../shared/doc";
 
@@ -35,7 +35,7 @@ export default function RejectedReviewDialog({ pr, isOpen, onClose, onConfirm, i
     try {
       await onConfirm({
         note: note.trim(),
-        lines: lines.filter((l) => decided(l) > 0).map((l) => ({ lineId: String(l._id), keep: qty(partOf(l).keep), retest: qty(partOf(l).retest), scrap: qty(partOf(l).scrap) })),
+        lines: lines.filter((l) => decided(l) > 0).map((l) => ({ lineId: String(l._id), keep: qty(partOf(l).keep), retest: qty(partOf(l).retest), scrap: qty(partOf(l).scrap), ...(qty(partOf(l).keep) > 0 && qty(partOf(l).discount) > 0 ? { discount: qty(partOf(l).discount) } : {}) })),
       });
     } catch (e) {
       setError(e?.message || "Could not save the review");
@@ -62,7 +62,7 @@ export default function RejectedReviewDialog({ pr, isOpen, onClose, onConfirm, i
   );
 
   return (
-    <Modal isOpen={isOpen} onClose={() => !isLoading && onClose()} size="3xl" isCentered>
+    <Modal isOpen={isOpen} onClose={() => !isLoading && onClose()} size="4xl" isCentered>
       <ModalOverlay />
       <ModalContent>
         <ModalHeader fontSize="md">Review rejected goods · {pr?.returnNumber}</ModalHeader>
@@ -80,6 +80,7 @@ export default function RejectedReviewDialog({ pr, isOpen, onClose, onConfirm, i
                   <Th>Item</Th>
                   <Th isNumeric>Open</Th>
                   <Th isNumeric>Keep (use as is)</Th>
+                  <Th isNumeric>Supplier discount ₹</Th>
                   <Th isNumeric>Retest</Th>
                   <Th isNumeric>Scrap</Th>
                   <Th isNumeric>Still to return</Th>
@@ -93,6 +94,9 @@ export default function RejectedReviewDialog({ pr, isOpen, onClose, onConfirm, i
                       <Td><Text fontSize="sm">{l.itemName}</Text><Text fontSize="xs" color="fg.subtle">{l.unit}</Text></Td>
                       <Td isNumeric>{formatNumber(l.open)}</Td>
                       <Td isNumeric>{input(l, "keep", "Keep")}</Td>
+                      <Td isNumeric>
+                        <Tooltip label="Before GST, for what is kept. A debit note is made for it." hasArrow><Box>{input(l, "discount", "Supplier discount", !(qty(partOf(l).keep) > 0))}</Box></Tooltip>
+                      </Td>
                       <Td isNumeric>{input(l, "retest", "Retest", !canRetest)}</Td>
                       <Td isNumeric>{input(l, "scrap", "Scrap")}</Td>
                       <Td isNumeric><Text as="span" color={left < 0 ? "red.500" : "fg.default"} fontWeight="medium">{formatNumber(left)}</Text></Td>

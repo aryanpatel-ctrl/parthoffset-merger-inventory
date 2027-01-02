@@ -98,6 +98,8 @@ export const RIGHTS: RightDef[] = [
     ['client_read', 'See clients'], ['client_create', 'Create clients'], ['client_update', 'Edit clients'],
     ['product_read', 'See products'], ['product_create', 'Create products'], ['product_update', 'Edit products'],
     ['machine_read', 'See machines'], ['machine_create', 'Create machines'], ['machine_update', 'Edit machines'],
+    // A tool whose life is used up is refurbished first; who holds this may allow it so many uses more (Master › Tools)
+    ['tool_life_allow', 'Allow a tool past its life to be used'],
     // Master › Machine Types (report 2026-12-01; the Machine form's box offers the active ones to whoever edits machines)
     ['machineType_read', 'See machine types and their history'], ['machineType_create', 'Create machine types'], ['machineType_update', 'Edit and deactivate machine types'],
     // Master › Holiday List (ERPNext: Holiday List; 0234): the days off capacity planning skips
@@ -151,6 +153,8 @@ export const RIGHTS: RightDef[] = [
     ['workOrder_jobwork', 'Make, send, receive and close job work orders (an operation at a job worker, on a challan)'],
     ['workOrder_downtime', 'Record machine breakdowns and move them through repair, test and release'],
     ['workOrder_extra_issue', 'Approve extra material above the plan and resolve shift handover differences'],
+    ['scrap_declare', 'Declare scrap into the scrap yard (a Scrap Note) and cancel one'],
+    ['scrap_sell', 'Sell scrap out of the scrap yard (a Scrap Sale) and cancel one'],
     ['workOrder_complete', 'Receive a work order\'s finished goods, complete it, stop it for good and close it'],
   ]),
   ...Object.values(STEP_KINDS).flatMap((k) => kindRights('Production', k.right, `${k.label.toLowerCase()} steps`, ['read', 'create', 'update', 'delete'])),
@@ -161,6 +165,8 @@ export const RIGHTS: RightDef[] = [
     ['stock_frozen_edit', 'Create or edit stock transactions in frozen stock (Stock Frozen Up To, Freeze Stocks Older Than)'],
     ['materialRequisition_read', 'See MRs'], ['materialRequisition_create', 'Raise MRs'], ['materialRequisition_update', 'Edit, submit, cancel and close MRs'],
     ['materialRequisition_approve', 'Review MRs and send them for RFQ'],
+    // Owner 2027-01-01: another paper used instead is signed on its own before it is issued
+    ['materialRequisition_substitute', 'Sign for another paper used instead of the one asked'],
     // Owner 2026-11-23: incoming material taken for a job no more urgent than the one it was promised to (Review › Stock ▸)
     ['supply_reassign', 'Take incoming material promised to another job, whatever its urgency'],
     ['rfq_read', 'See RFQs'], ['rfq_create', 'Make RFQs'], ['rfq_send', 'Send RFQs and quote links, remind suppliers, change the quote deadline'], ['rfq_quote', 'Record quotes'],
@@ -190,6 +196,7 @@ export const RIGHTS: RightDef[] = [
     ['inventoryAudit_approve', 'Complete stock counts and make their adjustment'],
   ]),
   own('Inventory', 'materialRequisition_approve', 'Review your own MRs'),
+  own('Inventory', 'materialRequisition_substitute', 'Sign for another paper you chose yourself'),
   own('Inventory', 'quotationReview_approve', 'Choose suppliers on a quotation review you sent'),
   own('Inventory', 'grn_qc', 'Record the QC of goods you received'),
   own('Inventory', 'stockAdjustment_approve', 'Approve your own Stock Reconciliations'),

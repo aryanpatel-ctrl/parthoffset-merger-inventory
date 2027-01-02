@@ -11,6 +11,7 @@ import { usePermission } from "../../../hooks/usePermission";
 import { DocPage, FieldSection, ItemsGrid, formatDate, formatDateTime, formatMoney, formatNumber, formatQty, formatRate } from "../../../shared/doc";
 import { docUrlOf } from "../utils/docLifecycle";
 import { movementLabel, referenceOf } from "../utils/stockMovement";
+import PalletRacks from "../pallets/PalletRacks";
 import useInventoryEnums from "../hooks/useInventoryEnums";
 
 const STOCK_LIST = "/admin/manufacturing/tracking";
@@ -155,6 +156,7 @@ export default function StockItemPage() {
   const qcable = (l) => canQc && !!l.batchNumber && (l.batchStatus === "blocked" || (!!l.expiryDate && l.stockType === "unrestricted"));
   const incomingCount = comingIn.purchaseOrders.length + comingIn.grns.length + comingIn.rfqs.length;
   const pendingOnPos = comingIn.purchaseOrders.reduce((t, p) => t + p.pending, 0);
+  const lateOnPos = comingIn.purchaseOrders.reduce((t, p) => t + (p.late || 0), 0);
   const inQc = comingIn.grns.reduce((t, g) => t + g.received, 0);
 
   // Where the item stands, in one sentence
@@ -162,7 +164,7 @@ export default function StockItemPage() {
   const extras = [
     item.quarantine > 0 ? `${q(item.quarantine)} in quarantine.` : "",
     inQc > 0 ? `${q(inQc)} received, waiting for QC.` : "",
-    pendingOnPos > 0 ? `${q(pendingOnPos)} on order.` : "",
+    pendingOnPos > 0 ? `${q(pendingOnPos)} on order${lateOnPos > 0 ? `, ${q(lateOnPos)} of it late` : ""}.` : "",
   ].filter(Boolean).join(" ");
   let notice;
   if (item.quantity <= 0 && item.itemTotal > 0) notice = { color: "purple", text: `No usable stock: ${q(item.quarantine + item.expired)} is in quarantine or expired.` };
@@ -176,7 +178,7 @@ export default function StockItemPage() {
     <SimpleGrid columns={{ base: 2, md: 4, xl: 7 }} spacing={3} px={{ base: 2, md: 4 }} pt={3}>
       <Figure label="On hand (usable)" value={q(item.quantity)} hint={`${item.lots} lot${item.lots === 1 ? "" : "s"} · ${item.bins} bin${item.bins === 1 ? "" : "s"}`} />
       <Figure label="Reserved" value={q(item.reserved)} color={item.reserved > 0 ? "orange.600" : undefined} hint={reservedFor.map((r) => r.jobCardNo || r.requisitionNo).join(", ") || "for no job"} />
-      <Figure label="Free" value={q(item.free)} color={item.free > 0 ? "green.600" : undefined} hint="any job may take it" />
+      <Figure label="Free" value={q(item.free)} color={item.free > 0 ? "green.600" : undefined} hint="not held for a job" />
       <Figure label="Quarantine" value={q(item.quarantine)} hint={item.expired > 0 ? `+ ${q(item.expired)} expired` : "not usable"} />
       <Figure label="Item total" value={q(item.itemTotal)} hint="usable + quarantine" />
       <Figure label="Stock value (now)" value={formatMoney(item.value)} hint={`avg ${formatRate(item.rate)} / ${unit} now`} />
@@ -230,7 +232,7 @@ export default function StockItemPage() {
           { key: "received", label: "Received", align: "right", render: (p) => (p.received === null ? <Muted>—</Muted> : q(p.received)) },
           { key: "inGrn", label: "At store (GRN)", align: "right", render: (p) => (p.inGrn > 0 ? q(p.inGrn) : <Muted>—</Muted>) },
           { key: "pending", label: "To arrive", align: "right", render: (p) => <Text as="span" fontWeight="medium">{q(p.pending)}</Text> },
-          { key: "expected", label: "Expected", render: (p) => formatDate(p.expected) || "—" },
+          { key: "expected", label: "Expected", render: (p) => <>{formatDate(p.expected) || "—"}{p.late > 0 && <Badge ml={2} colorScheme="red">Late</Badge>}</> },
         ]} />
       </Box>
       <Box>
@@ -324,6 +326,7 @@ export default function StockItemPage() {
             <ItemsGrid mode="read" columns={lotColumns} rows={shownLots} rowKey={(l) => l._id} emptyText="No stock in any bin" />
             {emptiedLots > 0 && <Text fontSize="xs" color="fg.subtle" mt={2}>{emptiedLots} emptied lot{emptiedLots === 1 ? "" : "s"} not shown (see Movements).</Text>}
           </FieldSection>
+          {item.item && <PalletRacks item={String(item.item)} onPut={query.refetch} />}
         </Box>
       ),
     },
@@ -367,7 +370,7 @@ export default function StockItemPage() {
     <BatchQcDialog lot={batchQc?.lot} mode={batchQc?.mode} isOpen={!!batchQc} onClose={() => setBatchQc(null)} onConfirm={confirmBatchQc} isLoading={savingBatchQc} />
     <DocPage
       title={item.itemName}
-      subtitle={[item.itemCode, labelOf("itemTypes", item.itemType === "chemical" ? "ink" : item.itemType), unit].filter(Boolean).join(" · ")}
+      subtitle={[item.specification, item.itemCode, labelOf("itemTypes", item.itemType === "chemical" ? "ink" : item.itemType), unit].filter(Boolean).join(" · ")}
       indicator={<Tooltip label="Usable stock against its minimum / maximum"><span><Pill {...status} indicator={item.status} /></span></Tooltip>}
       secondaryAction={{ label: "Back to Stock Balance", onClick: () => navigate(STOCK_LIST) }}
       notice={notice}

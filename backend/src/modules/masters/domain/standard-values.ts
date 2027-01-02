@@ -155,6 +155,8 @@ export const BASELINE_REASONS: { kind: ReasonKind; code: string; label: string; 
   { kind: 'downtime', code: 'BREAK', label: 'Tea / lunch break', needsNote: false },
   { kind: 'downtime', code: 'SHIFT_OVER', label: 'Shift over', needsNote: false },
   { kind: 'downtime', code: 'DAY_OVER', label: 'Day over', needsNote: false },
+  // A run stopped because its order was put on hold (owner 2027-01-02)
+  { kind: 'downtime', code: 'ORDER_HOLD', label: 'Order on hold', needsNote: false },
   { kind: 'extra_material', code: 'SPOILED', label: 'Sheets spoiled', needsNote: false },
   { kind: 'extra_material', code: 'SHORT', label: 'Less was given', needsNote: false },
   { kind: 'extra_material', code: 'MORE', label: 'More is needed', needsNote: false },
@@ -359,6 +361,7 @@ export const LISTED_REASONS: { kind: ReasonKind; code: string; label: string; ne
   // Owner 2026-11-23: why another paper of the same Paper Type is used (Review › Stock ▸)
   { kind: 'paper_alternative', code: 'BIGGER_SIZE', label: "Same paper, bigger size (cut down)", needsNote: false, appliesTo: [] },
   { kind: 'paper_alternative', code: 'NEAR_GSM', label: "Near GSM, the job allows it", needsNote: false, appliesTo: [] },
+  { kind: 'paper_alternative', code: 'CUSTOMER_PAPER', label: "The customer gave the paper", needsNote: false, appliesTo: [] },
   { kind: 'paper_alternative', code: 'URGENT', label: "Urgent: the asked paper is not in stock", needsNote: false, appliesTo: [] },
   { kind: 'paper_alternative', code: 'OTHER', label: "Other", needsNote: true, appliesTo: [] },
   // Owner 2026-11-23: why less than asked is approved (Review › Stock ▸)
@@ -405,4 +408,5 @@ export const LISTED_REASONS: { kind: ReasonKind; code: string; label: string; ne
   { kind: 'issue_type', code: 'PARTIAL', label: "Partial", needsNote: false, appliesTo: [] },
   { kind: 'return_type', code: 'REJECTION', label: "Rejected at quality check", needsNote: false, appliesTo: [] },
   { kind: 'debit_note_type', code: 'REJECTION', label: "Rejected goods", needsNote: false, appliesTo: [] },
+  { kind: 'debit_note_type', code: 'DISCOUNT', label: "Discount on goods kept", needsNote: false, appliesTo: [] },
 ];

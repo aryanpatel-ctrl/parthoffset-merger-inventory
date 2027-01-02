@@ -14,6 +14,7 @@ import BasePrintTemplate from "./BasePrintTemplate";
 import { mergedForSupplier } from "./poLines";
 import { formatDateForDisplay } from "../../../utils/dateHelpers";
 import useInventoryEnums from "../../../modules/inventory/hooks/useInventoryEnums";
+import { inStockWords } from "../../doc/format";
 
 /**
  * Purchase Order Print Template
@@ -145,6 +146,9 @@ const POPrintTemplate = ({ data }) => {
               </Td>
               <Td borderColor="gray.300" fontSize="xs" py={1} isNumeric>
                 {item.quantity || 0}
+                {inStockWords(item) && (
+                  <Text fontSize="xs" color="gray.500">{inStockWords(item)}</Text>
+                )}
               </Td>
               <Td borderColor="gray.300" fontSize="xs" py={1}>
                 {item.unit || "-"}

@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { boolean, check, date, foreignKey, index, integer, jsonb, numeric, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
-import { departments, tenants } from './core';
+import { departments, tenants, users } from './core';
 import { documents } from './documents';
 import { items } from './masters';
 import { companies, plants, storageLocations } from './org';
@@ -117,6 +117,9 @@ export const mrLines = pgTable('mr_lines', {
   // Unreserve (0248; ERPNext: the Work Order's Stock Reservation › Unreserve): the line gave up its hold, with a reason. It
   // then holds only its own goods (bought and received for it), as a stopped job's lines, until Reserve puts it back in the
   // queue behind the lines holding now
+  // The day the hold ends when typed on the line (Stock Reservations › Extend, 0369); none: by the setting stock.hold_days
+  // from the day it first held (0: never). After it the line holds only its own goods, unless its job is released or running
+  holdUntil: date('hold_until'),
   holdReleasedAt: timestamp('hold_released_at', { withTimezone: true }),
   holdReleasedBy: uuid('hold_released_by'),
   holdReleaseReason: text('hold_release_reason'),
@@ -126,6 +129,11 @@ export const mrLines = pgTable('mr_lines', {
   // Another paper of the same Paper Type taken for the line (owner 2026-11-23, Review › Stock ▸ "Other FBB"): this line is
   // that paper, for part of what the original line needs; it follows the original's decision
   alternativeOf: uuid('alternative_of'),
+  // Another paper needs its own sign-off before it is issued (0374): who took it, who signed it, when and how it was agreed
+  substituteBy: uuid('substitute_by'),
+  substituteOkBy: uuid('substitute_ok_by'),
+  substituteOkAt: timestamp('substitute_ok_at', { withTimezone: true }),
+  substituteNote: text('substitute_note'),
   // Sent to buying (Send for RFQ) by the approver
   sentForRfqAt: timestamp('sent_for_rfq_at', { withTimezone: true }),
 }, (t) => [
@@ -139,6 +147,10 @@ export const mrLines = pgTable('mr_lines', {
   index('mr_lines_item').on(t.tenantId, t.itemId),
   index('mr_lines_parent').on(t.tenantId, t.parentLineId),
   index('mr_lines_alternative').on(t.tenantId, t.alternativeOf),
+  index('mr_lines_substitute_by_fk_idx').on(t.tenantId, t.substituteBy),
+  index('mr_lines_substitute_ok_by_fk_idx').on(t.tenantId, t.substituteOkBy),
+  foreignKey({ name: 'mr_lines_substitute_by_fk', columns: [t.tenantId, t.substituteBy], foreignColumns: [users.tenantId, users.id] }),
+  foreignKey({ name: 'mr_lines_substitute_ok_by_fk', columns: [t.tenantId, t.substituteOkBy], foreignColumns: [users.tenantId, users.id] }),
   foreignKey({ name: 'mr_lines_mr_fk', columns: [t.tenantId, t.mrId], foreignColumns: [materialRequisitions.tenantId, materialRequisitions.id] }).onDelete('cascade'),
   foreignKey({ name: 'mr_lines_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
   foreignKey({ name: 'mr_lines_parent_fk', columns: [t.tenantId, t.parentLineId], foreignColumns: [t.tenantId, t.id] }),

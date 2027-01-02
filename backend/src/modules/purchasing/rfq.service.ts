@@ -74,6 +74,8 @@ export interface RfqInput {
   quoteDeadline?: string | null;
   validityDays?: number | null;
   remarks?: string | null;
+  /** More may be asked than the jobs still need (owner 2027-01-01: a full pallet, a better rate): the rest is free stock */
+  beyondNeed?: boolean;
 }
 
 export interface QuoteInput {
@@ -132,7 +134,7 @@ export class RfqService {
   }
 
   /** The RFQ lines, checked: approved MR lines of this plant sent for RFQ, each no more than it still needs */
-  private async lineValues(ctx: Ctx, plantId: string, lines: RfqInput['lines'], exceptRfqId?: string) {
+  private async lineValues(ctx: Ctx, plantId: string, lines: RfqInput['lines'], exceptRfqId?: string, beyondNeed = false) {
     if (!Array.isArray(lines) || lines.length === 0) throw new DomainError('An RFQ needs at least one MR line', 422);
     // Each MR locked (in a fixed order, so two RFQs never deadlock) before what it still needs is read: two RFQs made at
     // once never ask the same need twice (as a direct PO locks its MR)
@@ -162,10 +164,11 @@ export class RfqService {
       const figures = (await this.mrs.figures(ctx, mr.id, { exceptRfqId })).find((f) => f.lineId === row.line.id)?.figures;
       const open = units.round(figures?.toRfq ?? 0, item.stockUom);
       const typed = units.round(input.quantity ?? open, item.stockUom);
+      if (beyondNeed && !(open > 0)) throw new DomainError(`${at}: nothing left to ask for ${where}`, 409);
       if (!(typed > 0)) throw new DomainError(`${at}: nothing left to ask for ${where}`, 409);
       // An ink is bought in whole packs (SAP: the rounding value): the need rounded up may be asked, and is what is asked
       const pack = packSizeOf(item);
-      if (roundTo(typed - (pack ? inWholePacks(open, pack) : open), 3) > 0) throw new DomainError(`${at}: ${where} still needs only ${open} (asked ${typed})`, 422);
+      if (!beyondNeed && roundTo(typed - (pack ? inWholePacks(open, pack) : open), 3) > 0) throw new DomainError(`${at}: ${where} still needs only ${open} (asked ${typed})`, 422);
       const quantity = pack ? inWholePacks(typed, pack) : typed;
       // Asked in a unit the item converts (refused otherwise, with the item's units)
       if (askedUom !== item.stockUom) {
@@ -234,7 +237,7 @@ export class RfqService {
     if (!plant) throw new DomainError('Which plant is the RFQ for?', 422);
     if (actor) assertCan(actor, 'rfq_create', { companyId: plant.companyId, plantId: plant.id }, 'make an RFQ');
     await this.checkTerms(ctx, input, await this.today(ctx, plant.companyId));
-    const lines = await this.lineValues(ctx, plant.id, input.lines);
+    const lines = await this.lineValues(ctx, plant.id, input.lines, undefined, input.beyondNeed === true);
     const supplierList = await this.supplierIds(ctx, input.suppliers);
     if (await this.byItemType(ctx, { companyId: plant.companyId, plantId: plant.id })) await this.assertSuppliersSell(ctx, supplierList, await this.oneTypeOf(ctx, lines.map((l) => l.itemId)));
     const id = randomUUID();

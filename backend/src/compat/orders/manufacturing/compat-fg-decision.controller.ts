@@ -38,7 +38,7 @@ export class CompatFgDecisionController {
         .filter((r) => !want || ['number', 'orderNumber', 'productName', 'clientName', 'batch'].some((k) => String((r as Record<string, unknown>)[k] ?? '').toLowerCase().includes(want)));
       return {
         data: rows.slice(offset, offset + limit), pagination: { page, limit, total: rows.length, totalPages: Math.max(1, Math.ceil(rows.length / limit)) },
-        counts: { decide: lots.length, rework: of.rework.length, done: of.done.length }, reasons: await this.fg.reasons(ctx),
+        counts: { decide: lots.length, rework: of.rework.length, done: of.done.length }, reasons: await this.fg.reasons(ctx), useAsIsOk: await this.fg.customerOkAsked(ctx, plantIds),
       };
     })));
   }
@@ -54,7 +54,7 @@ export class CompatFgDecisionController {
       assertCan(who, QC_RIGHT, at, 'decide on finished goods at this plant');
       return this.fg.decide(ctx, {
         orderId: await platformId(ctx.tx, documents, body?.orderId, 'Order not found'), itemId: await platformId(ctx.tx, items, body?.itemId, 'Item not found'), storageLocationId,
-        batch: textOf(body?.batch), good: body?.good, rework: body?.rework, scrap: body?.scrap, reason: body?.reason, note: body?.note,
+        batch: textOf(body?.batch), good: body?.good, useAsIs: body?.useAsIs, concession: body?.concession, customerBy: body?.customerBy, customerOn: body?.customerOn, rework: body?.rework, scrap: body?.scrap, reason: body?.reason, note: body?.note,
       });
     });
     return oldOk(`${out.number}: decided`, mongoIds(out));

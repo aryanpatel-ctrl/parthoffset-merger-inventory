@@ -24,15 +24,22 @@ export default function JobWorkDialog({ isOpen, onClose, woId, seq, downtimeId =
     if (!isOpen) return;
     apiClient.get(`/shop-floor/${woId}/${seq}`).then((res) => {
       const jw = res.data.jobWork;
+      // What is here; nothing here: straight from the job worker before
+      const there = (jw.away || []).reduce((t, a) => t + a.left, 0);
+      const first = there > 0 && (jw.stillToRun || 0) - there <= 0 ? jw.away[0] : null;
       setC(res.data);
       setF({
-        machineId: idOf(jw.workers.find((w) => w.planned || w.does)) || "", quantity: String(Math.floor(jw.stillToRun || 0)), expectedReturn: jw.planned?.returnDate || "",
-        vehicle: "", transporter: "", ewayBill: "", changeReason: "",
+        machineId: idOf(jw.workers.find((w) => w.planned || w.does)) || "", quantity: String(Math.floor(first ? Math.min(jw.stillToRun || 0, first.left) : Math.max(0, (jw.stillToRun || 0) - there))), expectedReturn: jw.planned?.returnDate || "",
+        vehicle: "", transporter: "", ewayBill: "", changeReason: "", fromJwoId: first?.jwoId || "",
       });
     }).catch(() => setC(false));
   }, [isOpen, woId, seq]);
   const jw = c?.jobWork;
   const planned = jw?.workers?.find((w) => w.planned);
+  // Goods still at the job worker before: here (us), or straight from there, all of what is there (owner 2027-01-01)
+  const away = jw?.away || [];
+  const awayAll = away.reduce((t, a) => t + a.left, 0);
+  const from = (id) => setF((x) => ({ ...x, fromJwoId: id, quantity: String(Math.floor(id ? Math.min(jw.stillToRun || 0, away.find((a) => a.jwoId === id)?.left || 0) : Math.max(0, (jw.stillToRun || 0) - awayAll))) }));
   const other = !!(planned && f.machineId && f.machineId !== idOf(planned));
   const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.value }));
 
@@ -50,7 +57,7 @@ export default function JobWorkDialog({ isOpen, onClose, woId, seq, downtimeId =
       onConfirm={async (note) => {
         const res = await apiClient.post("/job-work", {
           woId, seq: Number(seq), downtimeId, machineId: f.machineId, quantity: Number(f.quantity), expectedReturn: f.expectedReturn,
-          vehicle: f.vehicle || null, transporter: f.transporter || null, ewayBill: f.ewayBill || null, note: note || null, changeReason: other ? f.changeReason : null,
+          vehicle: f.vehicle || null, transporter: f.transporter || null, ewayBill: f.ewayBill || null, note: note || null, ...((jw.away || []).length ? { fromJwoId: f.fromJwoId || null } : {}), changeReason: other ? f.changeReason : null,
         });
         onClose();
         navigate(`/admin/manufacturing/job-work/view/${idOf(res.data)}`);
@@ -65,6 +72,11 @@ export default function JobWorkDialog({ isOpen, onClose, woId, seq, downtimeId =
             </Select></FormControl>
           <FormControl><CustomFormLabel>{`Quantity (${c.op.inUnit})`}</CustomFormLabel><CustomInput type="number" value={f.quantity} onChange={set("quantity")} data-testid="jw-quantity" /></FormControl>
           <FormControl><CustomFormLabel>Expected back</CustomFormLabel><CustomInput type="date" value={f.expectedReturn} onChange={set("expectedReturn")} data-testid="jw-return" /></FormControl>
+          {away.length > 0 && <FormControl><CustomFormLabel>Goods go from</CustomFormLabel>
+            <Select {...select} value={f.fromJwoId} onChange={(e) => from(e.target.value)} aria-label="Goods go from" data-testid="jw-from">
+              <option value="">Our factory</option>
+              {away.map((a) => <option key={a.jwoId} value={a.jwoId}>{`${a.supplierName}: ${a.left.toLocaleString("en-IN")} there (${a.number})`}</option>)}
+            </Select></FormControl>}
           {other && <FormControl gridColumn="span 2"><CustomFormLabel>Why another job worker</CustomFormLabel><CustomInput value={f.changeReason} onChange={set("changeReason")} data-testid="jw-change-reason" /></FormControl>}
           <FormControl><CustomFormLabel>Vehicle</CustomFormLabel><CustomInput value={f.vehicle} onChange={set("vehicle")} /></FormControl>
           <FormControl><CustomFormLabel>Transporter</CustomFormLabel><CustomInput value={f.transporter} onChange={set("transporter")} /></FormControl>

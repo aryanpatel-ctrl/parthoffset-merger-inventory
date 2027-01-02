@@ -66,7 +66,8 @@ export class StockViewService {
     ]);
     const itemOf = new Map(itemInfo.map((i) => [i.id, i]));
     const locOf = new Map(locInfo.map((l) => [l.id, l]));
-    const lots: ViewLot[] = rows.map((r) => {
+    // What lies in work in process or at a vendor (reusable waste, our blanks: 0375) is in the Stock Ledger, never the store's to handle
+    const lots: ViewLot[] = rows.filter((r) => !['wip', 'vendor'].includes(locOf.get(r.storageLocationId)?.kind ?? '')).map((r) => {
       const loc = locOf.get(r.storageLocationId);
       const key = lotIdOf(r);
       const at = dates.get(key);
@@ -134,7 +135,7 @@ export class StockViewService {
     const where = inScope(scope, sql`b.company_id`, sql`b.plant_id`);
     const res = await ctx.tx.execute<{ item_id: string }>(sql`
       select distinct b.item_id from stock_balances b
-      where b.quantity = 0 and b.special_stock = '' ${where ? sql`and ${where}` : sql``}
+      where b.quantity = 0 and b.special_stock = '' and b.item_id not in (select s.id from items s where s.system_key is not null) ${where ? sql`and ${where}` : sql``}
         and not exists (select 1 from stock_balances c where c.item_id = b.item_id and c.special_stock = '' and c.quantity > 0 ${inScope(scope, sql`c.company_id`, sql`c.plant_id`) ? sql`and ${inScope(scope, sql`c.company_id`, sql`c.plant_id`)}` : sql``})
         ${itemType ? sql`and b.item_id in (select i.id from items i where i.item_type = ${itemType})` : sql``}`);
     return res.rows.map((r) => r.item_id);

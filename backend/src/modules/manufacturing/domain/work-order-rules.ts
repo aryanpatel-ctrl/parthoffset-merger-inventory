@@ -104,6 +104,7 @@ export const TOOL_STATES = {
   reserved: 'Ready, reserved for its slot',
   issued: 'Issued (in use)',
   damaged: 'Damaged',
+  refurbish: 'Refurbish required',
   retired: 'Retired',
 } as const;
 export type ToolState = keyof typeof TOOL_STATES;
@@ -111,7 +112,7 @@ export type ToolState = keyof typeof TOOL_STATES;
 export const TOOL_TABS: Record<string, ToolState[]> = {
   to_request: ['not_requested'],
   in_progress: ['requested', 'with_vendor', 'to_review', 'correction'],
-  not_ready: ['not_registered', 'inspect', 'issued', 'damaged', 'retired'],
+  not_ready: ['not_registered', 'inspect', 'issued', 'damaged', 'refurbish', 'retired'],
   ready: ['ready', 'reserved'],
 };
 const STEP_STATES: Record<string, ToolState> = { pending: 'requested', draft: 'requested', sent: 'with_vendor', viewed: 'with_vendor', responded: 'to_review', correction_required: 'correction', rejected: 'correction', drawing_approved: 'with_vendor' };
@@ -151,6 +152,10 @@ export interface ReleaseFacts {
   /** The operations it comes after that are not finished yet, while it waits for them (owner 2026-12-25; a setting) */
   finishFirst?: string[];
   heldOrders: string[];
+  /** Its sample not approved by the customer yet (owner 2027-01-01); none: nothing waits */
+  sampleWaits?: string | null;
+  /** Its sales orders cancelled now, and whether that is every one of them (then nothing is left to make it for) */
+  cancelledOrders?: string[]; everyOrderCancelled?: boolean;
   /** The day the last placed operation ends, the days after it for final inspection and dispatch, the due date */
   lastDay: string | null; afterDays: number; dueDate: string;
   late: (typeof RELEASE_LATE_RULES)[number];
@@ -190,7 +195,13 @@ export const releaseChecks = (f: ReleaseFacts): ReleaseCheck[] => {
   const finishFirst = f.finishFirst ?? [];
   add('order', 'Route order', !f.before.length && !finishFirst.length, f.before.length ? `Release ${f.before.join(', ')} first: ${f.step.label} comes after it`
     : finishFirst.length ? waitsForWords(f.step.label, finishFirst, 'released') as string : 'Every operation before it released');
-  add('holds', 'Holds', !f.heldOrders.length, f.heldOrders.length ? `On hold: ${f.heldOrders.join(', ')}` : 'No order on hold');
+  const cancelled = f.cancelledOrders ?? [];
+  // A cancelled order (the architecture flow, release: the sales order still approved): every one cancelled stops the
+  // release; one of several only says so, the others are still made
+  add('holds', 'Orders', !f.heldOrders.length && !cancelled.length,
+    [f.heldOrders.length ? `On hold: ${f.heldOrders.join(', ')}` : '', cancelled.length ? `Cancelled: ${cancelled.join(', ')}${f.everyOrderCancelled ? ' (nothing is left to make it for: stop the job)' : ''}` : ''].filter(Boolean).join('; ') || 'No order on hold or cancelled',
+    f.heldOrders.length > 0 || !!f.everyOrderCancelled);
+  if (f.sampleWaits) add('sample', 'Sample', false, f.sampleWaits);
   if (f.qc) {
     add('qc', 'In-process QC', !!f.qc.template, f.qc.template ? `${f.qc.template} for the ${f.qc.asks}`
       : `${f.step.label} asks QC of the ${f.qc.asks} but has no QC template: set one on the Process Master or make an in-process check list for it (Master › QC Check Lists)`);

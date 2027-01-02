@@ -40,6 +40,8 @@ export const orderSeeds = ({ requirePlatform, app, asAdmin, legacyId }) => {
     sheets: get('./dist/modules/production/job-sheet.service.js', 'JobSheetService'),
     machines: get('./dist/modules/masters/machines.service.js', 'MachinesService'),
     ledger: get('./dist/modules/stock/stock-ledger.service.js', 'StockLedgerService'),
+    plans: get('./dist/modules/manufacturing/job-plan.service.js', 'JobPlanService'),
+    wos: get('./dist/modules/manufacturing/work-order.service.js', 'WorkOrderService'),
   };
   const L = legacyId;
   const named = (list, name) => list.data.find((r) => String(r.name).trim().toLowerCase() === name.toLowerCase());
@@ -95,34 +97,39 @@ export const orderSeeds = ({ requirePlatform, app, asAdmin, legacyId }) => {
     return { artCard, box, email, client, product, paper, p186, millA, millB };
   })();
 
+  /** A complete Job Sheet of `quantity` sheets, from its order to the sheet */
+  const jobSheet = async (ctx, { sheets, dieCut } = {}) => {
+    const m = await masters(ctx);
+    const quantity = Number(sheets) || 1000;
+    const plants = await ctx.tx.execute(requirePlatform('drizzle-orm').sql`select id from plants order by code limit 1`);
+    const plantId = plants.rows[0].id;
+    const [order] = await svc.orders.create(ctx, { plantId, orderModeId: m.email.id, clientId: m.client.id, productId: m.product.id, paperTypeId: m.artCard.id, quantity, artworkNumber: `AW-E2E-${seeded + 1}` });
+    const { sob } = await svc.flow.completeOrder(ctx, order.id);
+    await svc.sobs.update(ctx, sob.id, { processSide: 'front', front: { colors: { c: true, m: true, y: true, k: true, pantone: false }, pantoneInkIds: [] }, ...(dieCut ? { dieCut: true } : {}) });
+    await svc.flow.completeSob(ctx, sob.id);
+    const aw = await svc.artworks.openOfSob(ctx, sob.id);
+    await svc.artworks.update(ctx, aw.id, { nvz: ['No'] });
+    await approveAndLock(ctx, aw.id);
+    const sheet = await svc.sheets.create(ctx, {
+      plantId, paperItemId: m.paper.id, paperCut: 1, wastage: 0, jobSize: '23 x 36', frontImageUrl: 'https://res.cloudinary.com/demo/image/upload/e2e-front.jpg',
+      rows: [{ artworkId: aw.id, ups: 1, productionQty: quantity }],
+    });
+    await svc.sheets.complete(ctx, sheet.id, { withoutPdfReason: 'E2E seed: no imposed PDF, inks at 1 Kg a colour' });
+    seeded += 1;
+    return svc.sheets.get(ctx, sheet.id);
+  };
+
   return {
     'POST /seed-order-masters': async () => asAdmin(async (ctx) => {
       const m = await masters(ctx);
       return {
-        client: { id: L(m.client.id), name: m.client.name }, product: { id: L(m.product.id), name: m.product.name }, box: L(m.box.id), artCard: L(m.artCard.id),
+        client: { id: L(m.client.id), name: m.client.name }, product: { id: L(m.product.id), name: m.product.name }, box: L(m.box.id), artCard: L(m.artCard.id), paper: { id: L(m.paper.id), name: m.paper.name },
         email: L(m.email.id), p186: L(m.p186.id), millA: { id: L(m.millA.id), name: m.millA.name }, millB: { id: L(m.millB.id), name: m.millB.name },
       };
     }),
-    'POST /seed-job-sheet': async ({ sheets, dieCut } = {}) => asAdmin(async (ctx) => {
-      const m = await masters(ctx);
-      const quantity = Number(sheets) || 1000;
-      const plants = await ctx.tx.execute(requirePlatform('drizzle-orm').sql`select id from plants order by code limit 1`);
-      const plantId = plants.rows[0].id;
-      const [order] = await svc.orders.create(ctx, { plantId, orderModeId: m.email.id, clientId: m.client.id, productId: m.product.id, paperTypeId: m.artCard.id, quantity, artworkNumber: `AW-E2E-${seeded + 1}` });
-      const { sob } = await svc.flow.completeOrder(ctx, order.id);
-      await svc.sobs.update(ctx, sob.id, { processSide: 'front', front: { colors: { c: true, m: true, y: true, k: true, pantone: false }, pantoneInkIds: [] }, ...(dieCut ? { dieCut: true } : {}) });
-      await svc.flow.completeSob(ctx, sob.id);
-      const aw = await svc.artworks.openOfSob(ctx, sob.id);
-      await svc.artworks.update(ctx, aw.id, { nvz: ['No'] });
-      await approveAndLock(ctx, aw.id);
-      const sheet = await svc.sheets.create(ctx, {
-        plantId, paperItemId: m.paper.id, paperCut: 1, wastage: 0, jobSize: '23 x 36', frontImageUrl: 'https://res.cloudinary.com/demo/image/upload/e2e-front.jpg',
-        rows: [{ artworkId: aw.id, ups: 1, productionQty: quantity }],
-      });
-      await svc.sheets.complete(ctx, sheet.id, { withoutPdfReason: 'E2E seed: no imposed PDF, inks at 1 Kg a colour' });
-      seeded += 1;
-      const done = await svc.sheets.get(ctx, sheet.id);
-      return { id: L(sheet.id), jobSheetNo: done.number };
+    'POST /seed-job-sheet': async (body) => asAdmin(async (ctx) => {
+      const done = await jobSheet(ctx, body);
+      return { id: L(done.id), jobSheetNo: done.number };
     }),
     // A paper of the same Paper Type as the given one, bigger, with stock in the main plant's store (owner 2026-11-23:
     // Review › Stock ▸ lists the other papers of a line's Paper Type); the given paper gets a Paper Type when it has none
@@ -141,6 +148,22 @@ export const orderSeeds = ({ requirePlatform, app, asAdmin, legacyId }) => {
       const [{ id: storageLocationId }] = (await ctx.tx.execute(sql`select id from storage_locations where plant_id = ${plantId} and kind = 'store' order by code limit 1`)).rows;
       await svc.ledger.post(ctx, { lines: [{ movementType: 'opening', itemId: other.id, storageLocationId, quantity, rate: 1 }] });
       return { id: L(other.id), name: other.name };
+    }),
+    // An MR made for stock turned into a job's own (its job: a Job Sheet), as Review sees it: only a job's MR chooses
+    // stock and another paper (owner 2027-01-01: who signs for another paper)
+    'POST /mr-for-job': async ({ mrId } = {}) => asAdmin(async (ctx) => {
+      const { sql } = requirePlatform('drizzle-orm');
+      const sheet = await jobSheet(ctx, {});
+      await ctx.tx.execute(sql`update material_requisitions set mr_type = 'job', job_doc_id = ${sheet.id}::uuid, purpose_reason_id = null where replace(id::text, '-', '') like ${`${mrId}%`}`);
+      return { ok: true };
+    }),
+    // Another plant with its own store
+    'POST /seed-plant': async ({ name = 'Second plant' } = {}) => asAdmin(async (ctx) => {
+      const { sql } = requirePlatform('drizzle-orm');
+      const [{ id: companyId }] = (await ctx.tx.execute(sql`select id from companies order by created_at limit 1`)).rows;
+      const plant = await svc.org.createPlant(ctx, { companyId, code: 'P2', name });
+      const store = await svc.org.createStorageLocation(ctx, { plantId: plant.id, code: 'P2S', name: `${name} store`, kind: 'store' });
+      return { id: L(plant.id), name, store: store.name };
     }),
     // An open PO for an item, due in so many days, promised to an MR line (none: free, bought for stock), sent to the
     // supplier (owner 2026-11-23: Review › Stock ▸ "Coming in")

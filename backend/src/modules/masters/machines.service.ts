@@ -61,6 +61,9 @@ export interface MachineInput {
   /** A job worker's work centre: the supplier (role job work) whose works run it; none for ours */
   supplierId?: string | null;
   maxColours?: number | string | null;
+  /** The lightest and heaviest paper it takes (GSM); none: any */
+  minGsm?: number | string | null;
+  maxGsm?: number | string | null;
   makeReadyWasteSheets?: number | string | null;
   runningWastePct?: number | string | null;
   crewSize?: number | string | null;
@@ -108,7 +111,7 @@ const calibrationOf = (last: unknown, due: unknown) => {
 };
 const FIELDS = ['name', 'machineType', 'machineTypeId', 'plateType', 'plateTypeId', 'plateLengthMm', 'plateWidthMm', 'gripperMm', 'department', 'departmentId', 'serialNumber', 'lastCalibratedOn', 'calibrationDueOn', 'speedPerHour', 'speedUnit',
   'makeReadyMinutes', 'changeOverMinutes', 'costPerHour', 'minSheetLengthIn', 'minSheetWidthIn', 'maxSheetLengthIn', 'maxSheetWidthIn', 'operationKinds', 'outside',
-  'supplierId', 'maxColours', 'makeReadyWasteSheets', 'runningWastePct', 'crewSize', 'productionCapacity', 'description', 'floorStatus', 'labourRatePerHour', 'capacityHoursPerDay', 'extraDetails', 'holidayListId'] as const;
+  'supplierId', 'maxColours', 'minGsm', 'maxGsm', 'makeReadyWasteSheets', 'runningWastePct', 'crewSize', 'productionCapacity', 'description', 'floorStatus', 'labourRatePerHour', 'capacityHoursPerDay', 'extraDetails', 'holidayListId'] as const;
 /** Its Holiday List's name, as the master has it now */
 const holidayListNameSql = sql<string | null>`(select hl.holiday_list_name from holiday_lists hl where hl.id = ${qualified(machines.holidayListId)})`;
 const NUMERIC = ['plateLengthMm', 'plateWidthMm', 'gripperMm', 'makeReadyMinutes', 'changeOverMinutes', 'costPerHour', 'minSheetLengthIn', 'minSheetWidthIn',
@@ -131,6 +134,13 @@ const asText = (v: Record<(typeof NUMERIC)[number], number | null>) => Object.fr
 export const FLOOR_STATUSES = ['Problem', 'Maintenance', 'Setup'] as const;
 /** Whether a press is saved only with the most colours it prints in one pass (owner 2026-12-12: the passes are planned from it) */
 export const PRESS_NEEDS_COLOURS = 'masters.press_needs_colours';
+/** The paper weights it takes: each a whole GSM, the lightest not above the heaviest */
+const gsmRangeOf = (min: unknown, max: unknown) => {
+  const minGsm = wholeOf(min as never, 'The lightest paper (GSM)', 1, 2000);
+  const maxGsm = wholeOf(max as never, 'The heaviest paper (GSM)', 1, 2000);
+  if (minGsm !== null && maxGsm !== null && minGsm > maxGsm) throw new DomainError(`The lightest paper (${minGsm} GSM) is above the heaviest (${maxGsm} GSM)`, 422);
+  return { minGsm, maxGsm };
+};
 const floorStatusOf = (v: unknown): string | null => {
   const t = typeof v === 'string' ? v.trim() : '';
   if (!t) return null;
@@ -182,6 +192,7 @@ export class MachinesService {
       ...sheetSizesOf(input),
       operationKinds: operationKindsOf(input.operationKinds, kinds),
       maxColours: wholeOf(input.maxColours, 'The most colours in one pass', 1, 12),
+      ...gsmRangeOf(input.minGsm, input.maxGsm),
       makeReadyWasteSheets: wholeOf(input.makeReadyWasteSheets, 'The make-ready waste (sheets at each plate change)', 0, 100000),
       runningWastePct: percentOf(input.runningWastePct, 'The running waste'),
       crewSize: wholeOf(input.crewSize, 'The crew', 0, 50),
@@ -428,7 +439,7 @@ export class MachinesService {
       speedPerHour: machines.speedPerHour, speedUnit: machines.speedUnit, makeReadyMinutes: machines.makeReadyMinutes, changeOverMinutes: machines.changeOverMinutes,
       costPerHour: machines.costPerHour, minSheetLengthIn: machines.minSheetLengthIn, minSheetWidthIn: machines.minSheetWidthIn, maxSheetLengthIn: machines.maxSheetLengthIn,
       maxSheetWidthIn: machines.maxSheetWidthIn, operationKinds: machines.operationKinds, outside: machines.outside, supplierId: machines.supplierId,
-      maxColours: machines.maxColours, makeReadyWasteSheets: machines.makeReadyWasteSheets, runningWastePct: machines.runningWastePct, crewSize: machines.crewSize, productionCapacity: machines.productionCapacity, description: machines.description, floorStatus: machines.floorStatus,
+      maxColours: machines.maxColours, minGsm: machines.minGsm, maxGsm: machines.maxGsm, makeReadyWasteSheets: machines.makeReadyWasteSheets, runningWastePct: machines.runningWastePct, crewSize: machines.crewSize, productionCapacity: machines.productionCapacity, description: machines.description, floorStatus: machines.floorStatus,
       labourRatePerHour: machines.labourRatePerHour, capacityHoursPerDay: machines.capacityHoursPerDay, status: machines.status,
       // Its place (a machine, a work area, a job worker's) and department: the forms choosing a press read them
       placeKind: machines.placeKind, departmentId: machines.departmentId,

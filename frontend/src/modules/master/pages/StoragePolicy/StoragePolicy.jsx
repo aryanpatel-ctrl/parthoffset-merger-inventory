@@ -194,7 +194,7 @@ export default function StoragePolicy() {
                     <FormControl data-testid="storage-item">
                       <CustomFormLabel>Item</CustomFormLabel>
                       <CustomSelect isSearchable onSearch={searchItems} placeholder="Search item" value={form.itemId} onChange={(e) => set("itemId", e.target.value)}>
-                        {mergeById([], foundItems).map((i) => <option key={i._id} value={i._id}>{`${i.name}${i.code ? ` (${i.code})` : ""}`}</option>)}
+                        {mergeById([], foundItems).map((i) => <option key={i._id} value={i._id}>{`${i.said || i.name}${i.code ? ` (${i.code})` : ""}`}</option>)}
                       </CustomSelect>
                     </FormControl>
                   )}

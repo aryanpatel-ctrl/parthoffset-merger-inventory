@@ -19,6 +19,7 @@ import { checkLinkDecline, checkLinkQuote, ExtensionAsk, LinkQuoteInput, linkOpe
 import { QuoteExtensionService } from './quote-extension.service';
 import { QuoteLinkService } from './quote-link.service';
 import { RFQ, RfqService } from './rfq.service';
+import { paperSpecs } from '../inventory-desk/item-views';
 
 /** Business events for the buyer's alert (the current app's buyer email when a supplier answers on its link) */
 export const RFQ_SUPPLIER_QUOTED = 'RFQ.supplier_quoted';
@@ -155,6 +156,7 @@ export class SupplierQuotePageService {
     const leadDays = (await this.settings.get<number>(ctx, DEFAULT_LEAD_DAYS, { companyId: rfq.companyId, plantId: rfq.plantId })).value;
     const validityDays = (await this.settings.get<number>(ctx, QUOTE_VALIDITY_DAYS, { companyId: rfq.companyId, plantId: rfq.plantId })).value;
     const groups = rfqGroups(rfq.lines);
+    const specs = await paperSpecs(ctx, rfq.lines.map((l) => l.itemId));
     return {
       state, stateMessage: state === 'open' ? null : state === 'closed' ? CLOSED : DEADLINE_PASSED, canSubmit: state === 'open', canDecline: state === 'open' && answer.response !== 'quoted',
       canRequestExtension: !!q && asked?.status !== 'pending',
@@ -166,7 +168,7 @@ export class SupplierQuotePageService {
         // Ours: the supplier quotes on them and can't change them
         paymentTerms: rfq.paymentTerms, paymentTermsLabel: await paymentTermsLabelOf(ctx, rfq.paymentTerms), paymentTermsLocked: true,
         // An item several MRs ask, once (owner 2026-11-26): its quantity their sum, known by its first line
-        lines: groups.map(({ first: l, askedQuantity, quantity }, i) => ({ rfqLineId: l.id, lineNo: i + 1, itemName: l.itemName, specification: l.specification, quantity: askedQuantity, uom: l.askedUom, gstPercent: itemGst.get(l.itemId) as number, ...(l.askedUom !== l.uom ? { inStock: { quantity, uom: l.uom } } : {}) })),
+        lines: groups.map(({ first: l, askedQuantity, quantity }, i) => ({ rfqLineId: l.id, lineNo: i + 1, itemName: l.itemName, specification: l.specification || specs.get(l.itemId) || null, quantity: askedQuantity, uom: l.askedUom, gstPercent: itemGst.get(l.itemId) as number, ...(l.askedUom !== l.uom ? { inStock: { quantity, uom: l.uom } } : {}) })),
       },
       // How its GST will be worked out (a supplier that may not charge GST quotes at 0%)
       defaults: { deliveryDays: leadDays, validityDays },

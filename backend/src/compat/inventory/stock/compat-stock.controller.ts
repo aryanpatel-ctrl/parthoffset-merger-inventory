@@ -1,3 +1,4 @@
+import { itemChoices } from '../item-choices';
 import { Body, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
 import { eq, sql } from 'drizzle-orm';
 import { Principal, scopesFor } from '../../../core/authz/authz';
@@ -26,6 +27,7 @@ import {
 import { StockSection, stockSectionOf } from '../../../modules/masters/domain/item-types';
 import { StockViewService } from './stock-view.service';
 import { HeldInService } from '../../../modules/stock/held-in.service';
+import { paperSpecs } from '../../../modules/inventory-desk/item-views';
 
 const STOCK_READ = 'stock_read';
 
@@ -190,7 +192,8 @@ export class CompatStockController {
         .filter((l) => matches({ itemName: l.itemName, itemCode: l.itemCode, batchNumber: l.batch }, ['itemName', 'itemCode', 'batchNumber'], text(q.search)));
       // The page first, then only its rows in the current app's shape (not every lot of the factory)
       const one = pageOfRows(chosen, q);
-      return { ...one, data: one.data.map((l) => oldStockRow(l, { itemTotal: totals.get(l.itemId), holders: allocations.get(`${l.itemId}|${l.plantId}`)?.holders })) };
+      const specs = await paperSpecs(ctx, one.data.map((l) => l.itemId));
+      return { ...one, data: one.data.map((l) => ({ ...oldStockRow(l, { itemTotal: totals.get(l.itemId), holders: allocations.get(`${l.itemId}|${l.plantId}`)?.holders }), specification: specs.get(l.itemId) || null })) };
     });
     return oldOk('Stock entries fetched successfully', page);
   }
@@ -201,6 +204,13 @@ export class CompatStockController {
     const out = new Map<string, number>();
     for (const l of all) out.set(l.itemId, round3((out.get(l.itemId) ?? 0) + l.quantity));
     return out;
+  }
+
+  /** Any item of the master, in stock or never yet: what a found or opening stock line may be (Stock Reconciliation) */
+  @Get('all-items')
+  @RequirePermission(STOCK_READ)
+  async allItems(@Auth() who: Principal, @Query() q: Record<string, unknown>) {
+    return oldOk('Items', await read(this.db, who, async (ctx) => mongoIds(await itemChoices(ctx, { q: text(q.search), limit: Number(q.limit) || undefined }))));
   }
 
   /** Stock Balance: one row per item. ?search, itemType, itemGroup (its branch), template (its variants), section (store or floor: that inventory only), zero=hide, low=1, sort, page, limit */
@@ -245,11 +255,13 @@ export class CompatStockController {
     }
     const facts = await this.view.itemFacts(ctx, ids, allocations);
     const known = ids.filter((id) => facts.has(id));
-    if (!f.section) return known.map((id) => oldItemRow(facts.get(id)!, lotsOf.get(id) ?? []));
+    const specs = await paperSpecs(ctx, known);
+    const specOf = (id: string) => ({ specification: specs.get(id) || null });
+    if (!f.section) return known.map((id) => ({ ...oldItemRow(facts.get(id)!, lotsOf.get(id) ?? []), ...specOf(id) }));
     const { section, withEmpty } = f;
     // A section lists the items standing in it; with the empty ones, the store's every item and the floor's its floor items
     const listed = known.filter((id) => (lotsOf.get(id) ?? []).some((l) => sectionOfLot(l) === section) || (withEmpty && (section === 'store' || facts.get(id)!.stockSection === 'floor')));
-    return listed.map((id) => oldSectionRow(facts.get(id)!, lotsOf.get(id) ?? [], section, (plantId) => allocations.get(`${id}|${plantId}`)?.holders ?? []));
+    return listed.map((id) => ({ ...oldSectionRow(facts.get(id)!, lotsOf.get(id) ?? [], section, (plantId) => allocations.get(`${id}|${plantId}`)?.holders ?? []), ...specOf(id) }));
   }
 
   /**
@@ -307,7 +319,7 @@ export class CompatStockController {
       const { lots, allocations } = await this.view.lots(ctx, scope, { itemIds: [itemId], includeQc: true });
       const stockLots = lots.filter((l) => l.state !== 'in_qc');
       const facts = (await this.view.itemFacts(ctx, [itemId], allocations)).get(itemId)!;
-      const summary = oldItemRow(facts, stockLots);
+      const summary = { ...oldItemRow(facts, stockLots), specification: (await paperSpecs(ctx, [itemId])).get(itemId) || null };
       const holders = facts.holders;
       const lines = await this.view.holderLines(ctx, holders.map((h) => h.lineId));
       // Where each hold sits (owner 2026-11-17, derived): its own received lots, then the free stock it would take
@@ -331,15 +343,18 @@ export class CompatStockController {
       const inQc = lots.filter((l) => l.state === 'in_qc');
       const sources = await this.view.lastInflows(ctx, inQc);
       // Each open PO's supplier, delivery date and its lines of this item (ordered and received, stock units)
-      const poIds = [...new Set((p?.docs.onOrder ?? []).map((d) => d.docId))];
+      const onPos = [...new Map([...(p?.docs.onOrder ?? []), ...(p?.docs.late ?? [])].map((d) => [d.docId, { docId: d.docId, number: d.number }])).values()];
+      const qtyIn = (list: { docId: string; qty: number }[] | undefined, id: string) => list?.find((d) => d.docId === id)?.qty ?? 0;
+      const poIds = onPos.map((d) => d.docId);
       const poFacts = new Map((poIds.length ? (await ctx.tx.execute<{ id: string; supplier: string; expected: string | null; ordered: string; received: string }>(sql`
         select po.id, s.name as supplier, min(coalesce(l.delivery_date, po.delivery_date))::text as expected, sum(l.quantity_stock) as ordered, sum(l.received_stock) as received
         from purchase_orders po join suppliers s on s.id = po.supplier_id join po_lines l on l.po_id = po.id and l.item_id = ${itemId} and l.status <> 'cancelled'
         where po.id in ${poIds} group by po.id, s.name, po.delivery_date`)).rows : []).map((r) => [r.id, r]));
       const comingIn = {
-        purchaseOrders: (p?.docs.onOrder ?? []).map((d) => {
+        purchaseOrders: onPos.map((d) => {
+          const late = qtyIn(p?.docs.late, d.docId);
           const f = poFacts.get(d.docId);
-          return { id: L(d.docId), number: d.number, status: null, supplier: f?.supplier ?? '', expected: f?.expected ?? null, ordered: f ? round3(Number(f.ordered)) : null, received: f ? round3(Number(f.received)) : null, inGrn: 0, pending: d.qty };
+          return { id: L(d.docId), number: d.number, status: null, supplier: f?.supplier ?? '', expected: f?.expected ?? null, ordered: f ? round3(Number(f.ordered)) : null, received: f ? round3(Number(f.received)) : null, inGrn: 0, pending: round3(qtyIn(p?.docs.onOrder, d.docId) + late), late };
         }),
         grns: inQc.map((l) => {
           const s = sources.get(l.lotId);
@@ -381,13 +396,14 @@ export class CompatStockController {
       const holdings = await this.returns.heldInLots(ctx, held);
       // The returns' ids, looked up once for every lot
       const ids = await this.view.docIdsByNumber(ctx, 'PR', [...new Set(holdings.flatMap((h) => h.numbers))]);
+      const specs = await paperSpecs(ctx, held.map((l) => l.itemId));
       const rows = [];
       for (const [i, l] of held.entries()) {
         const s = sources.get(l.lotId);
         const holding = holdings[i];
         const since = s?.moment ? new Date(s.moment) : l.lastIn;
         rows.push({
-          stockId: l.lotId, itemType: l.itemType, item: L(l.itemId), itemName: l.itemName, batchNumber: l.batch || null,
+          stockId: l.lotId, itemType: l.itemType, item: L(l.itemId), itemName: l.itemName, specification: specs.get(l.itemId) || null, batchNumber: l.batch || null,
           supplierLot: s?.source_batch && s.source_batch !== l.batch ? s.source_batch : null, unit: l.uom, quantity: l.quantity, rate: l.rate, value: round2(l.value),
           location: L(l.storageLocationId), locationName: l.locationName, since: since ? since.toISOString() : null, ageDays: days(since),
           source: s ? { type: s.ref_type ? REFERENCE_TYPE[s.ref_type] ?? s.ref_type : null, number: s.ref_number ?? s.matdoc_number, id: L(s.ref_id), movementType: s.movement_type, remarks: s.reason } : null,

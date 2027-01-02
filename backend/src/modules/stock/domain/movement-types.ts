@@ -39,7 +39,7 @@ export interface MovementType {
   issues?: true;
   /**
    * A manufacturing document's movement (review M8): the only movements that post in work in process, finished goods
-   * and a job worker's place. The places it posts from (an in movement: where it lands) and a transfer's to, and the
+   * and a job worker's place (and a sent transfer's, the only ones in transit: 0375). The places it posts from (an in movement: where it lands) and a transfer's to, and the
    * special stock each side is: free (''), a Job Card's (job), an order's (order)
    */
   manufacturing?: { from: readonly LocationKind[]; fromSpecial: SpecialStock; to?: readonly LocationKind[]; toSpecial?: SpecialStock };
@@ -73,8 +73,30 @@ export const MOVEMENT_TYPES: Record<string, MovementType> = {
   receipt_count_more: { label: 'Counted at receipt (more)', direction: 'in', needsRate: false, fromDocument: true, sap: 'catch weight', quantityOnly: true },
   receipt_count_less: { label: 'Counted at receipt (less)', direction: 'out', needsRate: false, fromDocument: true, sap: 'catch weight', quantityOnly: true },
   transfer: { label: 'Transfer', direction: 'transfer', needsRate: false, fromDocument: false, sap: '311 / 321 / 344', direct: true },
+  // A transfer sent to another place (0375; SAP 303 / 305): in transit until that place has it; what never arrives goes
+  // back to the sender (from_transit) or is lost
+  to_transit: {
+    label: 'Sent, in transit', direction: 'transfer', needsRate: false, fromDocument: true, sap: '303',
+    manufacturing: { from: ['store', 'production'], fromSpecial: '', to: ['transit'], toSpecial: '' },
+  },
+  from_transit: {
+    label: 'Out of transit', direction: 'transfer', needsRate: false, fromDocument: true, sap: '305',
+    manufacturing: { from: ['transit'], fromSpecial: '', to: ['store', 'production'], toSpecial: '' },
+  },
+  transit_lost: { label: 'Lost in transit', direction: 'out', needsRate: false, fromDocument: true, sap: '551 (transit)', manufacturing: { from: ['transit'], fromSpecial: '' } },
   // Our blanks to a tooling vendor (owner 2026-12-26): out of our stock into the count kept at the vendor (VendorStockHooks)
   to_tool_vendor: { label: 'Sent to a tooling vendor', direction: 'out', needsRate: false, fromDocument: true, sap: '541 (tooling)' },
+  // Our blanks lying at a tooling vendor (0375): each change of the count kept there, in the vendor's own place
+  blank_in: { label: 'Blanks at a tooling vendor', direction: 'in', needsRate: false, rateOptional: true, fromDocument: true, sap: '541 (tooling, in)', manufacturing: { from: ['vendor'], fromSpecial: '' } },
+  blank_out: { label: 'Blanks used at a tooling vendor', direction: 'out', needsRate: false, fromDocument: true, sap: '543 (tooling)', manufacturing: { from: ['vendor'], fromSpecial: '' } },
+  // Reusable waste (0375): a process's scrap still good for a machine's setting, worth nothing, in work in process (its
+  // batch: the work order / operation) or with a job work order at the job worker
+  reuse_in: { label: 'Reusable waste kept', direction: 'in', needsRate: false, rateOptional: true, fromDocument: true, sap: '531 (reusable)', manufacturing: { from: ['wip', 'vendor'], fromSpecial: '' } },
+  reuse_out: { label: 'Reusable waste used', direction: 'out', needsRate: false, fromDocument: true, sap: '261 (reusable)', manufacturing: { from: ['wip', 'vendor'], fromSpecial: '' } },
+  reuse_move: {
+    label: 'Reusable waste to or from a job worker', direction: 'transfer', needsRate: false, fromDocument: true, sap: '541 (reusable)',
+    manufacturing: { from: ['wip', 'vendor'], fromSpecial: '', to: ['wip', 'vendor'], toSpecial: '' },
+  },
   // Manufacturing (M0g; their documents from M2: material issue and return, production entries, job work, final QC,
   // dispatch), each posted only by its document
   issue_to_job: {

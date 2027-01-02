@@ -1,3 +1,5 @@
+import { SettingsService } from '../../core/settings/settings.service';
+import { OPERATOR_LINK_DAYS } from './manufacturing-types';
 import { createHmac } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
@@ -22,6 +24,7 @@ import { FLOOR_RIGHT, QC_RIGHT, WORK_ORDER } from './manufacturing-types';
 import { SheetFlowService } from './sheet-flow.service';
 import { ShopFloorService } from './shop-floor.service';
 import { ISSUING } from './work-order.service';
+import { ORDER_HOLD } from './hold-stops';
 
 export const OPERATOR_TOLD = 'OPERATOR.told';
 export const OPERATOR_LINK = 'OPERATOR.link';
@@ -42,7 +45,7 @@ export const operatorPathOf = (tenantCode: string, token: string) => `/operator/
 const FROM_PHONE = 'told from the phone';
 
 /** What an operation waits for, in the phone page's few words, from the Shop Floor's own reasons */
-const waitOf = (why: string) => (why.startsWith('Waiting for') ? 'before' : why.startsWith('"') ? 'material' : / is down \(/.test(why) ? 'machine_down' : / is running /.test(why) ? 'machine_busy' : /^[^:]+: /.test(why) ? 'tool' : 'other');
+const waitOf = (why: string) => (/ is still drying: /.test(why) ? 'dry' : / are still at .* Came here on it /.test(why) ? 'before' : / is on hold since /.test(why) ? 'hold' : why.startsWith('Waiting for') ? 'before' : why.startsWith('"') ? 'material' : / is down \(/.test(why) ? 'machine_down' : / is running /.test(why) ? 'machine_busy' : /^[^:]+: /.test(why) ? 'tool' : 'other');
 
 /** A kind's reasons a person may choose, by their codes as the master keeps them (capitals); its starting list brought in for a company with none */
 const offered = async (ctx: Ctx, kind: ReasonKind) => {
@@ -76,6 +79,7 @@ export class OperatorLinkService {
     private readonly downtime: DowntimeService,
     private readonly qc: InProcessQcService,
     private readonly tools: ToolsService,
+    private readonly settings: SettingsService,
     @Inject(ENV) private readonly env: Env,
   ) {}
 
@@ -98,11 +102,19 @@ export class OperatorLinkService {
     await ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`operator-link:${personId}`}))`);
     const [live] = await ctx.tx.select().from(operatorLinks).where(and(eq(operatorLinks.personId, personId), isNull(operatorLinks.revokedAt))).limit(1);
     const [t] = await ctx.tx.select({ code: tenants.code }).from(tenants).where(eq(tenants.id, ctx.tenantId));
-    if (live && hashOf(this.tokenOf(live.id)) === live.tokenHash) return { ...live, path: operatorPathOf(t.code, this.tokenOf(live.id)) };
-    // Made with another server secret: it can't be shown again, so a new one takes its place
+    // The days it works from now (a setting; 0: until it is stopped); each send or copy gives it the days again
+    const [p] = await ctx.tx.select({ plantId: floorPeople.plantId }).from(floorPeople).where(eq(floorPeople.id, personId));
+    const days = (await this.settings.get<number>(ctx, OPERATOR_LINK_DAYS, { plantId: p.plantId })).value;
+    const expiresAt = days > 0 ? new Date(Date.now() + days * 86_400_000) : null;
+    const over = !!live?.expiresAt && live.expiresAt.getTime() <= Date.now();
+    if (live && !over && hashOf(this.tokenOf(live.id)) === live.tokenHash) {
+      await ctx.tx.update(operatorLinks).set({ expiresAt }).where(eq(operatorLinks.id, live.id));
+      return { ...live, expiresAt, path: operatorPathOf(t.code, this.tokenOf(live.id)) };
+    }
+    // Its days are over, or made with another server secret: a new one takes its place
     if (live) await ctx.tx.update(operatorLinks).set({ revokedAt: new Date(), revokedBy: ctx.userId }).where(eq(operatorLinks.id, live.id));
     const [{ id }] = (await ctx.tx.execute<{ id: string }>(sql`select gen_random_uuid() as id`)).rows;
-    const [made] = await ctx.tx.insert(operatorLinks).values({ id, tenantId: ctx.tenantId, personId, tokenHash: hashOf(this.tokenOf(id)), createdBy: ctx.userId }).returning();
+    const [made] = await ctx.tx.insert(operatorLinks).values({ id, tenantId: ctx.tenantId, personId, tokenHash: hashOf(this.tokenOf(id)), expiresAt, createdBy: ctx.userId }).returning();
     return { ...made, path: operatorPathOf(t.code, this.tokenOf(id)) };
   }
 
@@ -158,7 +170,7 @@ export class OperatorLinkService {
       .where(and(eq(outboundMessages.purpose, 'operator_link'), eq(outboundMessages.partyId, holder.id))).orderBy(desc(outboundMessages.createdAt)).limit(1) : [];
     return {
       message: msg ?? null,
-      holder: holder ?? null, link: link ? { sentAt: link.sentAt, openedAt: link.openedAt } : null,
+      holder: holder ?? null, link: link ? { sentAt: link.sentAt, openedAt: link.openedAt, expiresAt: link.expiresAt, over: !!link.expiresAt && link.expiresAt.getTime() <= Date.now() } : null,
       // The photo by its path, as the screens read every file
       reports: reports.map((r) => ({ ...r, photo: r.photoFileId ? `files/${r.photoFileId}` : null, quantity: r.quantity === null ? null : Number(r.quantity) })),
       countDue: !!con.run?.countDue, operatorDoneAt: con.run?.operatorDoneAt ?? null,
@@ -204,6 +216,7 @@ export class OperatorLinkService {
     }
     const link = await this.linkOf(ctx, p.id);
     let message = `${p.name} has their link already: the job shows on it by itself`;
+    // A link made new (the last one's days over) was never sent
     if (!link.sentAt || input.resend === true) {
       const off = !p.mobile ? `no mobile number for ${p.name} (Master › Employees)` : !this.env.PUBLIC_APP_URL ? 'the public address for links is not set' : whatsappOff;
       if (off) message = `Not sent on WhatsApp (${off}): use Copy link`;
@@ -232,7 +245,7 @@ export class OperatorLinkService {
       status = 'new_needed';
       const [t] = r.toolId ? await ctx.tx.select().from(tools).where(eq(tools.id, r.toolId)).limit(1) : [];
       if (t?.condition === 'issued') await this.tools.move(ctx, t.id, 'return', { uses: Math.max(1, Math.round(c.run?.input ?? 1)), note: `Back damaged from ${c.wo.number} operation ${seq}` });
-      if (t && ['issued', 'inspect', 'ready'].includes(t.condition)) await this.tools.move(ctx, t.id, 'inspect_damaged', { note: `Damaged on ${c.wo.number} operation ${seq} ${c.op.label}` });
+      if (t && ['issued', 'inspect', 'ready', 'refurbish'].includes(t.condition)) await this.tools.move(ctx, t.id, 'inspect_damaged', { note: `Damaged on ${c.wo.number} operation ${seq} ${c.op.label}` });
     } else if (r.kind === 'tool' && answer === 'ready') {
       const notReady = c.tools.filter((t) => t.toolId && !['issued', 'ready'].includes(t.condition ?? ''));
       if (notReady.length) throw new DomainError(`${notReady.map((t) => `${t.toolCode ?? t.label} is ${(t.conditionLabel ?? 'not ready').toLowerCase()}`).join(', ')}: make it Ready in Tooling first`, 409);
@@ -255,7 +268,7 @@ export class OperatorLinkService {
     if (!tenant) throw new DomainError(NOT_VALID, 404);
     return this.db.inContext({ tenantId: tenant.id }, async (ctx) => {
       const [l] = await ctx.tx.select({ id: operatorLinks.id, openedAt: operatorLinks.openedAt, personId: floorPeople.id, name: floorPeople.name, plantId: floorPeople.plantId, mobile: floorPeople.mobile, status: floorPeople.status })
-        .from(operatorLinks).innerJoin(floorPeople, eq(floorPeople.id, operatorLinks.personId)).where(and(eq(operatorLinks.tokenHash, hashOf(token)), isNull(operatorLinks.revokedAt))).limit(1);
+        .from(operatorLinks).innerJoin(floorPeople, eq(floorPeople.id, operatorLinks.personId)).where(and(eq(operatorLinks.tokenHash, hashOf(token)), isNull(operatorLinks.revokedAt), sql`(${operatorLinks.expiresAt} is null or ${operatorLinks.expiresAt} > now())`)).limit(1);
       if (!l || l.status !== 1) throw new DomainError(NOT_VALID, 404);
       if (!l.openedAt) await ctx.tx.update(operatorLinks).set({ openedAt: new Date() }).where(eq(operatorLinks.id, l.id));
       return work(ctx, { id: l.personId, name: l.name, plantId: l.plantId, mobile: l.mobile });
@@ -318,7 +331,7 @@ export class OperatorLinkService {
       // Every sales order on the job; after Blanking the one this operation is for (owner 2026-12-28)
       orders: c.wo.orders.filter((o) => !c.op.orderId || o.orderId === c.op.orderId).map((o) => ({ id: o.orderId, sob: o.sobNumber, product: o.productName, ups: o.ups, quantity: o.quantity })),
       flow: !c.flow ? null : {
-        opening: c.flow.opening, left: c.flow.left, uses: c.flow.uses.map(({ id, category, quantity, fromSeq, from }) => ({ id, category, quantity, fromSeq, from })), scraps: c.flow.scraps, canScrap: c.flow.canScrap, usedTotal: c.flow.usedTotal, wasted: c.flow.wasted,
+        opening: c.flow.opening, left: c.flow.left, uses: c.flow.uses.map(({ id, category, quantity, fromSeq, fromWoId, from }) => ({ id, category, quantity, fromSeq, fromWoId, from })), scraps: c.flow.scraps, canScrap: c.flow.canScrap, usedTotal: c.flow.usedTotal, wasted: c.flow.wasted,
         takesFirst: c.flow.takesFirst, makeReady: run ? run.phase === 'make_ready' : c.flow.makeReadyNeeded && (!!c.start.plannedMachineId || c.qc.firstSheetNeeded),
         toolsOk: !!c.flow.toolsOkAt, toolsNeeded: c.flow.tools.length > 0, firstSheet: waitsQc ? 'wait_qc' : c.flow.firstSheet, stopWhy: c.flow.stopMakeReadyWhy, seconds: c.flow.seconds, ticking: c.flow.ticking,
         count: { ...c.flow.count, orders: c.flow.count.orders?.map(({ orderId, sobNumber, productName, ups, must, good, sorting }) => ({ id: orderId, sob: sobNumber, product: productName, ups, must, good, sorting })) ?? null },
@@ -329,6 +342,8 @@ export class OperatorLinkService {
       pause: run?.status === 'paused' ? { code: pauseCode, label: run.pause?.reasonLabel ?? null } : null,
       blocked: run?.status !== 'paused' ? null : c.downtime.open ? 'machine' : toolProblem ? 'tool' : null,
       canMachine: !!run?.machineId,
+      // Its order is on hold (owner 2027-01-02): stop, and say so once
+      hold: c.hold?.inHouse ? { needsStop: c.hold.needsStop } : null,
       materials: c.materials.map((m) => ({
         id: m.mrLineId, name: m.itemName, unit: m.uom, decimals: m.decimals, planned: m.planned, left: m.left,
         // Its sheets follow from the count; what is weighed or measured is typed
@@ -344,14 +359,16 @@ export class OperatorLinkService {
     const jobs = [];
     for (const m of (await this.mine(ctx, person)).slice(0, 10)) jobs.push(await this.jobOf(ctx, m.woId, m.seq));
     // Reasons with a note to write are the supervisor's; a broken machine and a plate problem are under Help
-    const pauses = (await offered(ctx, 'downtime')).filter((r) => !r.needsNote && !['BREAKDOWN', 'NO_TOOL', 'NO_OPERATOR'].includes(r.code));
+    const pauses = (await offered(ctx, 'downtime')).filter((r) => !r.needsNote && !['BREAKDOWN', 'NO_TOOL', 'NO_OPERATOR', ORDER_HOLD].includes(r.code));
     // What the customer decides is not an operator's reason either
     const words = (list: { code: string; label: string }[]) => list.map(({ code, label }) => ({ code, label }));
     return {
       name: person.name, jobs,
       reasons: { pause: words(pauses), short: words((await offered(ctx, 'close_short')).filter((r) => r.code !== 'CUSTOMER')), extra: words(await offered(ctx, 'extra_material')),
         // Why a first sheet is not OK (owner 2026-12-27): Master › Reasons › QC reject
-        sheet: (await offered(ctx, 'qc_reject')).map(({ code, label, needsNote }) => ({ code, label, needsNote })) },
+        sheet: (await offered(ctx, 'qc_reject')).map(({ code, label, needsNote }) => ({ code, label, needsNote })),
+        // Why sheets are reusable waste or final scrap (owner 2027-01-01): Master › Reasons › Waste
+        waste: words((await offered(ctx, 'waste')).filter((r) => !r.needsNote)) },
     };
   }
 
@@ -450,7 +467,8 @@ export class OperatorLinkService {
       if (c.run?.status === 'paused') throw no('paused', 'Press Start again first');
       if (!c.qc.template) throw no('supervisor', `${c.op.label} has no QC template (Master › QC Check Lists)`);
       const points = Array.isArray(input.points) ? input.points as { parameter?: unknown; value?: unknown }[] : [];
-      const { marks, missing, result } = markPoints(c.qc.template.points, points);
+      // On the phone the operator reads one sample a point; the several samples of a point are QC's own check (0368)
+      const { marks, missing, result } = markPoints(c.qc.template.points.map((p) => ({ ...p, samples: 1 })), points);
       if (missing.length) throw no('missing', `Not answered: ${missing.join(', ')}`);
       const byQc = await this.qc.firstSheetByQc(ctx, c.op.operation);
       const passed = result === 'approved';
@@ -517,7 +535,7 @@ export class OperatorLinkService {
   }
 
   /** Sheets the Make Ready used */
-  use(company: string, token: string, key: unknown, input: { category?: unknown; quantity?: unknown; fromSeq?: unknown }) {
+  use(company: string, token: string, key: unknown, input: { category?: unknown; quantity?: unknown; fromSeq?: unknown; fromWoId?: unknown }) {
     return this.step(company, token, key, `Make Ready used ${Number(input.quantity) || 0} sheets`, (ctx, woId, seq) => this.flow.use(ctx, woId, seq, input));
   }
 
@@ -534,8 +552,21 @@ export class OperatorLinkService {
     return this.step(company, token, key, 'Make Ready stopped', (ctx, woId, seq) => this.flow.stopMakeReady(ctx, woId, seq, { uses: input.uses }));
   }
 
+  /** STOPPED: its order is on hold, the machine is stopped (owner 2027-01-02) */
+  holdStopped(company: string, token: string, key: unknown) {
+    return this.act(company, token, key, async (ctx, person, woId, seq, c) => {
+      if (!c.hold?.needsStop) return;
+      await this.floor.holdStopped(ctx, woId, seq, { personId: person.id });
+      await this.tell(ctx, person, woId, c, `Stopped: ${c.hold.orders.join(', ')} is on hold`);
+      await this.noted(ctx, person, woId, seq, 'stopped, its order is on hold');
+    });
+  }
+
   startProduction(company: string, token: string, key: unknown) {
-    return this.step(company, token, key, 'Production started', (ctx, woId, seq) => this.flow.startProduction(ctx, woId, seq));
+    return this.step(company, token, key, 'Production started', async (ctx, woId, seq, c) => {
+      if (c.hold) throw no('hold', c.hold.why);
+      return this.flow.startProduction(ctx, woId, seq);
+    });
   }
 
   stopProduction(company: string, token: string, key: unknown) {
@@ -543,7 +574,7 @@ export class OperatorLinkService {
   }
 
   /** What came out (Good, Sorting, Scrap; at Blanking each sales order's pieces), the material it used, and what is left to take back */
-  output(company: string, token: string, key: unknown, input: { scanId?: unknown; good?: unknown; sorting?: unknown; scrap?: unknown; waste?: unknown; orders?: unknown; materials?: unknown; leftOver?: unknown }) {
+  output(company: string, token: string, key: unknown, input: { scanId?: unknown; good?: unknown; sorting?: unknown; scrap?: unknown; reusable?: unknown; finalScrap?: unknown; reusableReason?: unknown; scrapReason?: unknown; waste?: unknown; orders?: unknown; materials?: unknown; leftOver?: unknown }) {
     return this.act(company, token, key, async (ctx, person, woId, seq, c) => {
       if (!c.run || !c.flow) throw no('not_started', 'It is not started');
       const { materials, missing } = this.usedOf(c, Number(c.flow.opening.total), input.materials);
@@ -551,7 +582,7 @@ export class OperatorLinkService {
         throw no('material_short', missing.join('; '));
       }
       const orders = Array.isArray(input.orders) ? (input.orders as { id?: unknown; good?: unknown; sorting?: unknown; waste?: unknown }[]).map((o) => ({ orderId: o?.id, good: o?.good, sorting: o?.sorting, waste: o?.waste })) : undefined;
-      const out = await this.flow.count(ctx, woId, seq, { scanId: input.scanId, good: input.good, sorting: input.sorting, scrap: input.scrap, waste: input.waste, orders, materials, note: `Counted by ${person.name}, ${FROM_PHONE}` });
+      const out = await this.flow.count(ctx, woId, seq, { scanId: input.scanId, good: input.good, sorting: input.sorting, scrap: input.scrap, reusable: input.reusable, finalScrap: input.finalScrap, reusableReason: input.reusableReason, scrapReason: input.scrapReason, waste: input.waste, orders, materials, note: `Counted by ${person.name}, ${FROM_PHONE}` });
       const left = await this.leftOver(ctx, person, woId, seq, out, input.leftOver);
       const toQc = out.run?.status !== 'done';
       if (toQc) await this.tell(ctx, person, woId, c, 'Finished: its output waits for in-process QC', QC_RIGHT);
@@ -618,6 +649,7 @@ export class OperatorLinkService {
       if (!c.run) throw no('not_started', 'It is not started');
       if (c.run.status !== 'paused') return;
       if (c.run.countDue) throw no('count', 'Count what was made first');
+      if (c.hold) throw no('hold', c.hold.why);
       if (c.downtime.open) throw no('machine_down', 'The machine is being repaired');
       if ((await this.openReports(ctx, woId, seq, 'tool')).length) throw no('tool', 'The plate or die is not ready yet');
       await this.floor.resume(ctx, woId, seq);

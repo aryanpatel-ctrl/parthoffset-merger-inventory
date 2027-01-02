@@ -62,11 +62,15 @@ export class MrFiguresService {
     // Bought for stock (common stock, replenishment, or the Floor tick): a job's short line goes on the Low stock list
     const onFloor = await this.policies.boughtForStock(ctx, itemIds, plantIds);
     // The reviewer's buy quantity of each line (owner 2026-11-19): the free stock it counts stops at its cap
-    const buys = new Map((await ctx.tx.select({ id: mrLines.id, buyQty: mrLines.buyQty }).from(mrLines).where(inArray(mrLines.id, ids)))
-      .map((r) => [r.id, r.buyQty === null ? null : Number(r.buyQty)]));
+    const chosen = await ctx.tx.select({ id: mrLines.id, buyQty: mrLines.buyQty, reviewQty: mrLines.reviewQty }).from(mrLines).where(inArray(mrLines.id, ids));
+    const buys = new Map(chosen.map((r) => [r.id, r.buyQty === null ? null : Number(r.buyQty)]));
+    // Not approved yet, its own part chosen in Stock ▸ (another paper covers the rest): short of that part only
+    const parts = new Map(chosen.filter((r) => r.reviewQty !== null).map((r) => [r.id, Number(r.reviewQty)]));
     // A Job Card's MR holds and is issued, and what it lacks is sent for RFQ from its review as any MR's (owner 2026-11-11:
     // Material Planning gone); a floor item is on the buying list instead (lineFigures)
-    for (const l of lines) {
+    for (const given of lines) {
+      const part = given.state.decision === 'approved' ? undefined : parts.get(given.lineId);
+      const l = part === undefined ? given : { ...given, state: { ...given.state, quantity: part } };
       const key = `${l.itemId}|${l.plantId}`;
       const a = allocations.get(key);
       const c = reservesStock(l.mrType) ? cover.get(key) : undefined;

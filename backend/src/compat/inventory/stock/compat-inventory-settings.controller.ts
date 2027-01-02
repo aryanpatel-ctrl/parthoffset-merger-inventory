@@ -29,6 +29,7 @@ import { MADE_BY_THE_PLATFORM } from '../../../modules/stock/domain/mr-rules';
 import { grnRejectReasons } from '../../../modules/receiving/grn-reject-views';
 import { LETTERHEAD } from '../../../integration/integration-settings';
 import { PAPER_NEEDS_TYPE } from '../../../modules/masters/items.service';
+import { withSpecs } from '../../../modules/inventory-desk/item-views';
 
 /** The current app's own-work rights' words (core/utils/hasPermission OWN_RIGHTS); the platform's right for each below */
 const OWN_RIGHT_LABELS = { mr: 'Approve own MR', quotationReview: 'Review own quotation', qc: 'QC own receipt', adjustment: 'Approve own adjustment' };
@@ -264,7 +265,10 @@ export class CompatInventoryReportsController {
   @Get('stock-aging')
   @RequirePermission(INVENTORY_REPORT_READ)
   async aging(@Auth() who: Principal, @Query() q: Record<string, unknown>) {
-    const report = await read(this.db, who, async (ctx) => this.reports.aging(ctx, await this.query(ctx, q || {}), scopeOfAny(who, [INVENTORY_REPORT_READ])));
+    const report = await read(this.db, who, async (ctx) => {
+      const out = await this.reports.aging(ctx, await this.query(ctx, q || {}), scopeOfAny(who, [INVENTORY_REPORT_READ]));
+      return { ...out, data: await withSpecs(ctx, out.data as (typeof out.data)[number][], (r) => ('itemId' in r ? String(r.itemId) : null)) };
+    });
     return oldOk('Stock aging report generated', mongoIds({
       ...report, data: report.data.map((r) => ({ ...r, stockId: lotIdOf({ storageLocationId: String(r.storageLocationId), itemId: String(r.itemId), batch: String(r.batchNumber ?? ''), stockType: String(r.stockType) }) })),
     }));
@@ -273,7 +277,10 @@ export class CompatInventoryReportsController {
   @Get('stock-summary')
   @RequirePermission(INVENTORY_REPORT_READ)
   async summary(@Auth() who: Principal, @Query() q: Record<string, unknown>) {
-    const report = await read(this.db, who, async (ctx) => this.reports.balance(ctx, await this.query(ctx, q || {}), scopeOfAny(who, [INVENTORY_REPORT_READ])));
+    const report = await read(this.db, who, async (ctx) => {
+      const out = await this.reports.balance(ctx, await this.query(ctx, q || {}), scopeOfAny(who, [INVENTORY_REPORT_READ]));
+      return { ...out, data: await withSpecs(ctx, out.data as (typeof out.data)[number][], (r) => ('itemId' in r ? String(r.itemId) : null)) };
+    });
     return oldOk('Stock summary report generated', mongoIds({
       ...report,
       data: report.data.map((r) => ('stockId' in r && 'locationId' in r ? { ...r, stockId: lotIdOf({ storageLocationId: String(r.locationId), itemId: String(r.itemId), batch: String(r.batchNumber), stockType: String(r.stockType) }) } : r)),

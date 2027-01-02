@@ -10,6 +10,7 @@ import { MIN_REASON } from '../../core/documents/lifecycle';
 import { DomainError } from '../../core/domain-error';
 import { SettingsService } from '../../core/settings/settings.service';
 import type { Ctx } from '../../db/db.service';
+import { inPlants } from '../../common/plant-scope';
 import { reasons, clients, companies, documents, jobSheetRows, jobSheets, machines, ordersReceived, products, scheduleSlots, shifts, toolReservations, workOrderIssues, workOrderOperations, workOrderQcDecisions, workOrderRuns, workOrders } from '../../db/schema';
 import { qualified } from '../../db/sql-helpers';
 import { ItemsService } from '../masters/items.service';
@@ -17,6 +18,7 @@ import { OperationTypesService } from '../masters/operation-types.service';
 import { ToolsService } from '../masters/tools.service';
 import { ProcessStepsService } from '../process-steps/process-steps.service';
 import { MrJobCancelled, MrJobCheck, MrJobHooks, MrJobIssuing, MrJobSummary } from '../stock/mr-job-hooks';
+import { assertOrdersNotHeld } from './order-holds';
 import { MaterialIssueService } from '../stock/material-issue.service';
 import { MrService } from '../stock/mr.service';
 import { fanOut, makesPieces } from './domain/sheet-flow-rules';
@@ -44,7 +46,8 @@ export const ISSUING = ['released', 'running'];
 /** Where its operations' release checklists are shown (released operation by operation, owner 2026-12-24) */
 const CHECKED_AT = ['ready_to_schedule', 'released', 'running'];
 /** The MR line words that count as its material ready for the operation */
-const HELD_WORDS = ['Fully reserved', 'Issued', 'Rejected'];
+const OTHER_USED = 'Other paper used';
+const HELD_WORDS = ['Fully reserved', 'Issued', OTHER_USED];
 // A placed day as the lists show it: 2026-12-26 → 26 Dec (the lists keep one line a row)
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const day = (d: string | null | undefined) => {
@@ -67,6 +70,8 @@ const OUTSIDE_NO_ISSUE = 'Its store material goes straight from the store with t
 const WHOLE_UNIT = /^(sheets?|pcs|nos|pieces?)$/i;
 /** A make-up work order's link from the one it makes up (owner 2026-12-26) */
 export const MADE_UP_AS = 'made_up_as';
+/** The sample job of a work order (owner 2027-01-01) */
+export const SAMPLE_AS = 'sample_as';
 /** An operation's sales order, by its SOB's number (its label when the sheet carries several) */
 const sobOfOrder = sql<string | null>`(select d.number from ${jobSheetRows} r join documents d on d.id = r.sob_id where r.sheet_id = ${qualified(workOrders.jobSheetId)} and r.order_id = ${qualified(workOrderOperations.orderId)} order by r.line_no limit 1)`;
 /** What a job makes, in a word: its product, or how many */
@@ -309,7 +314,7 @@ export class WorkOrderService {
     const short = { ...scrapped, lines, pieces: lines.reduce((t, l) => t + l.pieces, 0), toMake };
     const why = !ISSUING.includes(doc.status) ? `${doc.label} is ${doc.status.replace(/_/g, ' ')}: scrap is settled while it runs` : !short.lines.length ? 'Nothing scrapped by QC is still to settle' : null;
     const made = await ctx.tx.select({ id: workOrders.id, number: documents.number, status: documents.status, targetQty: workOrders.targetQty })
-      .from(workOrders).innerJoin(documents, eq(documents.id, workOrders.id)).where(eq(workOrders.makeUpOf, id)).orderBy(asc(workOrders.createdAt));
+      .from(workOrders).innerJoin(documents, eq(documents.id, workOrders.id)).where(and(eq(workOrders.makeUpOf, id), eq(workOrders.sample, false))).orderBy(asc(workOrders.createdAt));
     return {
       ...short, makeUpWhy: why, closeShortWhy: why, makeUps: made.map((m) => ({ ...m, number: this.docs.labelOf(WORK_ORDER, m.number) })), makeUpOf: wo.makeUpOf,
       closeShortReasons: short.lines.length ? await activeReasonsOf(ctx, 'close_short') : [],
@@ -348,28 +353,112 @@ export class WorkOrderService {
     const label = (await this.docs.get(ctx, id)).label;
     const plan = await this.plans.get(ctx, wo.jobPlanId);
     if (pieces > plan.targetQty) throw new DomainError(`At most the plan's ${plan.targetQty} pieces are made up (${pieces} given)`, 422);
-    // Its material is needed now (the job is short already)
+    const { id: newId, label: made } = await this.shareOf(ctx, wo, plan.targetQty, pieces, { relation: MADE_UP_AS, reason: `Make-up of ${label}: ${short.pieces} ${short.unit} short by QC scrap`,
+      notes: `Make-up of ${label}: ${short.lines.map((l) => `${l.scrap} ${l.unit} scrapped at ${l.seq} ${l.label}`).join('; ')}` });
+    await this.qc.settle(ctx, short.lines.map((l) => l.id), { shortage: 'make_up', makeUpWoId: newId });
+    await this.audit.record(ctx, { docType: WORK_ORDER, docId: id, action: 'update', changes: [{ field: 'QC scrap', from: `${short.pieces} ${short.unit} short`, to: `made up by ${made}` }], reason: `${made}: ${pieces} ${short.unit}` });
+    return { ...(await this.shortage(ctx, id)), made: { id: newId, number: made } };
+  }
+
+  /**
+   * A small work order of the same job (a make-up, a sample): the same plan, route and tools, each operation's figures and
+   * its MR's lines the plan's share of `pieces`. Its material is needed now
+   */
+  private async shareOf(ctx: Ctx, wo: typeof workOrders.$inferSelect, planned: number, pieces: number, f: { relation: string; reason: string; notes: string; sample?: boolean }) {
+    const id = wo.id;
     const today = await this.today(ctx, wo.companyId);
     const need = proposedNeedBy(today, 0, today);
     const newId = randomUUID();
-    await this.docs.register(ctx, { id: newId, docType: WORK_ORDER, companyId: wo.companyId, plantId: wo.plantId, from: { id, relation: MADE_UP_AS }, reason: `Make-up of ${label}: ${short.pieces} ${short.unit} short by QC scrap` });
+    await this.docs.register(ctx, { id: newId, docType: WORK_ORDER, companyId: wo.companyId, plantId: wo.plantId, from: { id, relation: f.relation }, reason: f.reason });
     await ctx.tx.insert(workOrders).values({
       id: newId, tenantId: ctx.tenantId, companyId: wo.companyId, plantId: wo.plantId, jobPlanId: wo.jobPlanId, jobSheetId: wo.jobSheetId, sheetRevision: wo.sheetRevision,
       orderId: wo.orderId, targetQty: pieces, dueDate: wo.dueDate, priority: wo.priority, needBy: need.needBy, needByProposed: need.needBy, standardDays: 0, makeUpOf: id,
-      notes: `Make-up of ${label}: ${short.lines.map((l) => `${l.scrap} ${l.unit} scrapped at ${l.seq} ${l.label}`).join('; ')}`, createdBy: ctx.userId,
+      sample: !!f.sample, notes: f.notes.slice(0, 2000), createdBy: ctx.userId,
     });
     const ops = await ctx.tx.select().from(workOrderOperations).where(eq(workOrderOperations.woId, id)).orderBy(asc(workOrderOperations.seq));
     await ctx.tx.insert(workOrderOperations).values(ops.map((o) => ({
       tenantId: ctx.tenantId, woId: newId, seq: o.seq, operation: o.operation, after: o.after, planSeq: o.planSeq, orderId: o.orderId,
-      inQty: makeUpShare(o.inQty, pieces, plan.targetQty, true), inUnit: o.inUnit, outUnit: o.outUnit,
+      inQty: makeUpShare(o.inQty, pieces, planned, true), inUnit: o.inUnit, outUnit: o.outUnit,
       // So many out of each in stays so: 56 sheets of 4 UPS give 224
-      outQty: o.inQty > 0 && o.outQty % o.inQty === 0 ? makeUpShare(o.inQty, pieces, plan.targetQty, true) * (o.outQty / o.inQty) : makeUpShare(o.outQty, pieces, plan.targetQty, true),
+      outQty: o.inQty > 0 && o.outQty % o.inQty === 0 ? makeUpShare(o.inQty, pieces, planned, true) * (o.outQty / o.inQty) : makeUpShare(o.outQty, pieces, planned, true),
     })));
     await this.makeMr(ctx, newId);
-    await this.qc.settle(ctx, short.lines.map((l) => l.id), { shortage: 'make_up', makeUpWoId: newId });
-    const made = (await this.docs.get(ctx, newId)).label;
-    await this.audit.record(ctx, { docType: WORK_ORDER, docId: id, action: 'update', changes: [{ field: 'QC scrap', from: `${short.pieces} ${short.unit} short`, to: `made up by ${made}` }], reason: `${made}: ${pieces} ${short.unit}` });
-    return { ...(await this.shortage(ctx, id)), made: { id: newId, number: made } };
+    return { id: newId, label: (await this.docs.get(ctx, newId)).label };
+  }
+
+  // ------------------------------------------------------------------ a sample first (owner 2027-01-01)
+
+  /** Its sample jobs, the newest last, each with the customer's word; cancelled ones left out */
+  private async samplesOf(ctx: Ctx, id: string) {
+    const rows = await ctx.tx.select({ id: workOrders.id, number: documents.number, status: documents.status, targetQty: workOrders.targetQty, result: workOrders.sampleResult, by: workOrders.sampleBy, on: workOrders.sampleOn, note: workOrders.sampleNote })
+      .from(workOrders).innerJoin(documents, eq(documents.id, workOrders.id)).where(and(eq(workOrders.makeUpOf, id), eq(workOrders.sample, true), isNull(workOrders.cancelledAt))).orderBy(asc(workOrders.createdAt));
+    return rows.map((r) => ({ ...r, number: this.docs.labelOf(WORK_ORDER, r.number) }));
+  }
+
+  /** Why no sample job can be made of it now; null: one may */
+  private sampleWhy(wo: typeof workOrders.$inferSelect, label: string, status: string, released: boolean, samples: Awaited<ReturnType<WorkOrderService['samplesOf']>>): string | null {
+    if (wo.makeUpOf) return `${label} is itself ${wo.sample ? 'a sample' : 'a make-up'} job`;
+    if (released || !['created', 'material_pending', 'ready_to_schedule'].includes(status)) return 'A sample is made before the job is released';
+    const last = samples.at(-1);
+    return last && last.result !== 'changes' ? (last.result === 'approved' ? `The customer approved ${last.number}` : `${last.number} waits for the customer's word`) : null;
+  }
+
+  /**
+   * A sample job (owner 2027-01-01): a few pieces made first for the customer, by a small work order of the same plan, with
+   * its own MR. The job itself is not released until the customer's word on it is recorded as approved
+   */
+  async makeSample(ctx: Ctx, id: string, input: { pieces?: unknown }) {
+    await ctx.tx.execute(sql`select id from documents where id = ${id} for update`);
+    const wo = await this.header(ctx, id);
+    const doc = await this.docs.get(ctx, id);
+    const released = await ctx.tx.select({ seq: workOrderOperations.seq }).from(workOrderOperations).where(and(eq(workOrderOperations.woId, id), sql`${workOrderOperations.releasedAt} is not null`)).limit(1);
+    const why = this.sampleWhy(wo, doc.label, doc.status, released.length > 0, await this.samplesOf(ctx, id));
+    if (why) throw new DomainError(why, 409);
+    const pieces = Number(input.pieces);
+    if (!Number.isInteger(pieces) || pieces <= 0) throw new DomainError('How many sample pieces? A whole number above 0', 422);
+    if (pieces >= wo.targetQty) throw new DomainError(`A sample is fewer than the job's ${wo.targetQty} pieces (${pieces} given)`, 422);
+    const plan = await this.plans.get(ctx, wo.jobPlanId);
+    const made = await this.shareOf(ctx, wo, plan.targetQty, pieces, { relation: SAMPLE_AS, reason: `Sample of ${doc.label}: ${pieces} pieces for the customer's approval`, notes: `Sample of ${doc.label} for the customer's approval`, sample: true });
+    await this.audit.record(ctx, { docType: WORK_ORDER, docId: id, action: 'update', changes: [{ field: 'sample', from: null, to: made.label }], reason: `${pieces} pieces for the customer's approval` });
+    return { ...(await this.get(ctx, id)), made: { id: made.id, number: made.label } };
+  }
+
+  /**
+   * The customer's word on a sample (owner 2027-01-01): approved, or changes asked (with what), who said it and when. Once
+   * something of it is made. Approved, its job may be released
+   */
+  async sampleAnswer(ctx: Ctx, id: string, input: { result?: unknown; by?: unknown; on?: unknown; note?: unknown }) {
+    await ctx.tx.execute(sql`select id from documents where id = ${id} for update`);
+    const wo = await this.header(ctx, id);
+    const doc = await this.docs.get(ctx, id);
+    if (!wo.sample) throw new DomainError(`${doc.label} is not a sample job`, 409);
+    if (wo.sampleResult) throw new DomainError(`The customer's word on ${doc.label} is recorded already`, 409);
+    const why = await this.sampleAnswerWhy(ctx, id, doc.status);
+    if (why) throw new DomainError(why, 409);
+    const result = (['approved', 'changes'] as const).find((r) => r === input.result);
+    if (!result) throw new DomainError('Did the customer approve the sample, or ask for changes?', 422);
+    const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+    const by = text(input.by);
+    if (by.length < 2 || by.length > 120) throw new DomainError('Who at the customer said so? Give their name (2 to 120 characters)', 422);
+    const today = await this.today(ctx, wo.companyId);
+    const on = text(input.on) || today;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(on) || Number.isNaN(Date.parse(on))) throw new DomainError('The day the customer said so is not a date', 422);
+    if (on > today) throw new DomainError('The day the customer said so is after today', 422);
+    const note = text(input.note);
+    if (result === 'changes' && note.length < MIN_REASON) throw new DomainError(`What does the customer want changed (at least ${MIN_REASON} characters)?`, 422);
+    if (note.length > 500) throw new DomainError('The note is at most 500 characters', 422);
+    await ctx.tx.update(workOrders).set({ sampleResult: result, sampleBy: by, sampleOn: on, sampleNote: note || null }).where(eq(workOrders.id, id));
+    await this.docs.touch(ctx, id);
+    const change = [{ field: 'sample', from: 'waits for the customer', to: result === 'approved' ? 'approved' : 'changes asked' }];
+    await this.audit.record(ctx, { docType: WORK_ORDER, docId: id, action: 'update', changes: change, reason: `${by}, ${on}${note ? `: ${note}` : ''}` });
+    await this.audit.record(ctx, { docType: WORK_ORDER, docId: wo.makeUpOf as string, action: 'update', changes: change, reason: `${doc.label}: ${by}, ${on}${note ? `: ${note}` : ''}` });
+    return this.get(ctx, id);
+  }
+
+  private async sampleAnswerWhy(ctx: Ctx, id: string, status: string): Promise<string | null> {
+    if (!['running', 'completed', 'closed'].includes(status)) return 'Once the sample is made';
+    const [out] = (await ctx.tx.execute<{ id: string }>(sql`select id from work_order_outputs where wo_id = ${id} and cancelled_at is null and good_qty > 0 limit 1`)).rows;
+    return out ? null : 'Once the sample is made';
   }
 
   /** Close short (owner 2026-12-26): QC's scrap not settled yet is not made up, with a reason (Master › Reasons › Close short) */
@@ -419,12 +508,15 @@ export class WorkOrderService {
 
   /**
    * Lines not fully reserved yet, each with its word (an MR not approved yet: that). A fulfilled MR (everything approved
-   * on it issued, as once the first step took the board) holds back no later step: its lines say Issued
+   * on it issued, as once the first step took the board) holds back no later step: its lines say Issued. A rejected line
+   * holds its step back until the requester asks for it again or accepts the rejection, the job then going on without it
+   * (owner 2027-01-02); another paper refused (alternativeOf) is no need of its own: the paper it stood in for is
    */
-  private linesNotHeld(mr: { number: string; status: string } | null, lines: { id: string; itemName: string; specification: string }[], words: Map<string, string>): string[] {
+  private linesNotHeld(mr: { number: string; status: string } | null, lines: { id: string; itemName: string; specification: string; decision: string; rejectionOpen: boolean; alternativeOf: string | null }[], words: Map<string, string>): string[] {
     const mrWhy = mr?.status === 'fulfilled' ? [] : this.notReady(mr);
     if (mrWhy.length) return mrWhy;
-    return lines.filter((l) => !HELD_WORDS.includes(words.get(l.id) ?? '')).map((l) => `${l.itemName}${l.specification ? ` (${l.specification})` : ''}: ${words.get(l.id)}`);
+    const waits = (l: (typeof lines)[number]) => (l.decision === 'rejected' ? l.rejectionOpen && !l.alternativeOf : !HELD_WORDS.includes(words.get(l.id) ?? ''));
+    return lines.filter(waits).map((l) => `${l.itemName}${l.specification ? ` (${l.specification})` : ''}: ${l.decision === 'rejected' ? `Rejected, resubmit it or accept the rejection on ${mr?.number}` : words.get(l.id)}`);
   }
 
   /**
@@ -525,7 +617,7 @@ export class WorkOrderService {
   /** What every operation's release checklist shares, read now (PDF page 8): the sheet, its artworks and orders, the plan, the settings */
   private async releaseBase(ctx: Ctx, wo: typeof workOrders.$inferSelect, sheetLabel: string) {
     const [sheet] = await ctx.tx.select({ revision: jobSheets.revision }).from(jobSheets).where(eq(jobSheets.id, wo.jobSheetId)).limit(1);
-    const rows = await ctx.tx.select({ artwork: documents.number, status: documents.status, heldAt: ordersReceived.heldAt, order: sql<string | null>`(select d.number from documents d where d.id = ${qualified(jobSheetRows.orderId)})` })
+    const rows = await ctx.tx.select({ artwork: documents.number, status: documents.status, heldAt: ordersReceived.heldAt, orderStatus: sql<string | null>`(select d.status from documents d where d.id = ${qualified(jobSheetRows.orderId)})`, order: sql<string | null>`(select d.number from documents d where d.id = ${qualified(jobSheetRows.orderId)})` })
       .from(jobSheetRows).innerJoin(documents, eq(documents.id, jobSheetRows.artworkId)).innerJoin(ordersReceived, eq(ordersReceived.id, jobSheetRows.orderId))
       .where(eq(jobSheetRows.sheetId, wo.jobSheetId)).orderBy(asc(jobSheetRows.lineNo));
     const plan = await this.plans.get(ctx, wo.jobPlanId);
@@ -537,9 +629,19 @@ export class WorkOrderService {
       incompleteLines: plan.lines.filter((l) => l.status !== 'complete').map((l) => KIND_WORDS[l.kind] ?? l.kind),
       toolsAtRelease: (await this.settings.get<string[]>(ctx, RELEASE_TOOLS, scope)).value,
       heldOrders: [...new Set(rows.filter((r) => r.heldAt).map((r) => r.order ?? 'its order'))],
+      cancelledOrders: [...new Set(rows.filter((r) => r.orderStatus === 'cancelled').map((r) => r.order ?? 'its order'))],
+      everyOrderCancelled: rows.length > 0 && rows.every((r) => r.orderStatus === 'cancelled'),
       afterDays: (await this.settings.get<number>(ctx, RELEASE_AFTER_DAYS, scope)).value, dueDate: wo.dueDate,
+      sampleWaits: wo.makeUpOf ? null : this.sampleWaits(await this.samplesOf(ctx, wo.id)),
       late: (RELEASE_LATE_RULES as readonly string[]).includes(late) ? late as (typeof RELEASE_LATE_RULES)[number] : 'allow',
     };
+  }
+
+  /** What its sample still keeps waiting; null: none was made, or the customer approved it */
+  private sampleWaits(samples: Awaited<ReturnType<WorkOrderService['samplesOf']>>): string | null {
+    const last = samples.at(-1);
+    if (!last || last.result === 'approved') return null;
+    return last.result === 'changes' ? `The customer asked changes on the sample ${last.number}: make the next sample, or cancel it` : `The sample ${last.number} waits for the customer's approval`;
   }
 
   /** An issue of lines whose operation is not released yet: refused, naming it */
@@ -665,7 +767,7 @@ export class WorkOrderService {
 
   private async toolRows(ctx: Ctx) {
     const open = await ctx.tx.select({ id: workOrders.id, number: documents.number, status: documents.status, jobSheetId: workOrders.jobSheetId, dueDate: workOrders.dueDate, priority: workOrders.priority, orderId: workOrders.orderId })
-      .from(workOrders).innerJoin(documents, eq(documents.id, workOrders.id)).where(inArray(documents.status, OPEN_WO)).orderBy(asc(workOrders.dueDate), desc(workOrders.createdAt));
+      .from(workOrders).innerJoin(documents, eq(documents.id, workOrders.id)).where(and(inArray(documents.status, OPEN_WO), inPlants(ctx, workOrders.plantId))).orderBy(asc(workOrders.dueDate), desc(workOrders.createdAt));
     const out = [];
     for (const w of open) {
       const rows = await ctx.tx.select({ orderId: jobSheetRows.orderId, productName: products.name }).from(jobSheetRows).innerJoin(ordersReceived, eq(ordersReceived.id, jobSheetRows.orderId))
@@ -783,14 +885,19 @@ export class WorkOrderService {
     const live = mrs.find((m) => m.status !== 'cancelled') ?? null;
     const mr = live ? await this.mrs.get(ctx, live.id) : null;
     const figures = mr && mr.status !== 'draft' ? new Map((await this.mrs.figures(ctx, mr.id)).map((f) => [f.lineId, f.figures])) : new Map();
-    const lineWords = new Map((mr?.lines ?? []).map((l) => [l.id, mrLineWord(l.decision, figures.get(l.id), !!l.sentForRfqAt)]));
+    // A paper another one was taken for (Review › Stock ▸): its own part only; nothing of it, no step waits for it
+    const shared = new Set((mr?.lines ?? []).flatMap((l) => (l.alternativeOf && l.decision !== 'rejected' ? [l.alternativeOf] : [])));
+    const replaced = (l: { id: string; decision: string; approvedQty: number | null }) => shared.has(l.id) && l.decision === 'approved' && l.approvedQty === 0;
+    const lineWords = new Map((mr?.lines ?? []).map((l) => [l.id, replaced(l) ? OTHER_USED : mrLineWord(l.decision, figures.get(l.id), !!l.sentForRfqAt)]));
     // Each MR line's operation (MR line N is plan line N: the step that uses it; none said: the first) and whether it
     // is kept on the floor (used there at the step, not issued: PDF page 9 Floor-managed)
     const planLines = (await this.plans.get(ctx, wo.jobPlanId)).lines;
     const firstSeq = operations[0]?.seq ?? 1;
     const atFloor = mr ? await this.issues.usedAtStep(ctx, { mrType: mr.mrType, jobDocId: mr.jobDocId, plantId: mr.plantId, lines: mr.lines }) : new Set<string>();
     // Its operations: after Blanking every sales order's own (a line one order alone uses, its glue: that order's)
-    const stepsOf = (l: { lineNo: number; itemId: string }): number[] => {
+    // Another paper is used where the one it stands in for is
+    const stepsOf = (given: { lineNo: number; itemId: string; alternativeOf?: string | null }): number[] => {
+      const l = (given.alternativeOf ? (mr?.lines ?? []).find((x) => x.id === given.alternativeOf) : null) ?? given;
       const p = planLines[l.lineNo - 1];
       if (!(p && p.itemId === l.itemId && p.stepSeq)) return [firstSeq];
       const its = operations.filter((o) => o.planSeq === p.stepSeq);
@@ -801,7 +908,7 @@ export class WorkOrderService {
     const requests = await ctx.tx.select({ seq: workOrderIssues.seq, id: workOrderIssues.issueId, number: documents.number, status: documents.status })
       .from(workOrderIssues).innerJoin(documents, eq(documents.id, workOrderIssues.issueId)).where(eq(workOrderIssues.woId, id)).orderBy(asc(workOrderIssues.createdAt));
     for (const o of operations) {
-      const used = (mr?.lines ?? []).filter((l) => stepsOf(l).includes(o.seq));
+      const used = (mr?.lines ?? []).filter((l) => !replaced(l) && stepsOf(l).includes(o.seq));
       const store = used.filter((l) => !atFloor.has(l.itemId));
       const draft = requests.find((r) => r.seq === o.seq && r.status === 'draft');
       Object.assign(o, {
@@ -816,6 +923,7 @@ export class WorkOrderService {
             : !store.some((l) => l.stillToIssue > 0) ? (store.length ? 'All of its store material is issued' : used.length ? 'Its material is kept on the floor and used there at the step' : 'It uses no material of the MR') : '',
       });
     }
+    const samples = wo.makeUpOf ? [] : await this.samplesOf(ctx, id);
     const tools = await this.toolsOf(ctx, wo.jobSheetId);
     const adjust = mr ? await lineAdjustmentsOf(ctx, id) : new Map();
     // The release checklist while it is scheduled or released (PDF page 8): the day its last placed operation ends
@@ -826,7 +934,7 @@ export class WorkOrderService {
       const placedOps = operations.map((o) => ({ seq: o.seq, label: o.label, placed: o.placed }));
       const woOps = operations.map((x) => x.operation);
       for (const o of operations) {
-        const own = (mr?.lines ?? []).filter((l) => stepsOf(l).includes(o.seq));
+        const own = (mr?.lines ?? []).filter((l) => !replaced(l) && stepsOf(l).includes(o.seq));
         // A process asking in-process QC needs its form (PDF page 12: a process without a template can't be used)
         const gate = await this.qc.gateOf(ctx, o.operation);
         // Placed at a job worker: what comes back is always checked before it goes on (PDF page 13 step 04)
@@ -852,7 +960,11 @@ export class WorkOrderService {
       orders, ups, paperCut,
       targetQty: wo.targetQty, dueDate: wo.dueDate, priority: wo.priority, needBy: wo.needBy,
       // A make-up work order (owner 2026-12-26): the one whose QC scrap it makes up
-      makeUpOf: wo.makeUpOf ? { id: wo.makeUpOf, number: (await this.docs.get(ctx, wo.makeUpOf)).label } : null, needByProposed: wo.needByProposed, standardDays: wo.standardDays, needByReason: wo.needByReason,
+      makeUpOf: wo.makeUpOf ? { id: wo.makeUpOf, number: (await this.docs.get(ctx, wo.makeUpOf)).label } : null,
+      // A sample first (owner 2027-01-01): of a sample, the customer's word; of the job, its samples and whether one may be made
+      sample: wo.sample ? { result: wo.sampleResult, by: wo.sampleBy, on: wo.sampleOn, note: wo.sampleNote, answerWhy: wo.sampleResult ? null : await this.sampleAnswerWhy(ctx, id, doc.status) } : null,
+      samples, sampleWhy: this.sampleWhy(wo, doc.label, doc.status, operations.some((o) => o.released), samples),
+      needByProposed: wo.needByProposed, standardDays: wo.standardDays, needByReason: wo.needByReason,
       needByHow: proposedNeedBy(wo.dueDate, wo.standardDays, wo.needByProposed).how, notes: wo.notes, createdBy: wo.createdBy, createdAt: wo.createdAt, cancelledAt: wo.cancelledAt,
       // Stopped for good (owner 2026-12-26): when, why and what was scrapped with it
       stopped: wo.stoppedAt ? { at: wo.stoppedAt, reason: (await ctx.tx.select({ label: reasons.label }).from(reasons).where(eq(reasons.id, wo.stopReasonId as string)).limit(1))[0]?.label ?? null, note: wo.stopNote, scrap: wo.stopScrap } : null,
@@ -864,9 +976,9 @@ export class WorkOrderService {
           const a = adjust.get(l.id) ?? { extra: 0, lost: 0, disputed: 0 };
           return {
             id: l.id, itemId: l.itemId, itemName: l.itemName, quantity: l.quantity, uom: l.uom, specification: l.specification, // A closed MR has nothing still to issue: a line it never gave out says so, not Issued
-            status: mr.status === 'closed' && l.decision === 'approved' && !(l.issuedQty > 0) ? (atFloor.has(l.itemId) ? 'Not used' : 'Not issued') : lineWords.get(l.id) as string,
-            stepSeq: stepsOf(l)[0], stepSeqs: stepsOf(l), atFloor: atFloor.has(l.itemId), issuedQty: l.issuedQty, stillToIssue: l.stillToIssue,
-            planned: Math.round((l.quantity - a.extra) * 1000) / 1000, extra: a.extra, lostQty: a.lost, disputed: a.disputed,
+            status: mr.status === 'closed' && l.decision === 'approved' && !(l.issuedQty > 0) && lineWords.get(l.id) !== OTHER_USED ? (atFloor.has(l.itemId) ? 'Not used' : 'Not issued') : lineWords.get(l.id) as string,
+            stepSeq: stepsOf(l)[0], stepSeqs: replaced(l) ? [] : stepsOf(l), atFloor: atFloor.has(l.itemId), issuedQty: l.issuedQty, stillToIssue: l.stillToIssue,
+            planned: Math.round(((shared.has(l.id) && l.decision === 'approved' ? l.approvedQty ?? l.quantity : l.quantity) - a.extra) * 1000) / 1000, extra: a.extra, lostQty: a.lost, disputed: a.disputed,
           };
         }),
       } : null,
@@ -879,7 +991,7 @@ export class WorkOrderService {
 
   /** The work orders: ?q= a word of its number, its plan's, Job Sheet's or product's; ?status=; newest first */
   async list(ctx: Ctx, query: { q?: string | null; statuses?: string[]; page?: number; limit?: number; order?: string | null }) {
-    const where: SQL[] = [];
+    const where: SQL[] = [inPlants(ctx, workOrders.plantId)];
     if (query.statuses?.length) where.push(inArray(documents.status, query.statuses));
     const planNo = sql<string | null>`(select d2.number from documents d2 where d2.id = ${qualified(workOrders.jobPlanId)})`;
     const sheetNo = sql<string | null>`(select d2.number from documents d2 where d2.id = ${qualified(workOrders.jobSheetId)})`;
@@ -907,7 +1019,7 @@ export class WorkOrderService {
       targetQty: workOrders.targetQty, dueDate: workOrders.dueDate, needBy: workOrders.needBy, priority: workOrders.priority, createdAt: workOrders.createdAt,
       operations, placed, ends, stopped: sql<boolean>`${workOrders.stoppedAt} is not null`,
       // A make-up work order: the one it makes up (owner 2026-12-26)
-      makeUpOfNumber: sql<string | null>`(select d2.number from documents d2 where d2.id = ${qualified(workOrders.makeUpOf)})`,
+      makeUpOfNumber: sql<string | null>`(select d2.number from documents d2 where d2.id = ${qualified(workOrders.makeUpOf)})`, sample: workOrders.sample,
     }).from(workOrders).innerJoin(documents, eq(documents.id, workOrders.id)).where(filter)
       // The planner's order (?order=plan): urgent, then high, then the earliest due; otherwise the newest first
       .orderBy(...(query.order === 'plan'
@@ -918,7 +1030,7 @@ export class WorkOrderService {
 
   /** How many work orders stand at each status, for the list's tabs */
   async counts(ctx: Ctx) {
-    const rows = await ctx.tx.select({ status: documents.status, n: sql<number>`count(*)::int` }).from(workOrders).innerJoin(documents, eq(documents.id, workOrders.id)).groupBy(documents.status);
+    const rows = await ctx.tx.select({ status: documents.status, n: sql<number>`count(*)::int` }).from(workOrders).innerJoin(documents, eq(documents.id, workOrders.id)).where(inPlants(ctx, workOrders.plantId)).groupBy(documents.status);
     return Object.fromEntries(rows.map((r) => [r.status, r.n]));
   }
 
@@ -940,6 +1052,8 @@ export class WorkOrderService {
       // material of a released operation (owner 2026-12-24: released operation by operation)
       if (ISSUING.includes(doc.status)) {
         await this.refuseUnreleased(ctx, e);
+        // An order put on hold after the release: nothing more leaves the store for it (a step already running goes on)
+        if (!e.usedAtStep) await assertOrdersNotHeld(ctx, e.jobDocId, 'issue material to it');
         return { intoWip: true };
       }
       throw new DomainError(`${e.mrNumber} is for ${doc.label}: material is issued once the work order is released`, 409);

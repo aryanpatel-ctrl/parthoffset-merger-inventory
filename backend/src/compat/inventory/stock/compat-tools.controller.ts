@@ -50,6 +50,7 @@ export class CompatToolsController {
       remark: body?.remark as string | null | undefined,
       revision: body?.revision as string | null | undefined,
       location: body?.location as string | null | undefined,
+      maxUses: body?.maxUses as number | string | null | undefined,
       reason: body?.reason as string | undefined,
     };
   };
@@ -129,6 +130,8 @@ export class CompatToolsController {
     const b = body || {};
     return oldOk('Tool moved', await run(this.db, who, async (ctx) => {
       const toolId = await this.owned(ctx, who, id);
+      // Past its life only by authorisation (the architecture flow: the next job can't use it without one): its own right
+      if (String(b.action ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_') === 'allow_use') assertCan(who, 'tool_life_allow', undefined, 'allow a tool past its life');
       const input: ToolMoveInput = {
         issuedTo: (b.issuedTo as string | null | undefined) ?? null,
         docId: await this.docOf(ctx, b),

@@ -43,10 +43,10 @@ export class CompatProcessMasterController {
   private async view(ctx: Ctx, opts: { all?: boolean } = {}) {
     const { rows, options } = await this.processes.list(ctx, opts);
     const figures = await this.figures(ctx);
-    const own = await ctx.tx.select({ id: operationTypes.id, code: operationTypes.code, jobWorkSends: operationTypes.jobWorkSends }).from(operationTypes);
+    const own = await ctx.tx.select({ id: operationTypes.id, code: operationTypes.code, jobWorkSends: operationTypes.jobWorkSends, makeReadyReusable: operationTypes.makeReadyReusable, reusableScope: operationTypes.reusableScope, waitMinutes: operationTypes.waitMinutes }).from(operationTypes);
     return {
       // What goes with its job work (owner 2026-12-26): a new job work draft of it starts with these on its challan
-      rows: rows.map((r) => ({ ...r, typeId: own.find((o) => o.code === r.code)?.id ?? null, jobWorkSends: own.find((o) => o.code === r.code)?.jobWorkSends ?? [], standards: figures.filter((f) => f.operation === r.code) })),
+      rows: rows.map((r) => ({ ...r, typeId: own.find((o) => o.code === r.code)?.id ?? null, jobWorkSends: own.find((o) => o.code === r.code)?.jobWorkSends ?? [], makeReadyReusable: own.find((o) => o.code === r.code)?.makeReadyReusable ?? false, waitMinutes: own.find((o) => o.code === r.code)?.waitMinutes ?? 0, reusableScope: own.find((o) => o.code === r.code)?.reusableScope ?? 'any', standards: figures.filter((f) => f.operation === r.code) })),
       options: { ...options, plants: await activePlants(ctx), sources: STANDARD_SOURCES },
     };
   }
@@ -102,6 +102,10 @@ export class CompatProcessMasterController {
       if (body?.subOperations !== undefined) await this.types.setSubOperations(ctx, code, body.subOperations, body?.reason as string | undefined);
       // What goes with its job work (owner 2026-12-26): the rows all at once (each { description, quantity, unit, mustReturn })
       if (body?.jobWorkSends !== undefined) await this.types.setJobWorkSends(ctx, code, body.jobWorkSends, body?.reason as string | undefined);
+      // Its Make Ready may use reusable waste (owner 2027-01-01)
+      if (body?.makeReadyReusable !== undefined) await this.types.setMakeReadyReusable(ctx, code, body.makeReadyReusable, body?.reason as string | undefined);
+      if (body?.waitMinutes !== undefined) await this.types.setWait(ctx, code, body.waitMinutes, body?.reason as string | undefined);
+      if (body?.reusableScope !== undefined) await this.types.setReusableScope(ctx, code, body.reusableScope, body?.reason as string | undefined);
       // ERPNext Operation › Is Corrective Operation
       if (body?.isCorrectiveOperation !== undefined) await this.types.setCorrective(ctx, code, body.isCorrectiveOperation, body?.reason as string | undefined);
       if (['machineIds', 'jobWorkerIds', 'normallyAt', 'needsMaterials', 'needsTools', 'inProcessCheck', 'waitsForPrevious', 'isPress', 'defaultRework', 'qcTemplateId', 'reworkAllowed', 'execution', 'partialTransfer', 'firstPieceCheck', 'firstPieceByQc', 'minTransfer'].some((k) => body?.[k] !== undefined)) {

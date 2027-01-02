@@ -162,6 +162,7 @@ export const oldClient = (c: Row) => {
     concernPersonPhoneNo: c.contactPhone ?? '',
     concernPersonEmail: c.contactEmail ?? '',
     creditLimit: c.creditLimit === null || c.creditLimit === undefined ? null : Number(c.creditLimit),
+    wasteOwnJobOnly: !!c.wasteOwnJobOnly,
     // Its Payment Terms Template (by id)
     paymentTermsTemplateId: c.paymentTermsTemplateId ?? null,
     // Its default Price List (ERPNext Customer.default_price_list; by id)
@@ -233,6 +234,7 @@ export const clientInput = (body: Row) => {
   for (const [from, to] of map) if (has(body, from)) out[to] = body[from] === '' ? null : body[from];
   if (has(body, 'clientCode') && str(body.clientCode).trim()) out.code = str(body.clientCode).trim();
   if (has(body, 'creditLimit')) out.creditLimit = body.creditLimit === '' ? null : body.creditLimit;
+  if (has(body, 'wasteOwnJobOnly')) out.wasteOwnJobOnly = body.wasteOwnJobOnly;
   if (has(body, 'paymentTermsTemplateId')) out.paymentTermsTemplateId = body.paymentTermsTemplateId === '' ? null : body.paymentTermsTemplateId;
   if (has(body, 'defaultPriceListId')) out.defaultPriceListId = body.defaultPriceListId === '' ? null : body.defaultPriceListId;
   if (has(body, 'gstRegistrationType')) out.gstRegistrationType = body.gstRegistrationType;
@@ -384,6 +386,7 @@ export const oldMachine = (m: Row) => ({
   operationKinds: m.operationKinds ?? [],
   // The most colours it prints in one pass (a press: its passes are planned from it; owner 2026-12-12)
   maxColours: m.maxColours ?? '',
+  minGsm: m.minGsm ?? '', maxGsm: m.maxGsm ?? '',
   plateType: m.plateType ?? '',
   underDepartment: m.department ?? '',
   // Its department from the Department master (owner 2026-11-21), and what kind of place it is
@@ -437,6 +440,7 @@ export const machineInput = (body: Row) => {
   // The processes it does (owner 2026-11-19: chosen on the form; not sent, a new machine takes its type's usual ones)
   if (has(body, 'operationKinds')) out.operationKinds = body.operationKinds;
   if (has(body, 'maxColours')) out.maxColours = body.maxColours === '' ? null : body.maxColours;
+  for (const k of ['minGsm', 'maxGsm']) if (has(body, k)) out[k] = body[k] === '' ? null : body[k];
   for (const k of ['serialNumber', 'lastCalibratedOn', 'calibrationDueOn']) if (has(body, k)) out[k] = body[k] === '' ? null : body[k];
   if (has(body, 'productionCapacity')) out.productionCapacity = body.productionCapacity === '' ? null : body.productionCapacity;
   for (const k of ['description', 'floorStatus']) if (has(body, k)) out[k] = body[k] === '' ? null : body[k];

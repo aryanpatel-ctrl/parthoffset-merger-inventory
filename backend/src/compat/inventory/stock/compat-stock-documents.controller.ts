@@ -2,7 +2,7 @@ import { assertFresh, versionOf } from '../../compat-version';
 import { Body, Delete, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
 import { and, asc, eq as idEq, inArray } from 'drizzle-orm';
 import { parsePaging } from '../../../common/paging';
-import { assertCan, Principal } from '../../../core/authz/authz';
+import { assertCan, can, Principal } from '../../../core/authz/authz';
 import { DomainError } from '../../../core/domain-error';
 import type { Ctx } from '../../../db/db.service';
 import { DbService } from '../../../db/db.service';
@@ -12,6 +12,7 @@ import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { unitsOf } from '../../../modules/masters/unit-views';
 import { IssueLineInput, MaterialIssueService } from '../../../modules/stock/material-issue.service';
 import { MrService } from '../../../modules/stock/mr.service';
+import { DeskStoreService } from '../../../modules/inventory-desk/desk-store.service';
 import { StockTransferService, TransferLineInput } from '../../../modules/stock/stock-transfer.service';
 import { scopeOfAny } from '../../../core/authz/data-scope';
 import { CompatController, CompatError, oldOk, OldStatus } from '../../compat-http';
@@ -45,23 +46,28 @@ const wrap = <T>(p: Promise<T>) => p.catch((e) => {
  */
 @CompatController('inventory/stock-transfers')
 export class CompatStockTransfersController {
-  constructor(private readonly db: DbService, private readonly transfers: StockTransferService, private readonly view: StockViewService) {}
+  constructor(private readonly db: DbService, private readonly transfers: StockTransferService, private readonly view: StockViewService, private readonly desk: DeskStoreService) {}
 
   /** who: the people a list page names, read once for the page (else this transfer's) */
   private async old(ctx: Ctx, t: Transfer, named?: Awaited<ReturnType<typeof people>>) {
-    const who = named ?? await people(ctx, [t.createdBy, t.postedBy]);
-    const loc = (l: Transfer['fromLocation']) => (l ? { _id: L(l.id), fullName: l.name, locationCode: l.code, locationType: LOCATION_TYPE_OF_KIND[l.kind] ?? l.kind } : null);
+    const who = named ?? await people(ctx, [t.createdBy, t.postedBy, t.sentBy]);
+    const loc = (l: Transfer['fromLocation']) => (l ? { _id: L(l.id), fullName: l.name, locationCode: l.code, locationType: LOCATION_TYPE_OF_KIND[l.kind] ?? l.kind, plantName: l.plantName } : null);
     const cancelled = t.status === 'cancelled';
     return {
       _id: L(t.id), id: L(t.id), transferNumber: t.number, purpose: t.purpose, transferStatus: t.status, docstatus: cancelled ? 2 : t.status === 'submitted' ? 1 : 0,
-      fromLocation: loc(t.fromLocation), fromLocationName: t.fromLocation?.name ?? null, toLocation: loc(t.toLocation), toLocationName: t.toLocation?.name ?? null,
+      fromLocation: loc(t.fromLocation), fromLocationName: t.fromLocation?.name ?? null, toLocation: loc(t.toLocation), toLocationName: t.toLocation ? `${t.toLocation.name}${t.toPlantId ? `, ${t.toLocation.plantName}` : ''}` : null, otherPlant: !!t.toPlantId,
       // Sent to a tooling vendor: who (as the challan prints it) and which count of ours there
       toVendor: t.toSupplier ? { _id: L(t.toSupplier.id), supplierName: t.toSupplier.name, address: t.toSupplier.address, city: t.toSupplier.city, pincode: t.toSupplier.pincode, gstNo: t.toSupplier.gstin, phoneNo: t.toSupplier.phone } : null, vendorStockKind: t.vendorStockKind,
+      // On its way: sent, and the other place has not confirmed it yet (owner 2027-01-01)
+      sentAt: t.sentAt, sentBy: person(who, t.sentBy), onWay: t.status === 'draft' && !!t.sentAt, mayBeSent: t.status === 'draft' && !t.sentAt && ['putaway', 'transfer'].includes(t.purpose) && !!t.toLocation,
       transferDate: t.transferDate, reason: t.reason,
       items: t.lines.map((l) => ({
         _id: L(l.id), inventoryStock: lotIdOf({ storageLocationId: l.storageLocationId, itemId: l.itemId, batch: l.batch, stockType: l.stockType }), itemType: l.itemType, item: L(l.itemId),
-        itemModel: itemModelOf(l.itemType), itemCode: l.itemCode, itemName: l.itemName, batchNumber: l.batch || null, unit: l.stockUom, quantity: l.quantity, locationName: l.locationName, remarks: l.remarks,
+        itemModel: itemModelOf(l.itemType), itemCode: l.itemCode, itemName: l.itemName, batchNumber: l.toBatch ?? (l.batch || null), fromBatch: l.toBatch ? l.batch : null, unit: l.stockUom, quantity: l.quantity, locationName: l.locationName, remarks: l.remarks,
+        // Sent: what arrived, what was found at the sender again, what is lost, and what is still in transit (0375)
+        received: l.receivedQuantity, returned: l.returnedQuantity, lost: l.lostQuantity, onWay: l.onWay,
       })),
+      partReceived: t.status === 'draft' && t.lines.some((l) => l.receivedQuantity + l.returnedQuantity + l.lostQuantity > 0),
       postedAt: t.postedAt, postedBy: person(who, t.postedBy), cancelledAt: cancelled ? t.updatedAt : null, createdBy: person(who, t.createdBy),
       status: t.deletedAt ? 2 : 1, createdAt: t.createdAt, updatedAt: t.updatedAt, __v: versionOf(t.updatedAt),
     };
@@ -103,7 +109,7 @@ export class CompatStockTransfersController {
   async list(@Auth() who: Principal, @Query() q: Record<string, string>) {
     return oldOk('Stock transfers', await read(this.db, who, async (ctx) => {
       const page = await pageOf({ page: q.page, limit: q.limit }, (p, limit) => this.transfers.list(ctx, { q: q.search || undefined, status: q.transferStatus || undefined, purpose: q.purpose || undefined }, scopeOfAny(who, [READ]), parsePaging({ page: p, limit })));
-      const named = await people(ctx, page.data.flatMap((t) => [t.createdBy, t.postedBy]));
+      const named = await people(ctx, page.data.flatMap((t) => [t.createdBy, t.postedBy, t.sentBy]));
       const data = [];
       for (const t of page.data) data.push(await this.old(ctx, t, named));
       return mongoIds({ data, pagination: { ...page.pagination, pages: page.pagination.totalPages } });
@@ -115,7 +121,7 @@ export class CompatStockTransfersController {
   async get(@Auth() who: Principal, @Param('id') id: string) {
     return oldOk('Stock transfer', await run(this.db, who, async (ctx) => {
       const t = await this.transfers.get(ctx, await this.transferId(ctx, id));
-      assertCan(who, READ, { companyId: t.companyId, plantId: t.plantId }, 'see this stock transfer');
+      if (!(t.toPlantId && can(who, READ, { companyId: t.companyId, plantId: t.toPlantId }))) assertCan(who, READ, { companyId: t.companyId, plantId: t.plantId }, 'see this stock transfer');
       return mongoIds(await this.old(ctx, t));
     }));
   }
@@ -156,7 +162,50 @@ export class CompatStockTransfersController {
   async submit(@Auth() who: Principal, @Param('id') id: string) {
     return oldOk('Stock transfer posted', await run(this.db, who, async (ctx) => {
       const done = await wrap(this.transfers.submit(ctx, await this.transferId(ctx, id), who));
+      await this.desk.moved(ctx, done.transfer);
       return mongoIds(await this.old(ctx, done.transfer));
+    }));
+  }
+
+  /** Sent (owner 2027-01-01): the goods left and are on their way until the other place confirms them */
+  @Post(':id/send')
+  @HttpCode(200)
+  @RequirePermission(POST)
+  @OldStatus({ 409: 400, 422: 400 })
+  async send(@Auth() who: Principal, @Param('id') id: string) {
+    return oldOk('Stock transfer sent', await run(this.db, who, async (ctx) => mongoIds(await this.old(ctx, await wrap(this.transfers.send(ctx, await this.transferId(ctx, id), who))))));
+  }
+
+  /** The other place confirms what arrived { items: [{ itemIndex, quantity }] } (a line not given: all of it) */
+  @Post(':id/receive')
+  @HttpCode(200)
+  @RequirePermission(POST)
+  @OldStatus({ 409: 400, 422: 400 })
+  async receive(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    return oldOk('Stock transfer received', await run(this.db, who, async (ctx) => {
+      const tid = await this.transferId(ctx, id);
+      return mongoIds(await this.old(ctx, await wrap(this.desk.received(ctx, who, tid, await this.linesOf(ctx, tid, body)))));
+    }));
+  }
+
+  private async linesOf(ctx: Ctx, tid: string, body: Body) {
+    const t = await this.transfers.get(ctx, tid);
+    return (Array.isArray(body?.items) ? body.items as { itemIndex?: unknown; quantity?: unknown }[] : []).map((x) => {
+      const l = t.lines[Number(x?.itemIndex)];
+      if (!l) throw new CompatError(400, `That line is not on ${t.number}. Reload the page.`);
+      return { lineId: l.id, quantity: x.quantity };
+    });
+  }
+
+  /** What never arrived, settled by the sender { as: found / lost, reason, items? } (a line not given: all that is missing of it) */
+  @Post(':id/settle')
+  @HttpCode(200)
+  @RequirePermission(POST)
+  @OldStatus({ 409: 400, 422: 400 })
+  async settle(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    return oldOk(body?.as === 'lost' ? 'Written off as lost' : 'Back in stock where it came from', await run(this.db, who, async (ctx) => {
+      const tid = await this.transferId(ctx, id);
+      return mongoIds(await this.old(ctx, await wrap(this.transfers.settle(ctx, tid, { as: body?.as, reason: body?.reason, lines: await this.linesOf(ctx, tid, body) }, who))));
     }));
   }
 
@@ -418,8 +467,23 @@ export class CompatMaterialIssueController {
   @HttpCode(200)
   @RequirePermission(POST)
   @OldStatus({ 409: 400, 422: 400 })
-  async issue(@Auth() who: Principal, @Param('id') id: string) {
-    return oldOk('Material issued successfully', await run(this.db, who, async (ctx) => mongoIds(await this.old(ctx, await wrap(this.issues.issue(ctx, await this.issueId(ctx, id), who))))));
+  async issue(@Auth() who: Principal, @Param('id') id: string, @Body() body: Body) {
+    return oldOk('Material issued successfully', await run(this.db, who, async (ctx) => {
+      const miId = await this.issueId(ctx, id);
+      // The pallets the store scanned, by the slip's line (owner 2027-01-01): only those are taken
+      const scanned = new Map<string, { storageLocationId: string; batch: string }[]>();
+      const given = (Array.isArray(body?.scanned) ? body.scanned as { itemIndex?: unknown; lots?: unknown }[] : []).filter((x) => Array.isArray(x?.lots) && x.lots.length);
+      if (given.length) {
+        const mi = await this.issues.get(ctx, miId);
+        for (const g of given) {
+          const line = mi.lines[Number(g.itemIndex)];
+          if (!line) throw new CompatError(400, `That line is not on ${mi.number}. Reload the page.`);
+          const lots = (g.lots as { storageLocationId?: unknown; batch?: unknown }[]).map((l) => ({ storageLocationId: String(l?.storageLocationId ?? ''), batch: String(l?.batch ?? '') }));
+          scanned.set(line.mrLineId, lots);
+        }
+      }
+      return mongoIds(await this.old(ctx, await wrap(this.issues.issue(ctx, miId, who, scanned))));
+    }));
   }
 
   /**

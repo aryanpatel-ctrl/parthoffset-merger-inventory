@@ -5,7 +5,7 @@ import { Ctx } from '../../db/db.service';
 export interface LotReceived { batch: string; receivedOn: string; grnNumber: string; quantity: number }
 
 /** One open purchasing document's quantity of an item */
-export interface ItemOnDoc { itemId: string; docId: string; number: string; q: number; expectedOn?: string | null }
+export interface ItemOnDoc { itemId: string; docId: string; number: string; q: number; expectedOn?: string | null; /** Past its delivery date and not at the gate: not in q */ late?: number }
 
 /** An open RFQ or PO line still buying for an MR line: what is not yet ordered (RFQ) or not yet received (PO), in its own unit */
 export interface OpenBuyingLine { docType: 'RFQ' | 'PO'; docId: string; number: string; lineId: string; lineNo: number; mrLineId: string; itemName: string; open: number; uom: string }

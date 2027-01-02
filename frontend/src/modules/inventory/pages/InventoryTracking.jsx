@@ -33,10 +33,13 @@ import ListingLayout from "../../../Admin/layouts/ListingLayout";
 import { inventoryStockService, inventoryReportsService } from "../../../api/services/inventoryModule.service";
 import { qk, getErrorMessage } from "../../../api/query";
 import { formatDateForDisplay, getTodayForInput } from "../../../utils/dateHelpers";
+import { usePermission } from "../../../hooks/usePermission";
 import { KPIGrid } from "../../inventory/components";
 import useInventoryEnums from "../../inventory/hooks/useInventoryEnums";
 import { formatMoney, formatNumber, formatQty, formatRate, formatDateTime, timeAgo } from "../../../shared/doc/format";
 import { STOCK_SECTIONS } from "../../inventory/stockSections";
+import FloorMapDialog from "../pallets/FloorMapDialog";
+import { Racks } from "../pallets/PalletRacks";
 import { ItemGroupFilter } from "../../master/components/ItemMasterFields";
 
 const TYPE_COLORS = { paper: "blue", ink: "purple", films: "cyan", packing: "orange", other: "gray" };
@@ -83,8 +86,8 @@ const AsOfTable = ({ asOf, itemType, section, labelOf }) => {
             <Tr><Td colSpan={onFloor ? 4 : 5}><Text fontSize="sm" color="gray.500" py={4} textAlign="center">No stock on {formatDateForDisplay(asOf)}.</Text></Td></Tr>
           )}
           {rows.map((r) => (
-            <Tr key={`${r.itemType}|${r.itemName}`}>
-              <Td><Text fontWeight="medium">{r.itemName}</Text>{r.itemCode && <Text fontSize="xs" color="gray.500">{r.itemCode}</Text>}</Td>
+            <Tr key={r.itemId || `${r.itemType}|${r.itemName}`}>
+              <Td><Text fontWeight="medium">{r.itemName}</Text>{r.specification && <Text fontSize="xs" color="gray.500">{r.specification}</Text>}{r.itemCode && <Text fontSize="xs" color="gray.500">{r.itemCode}</Text>}</Td>
               <Td>{labelOf("itemTypes", typeKeyOf(r.itemType)) || r.itemType}</Td>
               <Td isNumeric>
                 <Text>{formatQty(r.totalQuantity || 0, r.unit) || "0"}</Text>
@@ -143,6 +146,8 @@ export default function InventoryTracking() {
   const [summaryLoading, setSummaryLoading] = useState(true);
   // "As on" a past day (worked out from the stock ledger); empty = the stock now
   const [asOf, setAsOf] = useState("");
+  const [open, setOpen] = useState(null); // "racks" | "map"
+  const mayMove = usePermission().hasPermission("stockTransfer_create");
 
   const handleTabChange = (index) => {
     setActiveTab(index);
@@ -190,6 +195,7 @@ export default function InventoryTracking() {
       render: (row) => (
         <Box>
           <Text fontWeight="medium" maxW="190px" whiteSpace="normal">{row.itemName || "-"}</Text>
+          {row.specification && <Text fontSize="xs" color="gray.500">{row.specification}</Text>}
           {row.itemCode && <Text fontSize="xs" color="gray.500">{row.itemCode}</Text>}
         </Box>
       ),
@@ -357,7 +363,13 @@ export default function InventoryTracking() {
               </FormLabel>
             </FormControl>
           )}
+          <HStack spacing={2} ml="auto">
+            {mayMove && <Button size="sm" variant="outline" bg="white" onClick={() => setOpen("racks")} data-testid="stock-racks">Racks</Button>}
+            <Button size="sm" variant="outline" bg="white" onClick={() => setOpen("map")} data-testid="stock-floor-map">Floor map</Button>
+          </HStack>
         </HStack>
+        {open === "racks" && <Racks onClose={() => setOpen(null)} />}
+        {open === "map" && <FloorMapDialog onClose={() => setOpen(null)} />}
       </Box>
 
       <Box flex="1" minH={0}>

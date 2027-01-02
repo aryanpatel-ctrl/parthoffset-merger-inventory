@@ -368,9 +368,9 @@ export class PurchaseReturnService {
         docType: PRET, docId: prId, action: 'update', reason: note,
         changes: owed.map((l) => ({ field: `line ${l.lineNo}`, from: null, to: { returnAll: l.owed, uom: l.uom } })),
       });
-      return { purchaseReturn: await this.get(ctx, prId), materialDocument: null };
+      return { purchaseReturn: await this.get(ctx, prId), materialDocument: null, discountNote: null };
     }
-    const chosen = checkReview(pr.lines.map((l) => ({ id: l.id, lineNo: l.lineNo, decidable: l.owed, uom: l.uom, decimals: l.decimals })), input.lines || [], {
+    const chosen = checkReview(pr.lines.map((l) => ({ id: l.id, lineNo: l.lineNo, decidable: l.owed, uom: l.uom, decimals: l.decimals, unitValue: l.rejected > 0 ? (l.orderUnitValue * l.rejectedQty) / l.rejected : undefined })), input.lines || [], {
       retestAllowed: pr.status === 'draft', retestRefusal: `${pr.number} was already sent to the supplier: a retest is chosen before it is sent (keep or scrap the goods instead, or let them go back)`,
     });
     const keep = new Map<string, { lineNo: number; quantity: number; orderQuantity: number }>();
@@ -404,7 +404,7 @@ export class PurchaseReturnService {
         keptStock: sql`${purchaseReturnLines.keptStock} + ${part.keep}`, retestStock: sql`${purchaseReturnLines.retestStock} + ${part.retest}`,
         scrappedStock: sql`${purchaseReturnLines.scrappedStock} + ${part.scrap}`,
       }).where(eq(purchaseReturnLines.id, lineId));
-      changes.push({ field: `line ${l.lineNo}`, from: null, to: { keep: part.keep, retest: part.retest, scrap: part.scrap, uom: l.uom } });
+      changes.push({ field: `line ${l.lineNo}`, from: null, to: { keep: part.keep, retest: part.retest, scrap: part.scrap, ...(part.discount > 0 ? { discount: part.discount } : {}), uom: l.uom } });
       if (part.keep > 0) summary.push(`${part.keep} ${l.uom} ${l.itemName} kept (use as is)`);
       if (part.scrap > 0) summary.push(`${part.scrap} ${l.uom} ${l.itemName} scrapped`);
       if (part.retest > 0) summary.push(`${part.retest} ${l.uom} ${l.itemName} sent to retest`);
@@ -415,11 +415,17 @@ export class PurchaseReturnService {
     await this.audit.record(ctx, { docType: PRET, docId: prId, action: 'update', changes, reason: note });
     if (keep.size) await this.pos.receive(ctx, po.id, [...keep].map(([lineId, k]) => ({ lineId, quantity: k.quantity, orderQuantity: k.orderQuantity })), `${pr.number}: rejected goods kept after review`);
     if (scrapClose.length) await this.pos.closeShort(ctx, po.id, scrapClose, `${pr.number}: rejected goods scrapped after review`);
+    // The supplier's discount on what is kept: a debit note of its own, settled like any; the stock and the PO stay as they are
+    const discounts = [...chosen].filter(([, part]) => part.discount > 0).map(([lineId, part]) => {
+      const l = pr.lines.find((x) => x.id === lineId) as (typeof pr.lines)[number];
+      return { returnLineId: l.id, poLineId: l.poLineId, itemId: l.itemId, quantity: part.keep, uom: l.uom, amount: part.discount, gstPercent: l.gstPercent };
+    });
+    const discountNote = discounts.length ? await this.debitNotes.raise(ctx, { returnId: prId, companyId: pr.companyId, plantId: pr.plantId, poId: po.id, supplierId: pr.supplierId, isInterState: pr.isInterState, lines: [], discounts }) : null;
     await this.afterChange(ctx, prId, po.id, 'nothing left to return after review', `${po.number} has everything it ordered after the review of ${pr.number}`);
     const after = await this.get(ctx, prId);
     // The supplier already has the return: told what it is (no longer) asked to take back, where the notice reached it
     await this.outbox.publish(ctx, { type: PR_REVIEWED, docType: PRET, docId: prId, payload: { number: pr.number, sentBefore: pr.status === 'sent', summary, toReturn: after.lines.some((l) => l.toReturn > 0) } });
-    return { purchaseReturn: after, materialDocument };
+    return { purchaseReturn: after, materialDocument, discountNote };
   }
 
   /** Reprice what is still to go back; close when nothing is; returns waiting on the PO may be complete now */
@@ -695,6 +701,8 @@ export class PurchaseReturnService {
     const why = String(reason ?? '').trim();
     if (why.length < MIN_REASON) throw new DomainError(`Give the reason for cancelling the debit note (at least ${MIN_REASON} characters)`, 422);
     const { po, pr } = await this.locked(ctx, dn0.returnId);
+    // A discount withdrawn: the goods stay kept, nothing on the PO or the return was waiting on it
+    if (dn0.isDiscount) return { debitNote: await this.debitNotes.cancel(ctx, dnId, why), purchaseReturn: pr, withdrawn: [] as string[] };
     if (pr.debitNoteId !== dnId || pr.status !== 'debit_note_raised') throw new DomainError(`${dn0.number} is not the open debit note of its purchase return, so the return cannot be reopened.`, 409);
     if (dn0.status !== 'disputed') throw new DomainError(`Cannot cancel debit note in '${dn0.status}' status. Only a disputed debit note can be cancelled (its return then waits for the supplier's decision again).`, 409);
     const reorders = (await this.docs.successorsOf(ctx, [pr.id], 'reordered_as')).filter((d) => d.docType === 'MR' && d.status !== 'cancelled');

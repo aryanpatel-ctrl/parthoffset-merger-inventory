@@ -26,12 +26,16 @@ import { inScope, DataScope } from '../../core/authz/data-scope';
 import { SobService } from '../sales/sob.service';
 import { OrdersService } from '../sales/orders.service';
 import { isOpen } from '../../core/documents/lifecycle';
+import { TOOL_KINDS, type ToolKind } from '../masters/domain/production-masters';
 import { optionNamesById, optionsOffered, prepressChecksOf } from '../masters/process-option-views';
 import { ARTWORK_MAX_REMINDERS, checkDesign, checkNvz, checkReminder, checkRevisions, hasDesign, linkExpiry, MAX_REMINDERS, missingChecks, nextVersion, NVZ_OTHER, nvzSaid, nvzWords, recipientsOf, repeatChanges, RepeatSpec, revisionOf, TokenKind, CHANGE_CAUSES, changeCauseOf, changeLabel, changeTextOf } from './domain/artwork-rules';
 import type { ArtworkChangeImpact } from '../../db/schema/artwork';
 import type { PrepressChecks } from '../../db/schema/artwork';
 import { emailOf } from '../../common/fields';
 import { hashOf, linkPathOf, newSecret } from './domain/tokens';
+
+/** What a design change is about: the job made from it, its tooling on the way, what is at a job worker or sent (not its stock papers) */
+const AFFECTED = new Set(['JS', 'JP', 'WO', 'JWO', 'MR', 'PS', 'DSP']);
 
 /** Text contains the search (as the sales lists do); a date typed as DD/MM/YYYY, YYYY-MM-DD or DD-MM-YYYY (or a part) */
 const contains = (col: AnyColumn | SQL, q: string): SQL => sql`${col} ilike ${likeText(q)}`;
@@ -630,13 +634,29 @@ export class ArtworkService {
     return this.get(ctx, id);
   }
 
-  /** What is made from the ArtWork (Job Sheets, Job Cards, MRs, Work Orders …), nearest first, each open or not */
+  /**
+   * What is made from the ArtWork (Job Sheets, Job Cards, MRs, Work Orders …), nearest first, each open or not; then what
+   * is on the floor of it (every operation started, with what it printed or made) and its plates, dies and blocks
+   */
   private async impactOf(ctx: Ctx, id: string): Promise<ArtworkChangeImpact[]> {
     const seen = new Set<string>();
-    return (await this.docs.flow(ctx, id)).filter((f) => f.depth > 0 && !seen.has(f.id) && seen.add(f.id)).map((f) => {
+    const made = (await this.docs.flow(ctx, id)).filter((f) => f.depth > 0 && AFFECTED.has(f.docType) && !seen.has(f.id) && seen.add(f.id)).map((f) => {
       const type = this.types.get(f.docType);
       return { docType: type.label, label: f.label, status: f.status, open: isOpen(type.lifecycle, f.status) };
-    });
+    }).filter((m) => m.open || m.docType !== this.types.get('PS').label);
+    const runs = (await ctx.tx.execute<{ wo: string; label: string; status: string; good: number; unit: string }>(sql`
+      select d.number as wo, r.seq || ' ' || t.label as label, r.status, coalesce((select sum(o.good_qty) from work_order_outputs o where o.run_id = r.id and o.cancelled_at is null), 0)::int as good, op.out_unit as unit
+      from work_order_runs r join documents d on d.id = r.wo_id join work_order_operations op on op.wo_id = r.wo_id and op.seq = r.seq join operation_types t on t.code = op.operation
+      where d.status not in ('closed', 'cancelled') and exists (select 1 from work_orders w join job_sheet_rows jr on jr.sheet_id = w.job_sheet_id where w.id = r.wo_id and jr.artwork_id = ${id})
+      order by d.number, r.seq`)).rows;
+    const toolRows = (await ctx.tx.execute<{ kind: string; code: string; condition: string }>(sql`
+      select distinct tl.kind, tl.code, tl.condition from process_steps s join documents sd on sd.id = s.id join tools tl on tl.id = s.tool_id
+      where sd.status <> 'cancelled' and (s.artwork_id is null or s.artwork_id = ${id}) and tl.condition <> 'retired' and s.sheet_id in (select jr.sheet_id from job_sheet_rows jr where jr.artwork_id = ${id}) order by tl.kind, tl.code`)).rows;
+    return [
+      ...made,
+      ...runs.map((r) => ({ docType: 'On the floor', label: `${r.wo} ${r.label}`, status: `${r.status}, ${r.good} good ${r.unit}`, open: r.status !== 'done' })),
+      ...toolRows.map((t) => ({ docType: TOOL_KINDS[t.kind as ToolKind]?.label ?? 'Tool', label: t.code, status: t.condition, open: true })),
+    ];
   }
 
   /**
@@ -667,6 +687,11 @@ export class ArtworkService {
     return { order, st: await this.locked(ctx, id) };
   }
 
+  /** Whether the factory locks its ArtWorks before a job is made from them (artwork.lock_required) */
+  private async lockAsked(ctx: Ctx, row: { companyId: string; plantId: string | null }) {
+    return (await this.settings.get<boolean>(ctx, ARTWORK_LOCK_REQUIRED, { companyId: row.companyId, plantId: row.plantId ?? undefined })).value !== false;
+  }
+
   private async openChange(ctx: Ctx, id: string) {
     const [c] = await ctx.tx.select().from(artworkChanges).where(and(eq(artworkChanges.artworkId, id), inArray(artworkChanges.status, ['raised', 'approved']))).limit(1);
     return c ?? null;
@@ -681,7 +706,9 @@ export class ArtworkService {
   async raiseChange(ctx: Ctx, id: string, input: { cause?: unknown; reason?: unknown; newFile?: unknown }) {
     const { order, st } = await this.lockedWithOrder(ctx, id);
     const { row, doc } = st;
-    if (doc.status !== 'approved' || !row.lockedAt) throw new DomainError(`${doc.label} is not locked: change it the usual way (send a new version)`, 409);
+    // Where the factory locks its ArtWorks, one not locked yet is changed the usual way; else an approved one is enough (owner 2027-01-01)
+    if (doc.status !== 'approved') throw new DomainError(`${doc.label} is not approved yet: change it the usual way (send a new version)`, 409);
+    if (!row.lockedAt && await this.lockAsked(ctx, row)) throw new DomainError(`${doc.label} is not locked: change it the usual way (send a new version)`, 409);
     const open = await this.openChange(ctx, id);
     if (open) throw new DomainError(`${changeLabel(doc.label, open.number)} is already open on ${doc.label}`, 409);
     const cause = changeCauseOf(input.cause);
@@ -735,7 +762,11 @@ export class ArtworkService {
     const c = await this.openChange(ctx, id);
     if (!c || c.status !== 'approved') throw new DomainError(`${st.doc.label} has no approved change request to verify`, 409);
     const label = changeLabel(st.doc.label, c.number);
-    if (st.doc.status !== 'approved' || !st.row.lockedAt || st.row.currentVersion <= c.fromVersion) {
+    const lock = await this.lockAsked(ctx, st.row);
+    if (!lock && (st.doc.status !== 'approved' || st.row.currentVersion <= c.fromVersion)) {
+      throw new DomainError(`${label}: approve ${st.doc.label}'s new version first (it is ${revisionOf(st.row.currentVersion) ?? 'not sent'}; the change was from ${revisionOf(c.fromVersion)})`, 409);
+    }
+    if (lock && (st.doc.status !== 'approved' || !st.row.lockedAt || st.row.currentVersion <= c.fromVersion)) {
       throw new DomainError(`${label}: approve and lock ${st.doc.label}'s new version first (it is ${revisionOf(st.row.currentVersion) ?? 'not sent'}, ${st.row.lockedAt ? 'locked' : 'not locked'}; the change was from ${revisionOf(c.fromVersion)})`, 409);
     }
     const disposition = changeTextOf(input.disposition, 'what happens to the old output (sheets, plates, job work)');

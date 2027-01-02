@@ -14,8 +14,11 @@ export const WORDS = {
   // Make Ready, Production and the count (owner 2026-12-28)
   startReady: "Start Make Ready", readyRuns: "Make Ready", usedReady: "Used in Make Ready", howSheets: "How many sheets?", howPieces: "How many pieces?", there: "there",
   checkTool: "Check", stopReady: "Stop Make Ready", readyDone: "Make Ready done",
-  forProduction: "For Production", startProd: "Start Production", prodRuns: "Production", stopProd: "Stop Production", cameOut: "What came out?", good: "Good", sorting: "Sorting", scrap: "Scrap", waste: "Waste",
+  forProduction: "For Production", startProd: "Start Production", prodRuns: "Production", stopProd: "Stop Production", cameOut: "What came out?", good: "Good", sorting: "Sorting", scrap: "Reusable waste", waste: "Waste",
+  // Its scrap as two counts (owner 2027-01-01): good for a setting, or for the scrap yard only
+  reusable: "Reusable waste", finalScrap: "Final scrap", why: "Why", whichSheets: "Which sheets", from: "From", thisJob: "This job", otherJob: "Another job, same sheet and board", used: "Used", notHere: "Not for this process", reusableFor: "Reusable waste for this Make Ready", made: "Made", count: "Count", qc: "QC", chooseReason: "Choose why",
   got: "Received", totalOf: "Total", missing: "more to count", tooMany: "too many", orders: "sales orders", min: "min", sheetOk: "First sheet OK", sheetWaits: "QC is checking the first sheet",
+  holdStop: "This order is on hold. Stop the machine", stopped: "Stopped", holdWait: "Stopped. This order is on hold. Please wait",
   badLink: "This link is closed. Ask the supervisor for a new one", noNet: "No internet. Press again", planned: "Given", onlyLeft: "Only this many left", total: "Total",
 };
 
@@ -32,7 +35,7 @@ export const pointWord = (text) => POINTS[String(text).trim().toLowerCase()] || 
 
 /** What a job waits for before it can start */
 export const WAITS = {
-  before: "The work before this is running. Please wait", material: "Material has not come yet", machine_down: "Machine is being repaired", machine_busy: "Another job is on the machine",
+  hold: "This order is on hold. Please wait", dry: "The sheets are still drying. Please wait", before: "The work before this is running. Please wait", material: "Material has not come yet", machine_down: "Machine is being repaired", machine_busy: "Another job is on the machine",
   tool: "Plate / die is not ready", other: "Not ready yet. Ask the supervisor",
 };
 
@@ -40,7 +43,7 @@ export const WAITS = {
 export const REASONS = {
   DAY_OVER: { icon: "🌙", text: "Day over" }, SHIFT_OVER: { icon: "👋", text: "Shift over" }, BREAK: { icon: "☕", text: "Tea / lunch" }, NO_MATERIAL: { icon: "📦", text: "No material" },
   POWER: { icon: "💡", text: "No power" }, NO_TOOL: { icon: "🛠️", text: "Plate / die" }, BREAKDOWN: { icon: "🔧", text: "Machine" }, PAPER_SHORT: { icon: "📄", text: "Paper finished" },
-  SPOILED: { icon: "🗑️", text: "Sheets spoiled" }, SHORT: { icon: "📉", text: "Got less" }, MORE: { icon: "➕", text: "Need more" }, OTHER: { icon: "❓", text: "Other reason" },
+  SPOILED: { icon: "🗑️", text: "Sheets spoiled" }, ORDER_HOLD: { icon: "✋", text: "Order on hold" }, SHORT: { icon: "📉", text: "Got less" }, MORE: { icon: "➕", text: "Need more" }, OTHER: { icon: "❓", text: "Other reason" },
 };
 export const REASON_ORDER = ["DAY_OVER", "SHIFT_OVER", "BREAK", "NO_MATERIAL", "POWER", "SPOILED", "SHORT", "MORE", "PAPER_SHORT", "OTHER"];
 export const reasonWord = (r) => REASONS[r.code] || { icon: "▪️", text: r.label };
@@ -62,6 +65,6 @@ export const unitWord = (u) => UNITS.find(([re]) => re.test(u || ""))?.[1] || u 
 /** The server's refusals, by their code */
 export const REFUSALS = {
   too_many: "More than the sheets given. Count again", number: "Number is not right", wait: "Not ready yet", not_yours: "This job is not yours now", count: "Write the count first", machine_down: "Machine is being repaired. Please wait",
-  tool: "Plate / die is not ready yet", before_open: "The work before this is not finished", asked_already: "You have already asked for this", ask_too_much: "Too much. Write less", left_too_many: "This much cannot be left. Count again",
+  hold: "This order is on hold. Please wait", tool: "Plate / die is not ready yet", before_open: "The work before this is not finished", asked_already: "You have already asked for this", ask_too_much: "Too much. Write less", left_too_many: "This much cannot be left. Count again",
   nothing_made: "Nothing made yet", material_short: "Material count does not match. Call the supervisor", why_less: "Why less?", photo: "Take the photo again", photo_needed: "Take a photo of the sheet", reason_needed: "Choose the reason", note_needed: "Write what is wrong", rejected: "First sheet rejected. Wait for the supervisor", other: "Not done. Call the supervisor",
 };

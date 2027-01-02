@@ -13,10 +13,11 @@ import { formatDate } from "../../../shared/doc/format.js";
 import { StatusTabs } from "../../../shared/list/StatusParts";
 import { usePermission } from "../../../hooks/usePermission";
 import { REJECTED_TABS } from "../woWords";
+import CustomerOk, { customerOkWhy } from "../components/CustomerOk";
 
 const n = (v) => Number(v || 0).toLocaleString("en-IN");
 const btn = { height: "1.5rem", fontSize: "0.75rem" };
-const FIELDS = [["good", "Good again"], ["rework", "Rework"], ["scrap", "Scrap"]];
+const FIELDS = [["good", "Good again"], ["useAsIs", "Use as is"], ["rework", "Rework"], ["scrap", "Scrap"]];
 
 /**
  * Rejected Goods (owner 2026-12-26): finished pieces in quarantine, a customer's return or Final QC's rejects, each line
@@ -32,17 +33,17 @@ export default function RejectedGoods() {
   const [tab, setTab] = useState("decide");
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useState([{ columnName: "", searchType: "", searchValue: "" }]);
-  const [head, setHead] = useState({ counts: {}, reasons: [] });
+  const [head, setHead] = useState({ counts: {}, reasons: [], useAsIsOk: true });
   const [reload, setReload] = useState(0);
   const [ask, setAsk] = useState(null);
   const [form, setForm] = useState({});
   const loadHead = useCallback(() => {
-    apiClient.get("/fg-quarantine?limit=1").then((res) => setHead({ counts: res?.data?.counts || {}, reasons: res?.data?.reasons || [] })).catch(() => setHead({ counts: {}, reasons: [] }));
+    apiClient.get("/fg-quarantine?limit=1").then((res) => setHead({ counts: res?.data?.counts || {}, reasons: res?.data?.reasons || [], useAsIsOk: res?.data?.useAsIsOk !== false })).catch(() => setHead({ counts: {}, reasons: [] }));
   }, []);
   useEffect(() => { loadHead(); }, [loadHead, reload]);
   const tabs = Object.fromEntries(Object.entries(REJECTED_TABS).map(([k, t]) => [k, { ...t, label: head.counts[k] === undefined ? t.label : `${t.label} (${head.counts[k]})` }]));
 
-  const open = (kind, r) => { setForm({ good: "", rework: "", scrap: "", reason: "" }); setAsk({ kind, r }); };
+  const open = (kind, r) => { setForm({ good: "", useAsIs: "", rework: "", scrap: "", reason: "" }); setAsk({ kind, r }); };
   const send = async (path, body, done) => {
     await act(() => apiClient.post(`/fg-quarantine${path}`, body), done, "Not done", { rethrow: true });
     setAsk(null);
@@ -71,6 +72,7 @@ export default function RejectedGoods() {
     { name: "Date", value: "createdAt", render: (r) => formatDate(r.createdAt) },
     ...common,
     { name: "Good again", value: "good", render: (r) => n(r.good + (r.reworkGood || 0)) },
+    { name: "Used as is", value: "useAsIs", render: (r) => (r.useAsIs ? `${n(r.useAsIs)} (${r.concession}${r.customerBy ? `; ${r.customerBy} agreed ${formatDate(r.customerOn)}` : ""})` : "-") },
     { name: "Rework", value: "rework", render: (r) => (r.rework ? n(r.rework) : "-") },
     { name: "Scrap", value: "scrap", render: (r) => n(r.scrap + (r.reworkScrap || 0)) },
     { name: "Why scrapped", value: "reason", render: (r) => [...new Set([r.reason, r.reworkReason].filter(Boolean))].join(", ") || "-" },
@@ -121,12 +123,13 @@ export default function RejectedGoods() {
           if (fields.some(([k]) => !Number.isInteger(Number(form[k] || 0)) || Number(form[k] || 0) < 0)) return "Whole numbers only";
           if (!total) return "Give the pieces";
           if (ask.kind === "reworked" ? total !== most : total > most) return ask.kind === "reworked" ? `Good and scrap add up to ${n(most)}` : `At most ${n(most)}`;
-          return Number(form.scrap) > 0 && !form.reason ? "Why scrapped? Choose a reason" : "";
+          if (Number(form.scrap) > 0 && !form.reason) return "Why scrapped? Choose a reason";
+          return customerOkWhy(form.useAsIs, form, head.useAsIsOk);
         }}
         onClose={() => setAsk(null)}
         onConfirm={(note) => {
           if (Number(form.scrap) > 0 && reason?.needsNote && !note) throw new Error(`"${reason.label}" needs a note`);
-          const body = { ...Object.fromEntries(fields.map(([k]) => [k, Number(form[k] || 0)])), reason: Number(form.scrap) > 0 ? form.reason : undefined, note: note || undefined };
+          const body = { ...Object.fromEntries(fields.map(([k]) => [k, Number(form[k] || 0)])), ...(Number(form.useAsIs) > 0 ? { concession: form.concession, customerBy: form.customerBy, customerOn: form.customerOn } : {}), reason: Number(form.scrap) > 0 ? form.reason : undefined, note: note || undefined };
           return ask.kind === "reworked" ? send(`/${idOf(ask.r)}/reworked`, body, "Rework done")
             : send("", { ...body, orderId: ask.r.orderId, itemId: ask.r.itemId, storageLocationId: ask.r.storageLocationId, batch: ask.r.batch }, "Decided");
         }}
@@ -137,6 +140,7 @@ export default function RejectedGoods() {
               <CustomInput type="number" min={0} step={1} value={form[k] ?? ""} onChange={(e) => setForm((x) => ({ ...x, [k]: e.target.value }))} aria-label={label} data-testid={`rg-${k}`} /></FormControl>
           ))}
         </SimpleGrid>
+        {ask?.kind === "decide" && Number(form.useAsIs) > 0 && <CustomerOk v={form} set={(k, val) => setForm((x) => ({ ...x, [k]: val }))} testId="rg" />}
         {Number(form.scrap) > 0 && (
           <FormControl mb={2}><CustomFormLabel>Why scrapped</CustomFormLabel>
             <Select size="sm" fontSize="0.8rem" value={form.reason} onChange={(e) => setForm((x) => ({ ...x, reason: e.target.value }))} aria-label="Why scrapped" data-testid="rg-reason">

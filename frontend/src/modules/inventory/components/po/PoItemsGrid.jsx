@@ -165,7 +165,7 @@ export default function PoItemsGrid({ mode = "read", items = [], amounts = [], o
         {l.jobCancelled && <Text fontSize="xs" color="red.600">{`Its job ${l.jobCancelled.job || l.jobCancelled.mr || ""} is cancelled`.replace("  ", " ")}</Text>}
       </Box>
     ), edit: itemCell },
-    { key: "spec", label: "Spec", render: (l) => l.specification || dash, edit: specCell },
+    { key: "spec", label: "Spec", minW: "130px", render: (l) => l.specification || dash, edit: specCell },
     { key: "hsn", label: "HSN", render: (l) => l.hsnCode || dash, edit: (l, i) => (
       <Input aria-label="HSN" placeholder="HSN" w="80px" value={l.hsnCode || ""} onChange={(e) => set(i, { hsnCode: e.target.value })} />
     ) },

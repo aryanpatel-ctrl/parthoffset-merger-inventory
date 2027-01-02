@@ -8,6 +8,8 @@ import type { NextFunction, Request, Response } from 'express';
  */
 export interface RequestScope {
   impersonatorId?: string | null;
+  /** The save's own key (request-keys.ts): written with the save, so the same save sent again is not done twice */
+  saveKey?: { key: string; hash: string; kept: boolean; done?: boolean };
 }
 
 export const requestContext = new AsyncLocalStorage<RequestScope>();

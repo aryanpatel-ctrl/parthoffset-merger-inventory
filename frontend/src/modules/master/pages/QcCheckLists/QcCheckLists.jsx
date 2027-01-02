@@ -12,7 +12,7 @@ import { StatusBadge, StatusTabs } from "../../../../shared/list/StatusParts";
 
 const field = { size: "sm", bg: "bg.subtle", border: "1px solid", borderColor: "border.default" };
 const label = { fontSize: "xs", color: "fg.subtle", mb: 1 };
-const blankRow = () => ({ parameter: "", numeric: false, min: "", max: "", unit: "", expected: "", whenOperations: [] });
+const blankRow = () => ({ parameter: "", numeric: false, min: "", max: "", target: "", samples: "", instrument: "", instrumentId: "", unit: "", expected: "", whenOperations: [] });
 
 /** A check list's tabs (owner 2026-11-17: as the Job Sheet list, one per status, no dropdown) */
 const TABS = {
@@ -26,8 +26,53 @@ const forWords = (l) => (l.stage === "final" ? "Final check" : `In process: ${l.
 /** What a list's form fields start from: the list's own, or a new one's */
 const valuesOf = (list) => (list ? {
   name: list.name, stage: list.stage, operation: list.operation ?? "", categoryIds: list.categoryIds ?? [],
-  parameters: list.parameters.map((p) => ({ parameter: p.parameter, numeric: p.numeric, min: p.min ?? "", max: p.max ?? "", unit: p.unit ?? "", expected: p.expected ?? "", whenOperations: p.whenOperations ?? [] })),
-} : { name: "", stage: "final", operation: "", categoryIds: [], parameters: [blankRow()] });
+  // For named products or customers alone (0368): { _id, name }
+  products: list.products ?? [], clients: list.clients ?? [],
+  parameters: list.parameters.map((p) => ({ parameter: p.parameter, numeric: p.numeric, min: p.min ?? "", max: p.max ?? "", target: p.target ?? "", samples: p.samples ?? "", instrument: p.instrument ?? "", instrumentId: p.instrumentId ?? "", unit: p.unit ?? "", expected: p.expected ?? "", whenOperations: p.whenOperations ?? [] })),
+} : { name: "", stage: "final", operation: "", categoryIds: [], products: [], clients: [], parameters: [blankRow()] });
+
+/** The products or the customers a template is for: searched by a word, added as a chip, taken off by its × */
+function ForPick({ kind, title, chosen, onChange, viewOnly }) {
+  const [q, setQ] = useState("");
+  const [found, setFound] = useState([]);
+  useEffect(() => {
+    if (q.trim().length < 2) { setFound([]); return undefined; }
+    let live = true;
+    const timer = setTimeout(() => {
+      apiClient.get(`/qc-check-lists/pick?kind=${kind}&q=${encodeURIComponent(q.trim())}`).then((res) => live && setFound(res?.data || [])).catch(() => live && setFound([]));
+    }, 250);
+    return () => { live = false; clearTimeout(timer); };
+  }, [q, kind]);
+  const has = (id) => chosen.some((c) => c._id === id);
+  return (
+    <Box data-testid={`check-list-${kind}s`}>
+      <Text {...label}>{title}</Text>
+      <Flex wrap="wrap" gap={1} mb={chosen.length ? 1 : 0}>
+        {chosen.map((c) => (
+          <HStack key={c._id} spacing={1} px={2} py="1px" borderRadius="md" bg="blue.50" border="1px solid" borderColor="blue.200">
+            <Text fontSize="xs">{c.name}</Text>
+            {!viewOnly && <Box as="button" type="button" fontSize="xs" aria-label={`Take off ${c.name}`} onClick={() => onChange(chosen.filter((x) => x._id !== c._id))}>×</Box>}
+          </HStack>
+        ))}
+      </Flex>
+      {!viewOnly && (
+        <Box position="relative">
+          <Input {...field} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Type a name to search" aria-label={`Search ${title}`} />
+          {found.length > 0 && (
+            <Box position="absolute" zIndex="popover" bg="white" border="1px solid" borderColor="border.default" borderRadius="md" w="100%" maxH="12rem" overflowY="auto" boxShadow="md">
+              {found.map((f) => (
+                <Box key={f._id} px={2} py={1} fontSize="xs" cursor={has(f._id) ? "default" : "pointer"} color={has(f._id) ? "fg.subtle" : undefined} _hover={{ bg: "gray.50" }}
+                  onClick={() => { if (!has(f._id)) onChange([...chosen, { _id: f._id, name: f.name }]); setQ(""); setFound([]); }} data-testid={`pick-${kind}`}>
+                  {f.name}{f.clientName ? ` · ${f.clientName}` : ""}{has(f._id) ? " (chosen)" : ""}
+                </Box>
+              ))}
+            </Box>
+          )}
+        </Box>
+      )}
+    </Box>
+  );
+}
 
 /** The page's own parts the list's View pop-up reads: the form's choices, and its Edit */
 const QcListsContext = createContext(null);
@@ -48,6 +93,13 @@ function CheckListFields({ v, setV, form, viewOnly = false }) {
             <Select {...field} value={v.operation} onChange={(e) => set("operation", e.target.value)} placeholder="Choose" aria-label="Step">{form.operations.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}</Select></FormControl>
         )}
       </Grid>
+      {v.stage === "in_process" && (viewOnly ? v.products.length + v.clients.length > 0 : true) && (
+        <Grid templateColumns={{ base: "1fr", md: "1fr 1fr" }} gap={4} mb={5}>
+          <ForPick kind="product" title="Only for these products (asked before every other template of the step)" chosen={v.products} onChange={(val) => set("products", val)} viewOnly={viewOnly} />
+          <ForPick kind="client" title="Only for these customers (when the product has none of its own)" chosen={v.clients} onChange={(val) => set("clients", val)} viewOnly={viewOnly} />
+        </Grid>
+      )}
+      {!(v.stage === "in_process" && v.products.length + v.clients.length > 0) && (
       <Box mb={5}>
         <Text {...label}>{`Categories (none chosen: every category without a list of its own${v.stage === "in_process" ? " for this step" : ""})`}</Text>
         {form.categories.length === 0 ? <Text fontSize="sm" color="fg.subtle">No categories yet: add them under Master › Category.</Text> : (
@@ -56,10 +108,12 @@ function CheckListFields({ v, setV, form, viewOnly = false }) {
           </Flex>
         )}
       </Box>
+      )}
       <Text fontSize="sm" fontWeight="semibold" mb={2}>What is checked</Text>
       <Text fontSize="xs" color="fg.subtle" mb={3}>A number passes when every reading is within its min and max; a text when it reads as expected. A text with nothing expected is judged by hand: pass, fail or not applicable.</Text>
       {v.parameters.map((p, i) => (
-        <Grid key={i} templateColumns={{ base: "1fr", md: "2fr 7rem 1fr 1fr 6rem 11rem 2rem" }} gap={2} mb={2} alignItems="end" data-testid={`param-${i + 1}`}>
+        <Box key={i}>
+        <Grid templateColumns={{ base: "1fr", md: "2fr 7rem 1fr 1fr 6rem 11rem 2rem" }} gap={2} mb={2} alignItems="end" data-testid={`param-${i + 1}`}>
           <FormControl><FormLabel {...label}>{`${i + 1}. Parameter`}</FormLabel><Input {...field} value={p.parameter} onChange={(e) => setRow(i, "parameter", e.target.value)} aria-label={`Parameter ${i + 1}`} placeholder="e.g. Board GSM" /></FormControl>
           <FormControl><FormLabel {...label}>Kind</FormLabel>
             <Select {...field} value={p.numeric ? "number" : "text"} onChange={(e) => setRow(i, "numeric", e.target.value === "number")} aria-label={`Kind ${i + 1}`}><option value="number">Number</option><option value="text">Text</option></Select></FormControl>
@@ -87,6 +141,20 @@ function CheckListFields({ v, setV, form, viewOnly = false }) {
           </FormControl>
           {viewOnly ? <Box /> : <IconButton aria-label={`Remove parameter ${i + 1}`} icon={<span aria-hidden>×</span>} size="sm" variant="ghost" onClick={() => set("parameters", v.parameters.filter((_, n) => n !== i))} />}
         </Grid>
+        {p.numeric && (
+          <Grid templateColumns={{ base: "1fr", md: "2fr 7rem 1fr 1fr 6rem 11rem 2rem" }} gap={2} mb={3} mt={-1} alignItems="end" data-testid={`param-more-${i + 1}`}>
+            <FormControl><FormLabel {...label}>Read with (instrument)</FormLabel><Select {...field} value={p.instrumentId || (p.instrument ? "typed" : "")} onChange={(e) => { const x = (form.instruments || []).find((y) => y._id === e.target.value); setV((all) => ({ ...all, parameters: all.parameters.map((q, k) => (k === i ? { ...q, instrumentId: x?._id || "", instrument: x?.name || "" } : q)) })); }} aria-label={`Instrument ${i + 1}`}>
+                <option value="">None</option>
+                {/* One typed before the master was made stays as it was written */}
+                {p.instrument && !(form.instruments || []).some((x) => x._id === p.instrumentId) && <option value={p.instrumentId || "typed"}>{p.instrument}</option>}
+                {(form.instruments || []).filter((x) => x.status === 1 || x._id === p.instrumentId).map((x) => <option key={x._id} value={x._id}>{`${x.name} (${x.code})${x.overdue ? ", calibration due" : ""}`}</option>)}
+              </Select></FormControl>
+            <Box />
+            <FormControl><FormLabel {...label}>Target</FormLabel><Input type="number" {...field} value={p.target} onChange={(e) => setRow(i, "target", e.target.value)} aria-label={`Target ${i + 1}`} /></FormControl>
+            <FormControl><FormLabel {...label}>Samples read</FormLabel><Input type="number" min={1} max={10} {...field} value={p.samples} onChange={(e) => setRow(i, "samples", e.target.value)} aria-label={`Samples ${i + 1}`} placeholder="1" /></FormControl>
+          </Grid>
+        )}
+        </Box>
       ))}
       {!viewOnly && <Button size="xs" variant="ghost" onClick={() => set("parameters", [...v.parameters, blankRow()])}>+ Add parameter</Button>}
     </Box>
@@ -97,8 +165,10 @@ function CheckListFields({ v, setV, form, viewOnly = false }) {
 function CheckListDialog({ list, form, onClose, onSave, onActive, busy }) {
   const [v, setV] = useState(() => valuesOf(list));
   const save = () => onSave({
-    ...v, operation: v.stage === "in_process" ? v.operation : null,
-    parameters: v.parameters.filter((p) => p.parameter.trim()).map((p) => ({ ...p, min: p.numeric && p.min !== "" ? Number(p.min) : null, max: p.numeric && p.max !== "" ? Number(p.max) : null })),
+    ...v, operation: v.stage === "in_process" ? v.operation : null, products: undefined, clients: undefined,
+    productIds: v.stage === "in_process" ? v.products.map((p) => p._id) : [], clientIds: v.stage === "in_process" ? v.clients.map((c) => c._id) : [],
+    categoryIds: v.stage === "in_process" && v.products.length + v.clients.length > 0 ? [] : v.categoryIds,
+    parameters: v.parameters.filter((p) => p.parameter.trim()).map((p) => ({ ...p, min: p.numeric && p.min !== "" ? Number(p.min) : null, max: p.numeric && p.max !== "" ? Number(p.max) : null, target: p.numeric && p.target !== "" ? Number(p.target) : null, samples: p.numeric && p.samples !== "" ? Number(p.samples) : null, instrument: p.numeric ? p.instrument || null : null })),
   });
   return (
     <Modal isOpen onClose={onClose} size="4xl" scrollBehavior="inside">
@@ -163,7 +233,8 @@ export default function QcCheckLists() {
   // { list (null: a new one) }: the form open to make or change one
   const [open, setOpen] = useState(null);
   useEffect(() => {
-    apiClient.get("/qc-check-lists/form").then((res) => setForm(res.data)).catch(() => setForm({ categories: [], operations: [] }));
+    Promise.all([apiClient.get("/qc-check-lists/form"), apiClient.get("/qc-instruments").catch(() => ({ data: [] }))])
+      .then(([res, own]) => setForm({ ...res.data, instruments: own.data || [] })).catch(() => setForm({ categories: [], operations: [], instruments: [] }));
   }, []);
   const done = () => { setOpen(null); setReload((n) => n + 1); };
   const save = async (body) => {
@@ -193,7 +264,7 @@ export default function QcCheckLists() {
             reload={reload}
             columns={[
               { name: "QC Template", value: "name", render: (l) => <Text as="span" fontWeight="semibold" data-testid={`qc-list-${l.name}`}>{l.name}</Text> },
-              { name: "For", value: "stage", render: (l) => <Box><Text fontSize="sm">{forWords(l)}</Text><Text fontSize="xs" color="fg.subtle">{l.categoryNames?.length ? l.categoryNames.join(", ") : "every other category"}</Text></Box> },
+              { name: "For", value: "stage", render: (l) => <Box><Text fontSize="sm">{forWords(l)}</Text><Text fontSize="xs" color="fg.subtle" noOfLines={2} maxW="18rem" whiteSpace="normal">{l.products?.length || l.clients?.length ? [...(l.products || []), ...(l.clients || [])].map((x) => x.name).join(", ") : l.categoryNames?.length ? l.categoryNames.join(", ") : "every other category"}</Text></Box> },
               // No value: not sorted on (the server sorts on the name, the step, the status and the change)
               { name: "Asks", render: (l) => <Text as="span" fontSize="xs" color="fg.muted" noOfLines={2} maxW="28rem" whiteSpace="normal">{(l.parameters ?? []).map((p) => `${p.parameter} (${p.spec}${p.whenOperations?.length ? `; only with ${p.whenOperations.map(opLabel).join("/")}` : ""})`).join(" · ")}</Text> },
               { name: "List Status", value: "listStatus", render: (l) => <StatusBadge tabs={TABS} status={listStatus(l)} /> },

@@ -132,7 +132,7 @@ describe('GRN and Quality Check', () => {
     expect(done.status).toBe(200);
     expect(done.body.data.items[0]).toMatchObject({ acceptedQty: 3.5, rejectedQty: 0.5 });
     const pr = (await call('get', `/purchase-return/${done.body.data.purchaseReturn._id}`, 'mohan')).body.data;
-    expect(pr.items[0]).toMatchObject({ rejectedQty: 0.5, returnQty: 0.5, unit: 'Ream', rate: 4500, amount: 2250 });
+    expect(pr.items[0]).toMatchObject({ rejectedQty: 250, returnQty: 250, unit: 'Sheets', rate: 9, amount: 2250 });
 
     const draft = (await call('post', '/grn', 'sunil', grnBody(po.id, [{ poItemIndex: 0, receivedQty: 1 }]))).body.data;
     expect((await call('delete', `/grn/${grn._id}?reason=wrong`, 'sunil')).body.message).toMatch(/^Only a draft GRN can be deleted\. .* is posted and its goods are in stock\.$/);
@@ -240,7 +240,7 @@ describe('Gate entries (S5b)', () => {
     const made = await call('post', '/gate-entries', 'sunil', { purchaseOrder: poId, vehicleNumber: 'GJ01ONE01', challanNumber: 'OO-1', items: [{ poItemId: lineId, challanQty: 6 }] });
     expect(made.status).toBe(201);
     expect(made.body.data).toMatchObject({ entryStatus: 'open', unordered: false, vehicleNumber: 'GJ01ONE01', purchaseOrder: { _id: poId }, supplier: { supplierName: 'Shree Paper Mart' } });
-    expect(made.body.data.items[0]).toMatchObject({ poItemId: lineId, challanQty: 6, unit: 'Ream' });
+    expect(made.body.data.items[0]).toMatchObject({ poItemId: lineId, challanQty: 3000, unit: 'Sheets' });
     const list = (await call('get', '/gate-entries?entryStatus=open&limit=100', 'sunil')).body.data;
     expect(list.data.map((e: { gateEntryNumber: string }) => e.gateEntryNumber)).toEqual([made.body.data.gateEntryNumber]);
     expect(list.pagination).toMatchObject({ total: 1, pages: 1 });

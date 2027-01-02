@@ -99,7 +99,7 @@ export default function Quarantine() {
             )}
             {rows.map((r) => (
               <Tr key={r.stockId}>
-                <Td><Text fontSize="sm" fontWeight="medium">{r.itemName}</Text><Text fontSize="xs" color="fg.subtle">{r.itemType}</Text></Td>
+                <Td><Text fontSize="sm" fontWeight="medium">{r.itemName}</Text>{r.specification && <Text fontSize="xs" color="fg.subtle">{r.specification}</Text>}<Text fontSize="xs" color="fg.subtle">{r.itemType}</Text></Td>
                 <Td>
                   <Text fontSize="sm">{r.batchNumber || "—"}</Text>
                   {/* A receipt's rejected goods sit under "QC-<GRN no>": the supplier's lot is shown under it */}

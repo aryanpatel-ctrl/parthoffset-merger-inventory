@@ -9,6 +9,8 @@ import ListingLayout from "../../../../Admin/layouts/ListingLayout";
 import { CustomButton, CustomFormLabel, CustomSelect } from "../../../../shared/components/forms";
 import apiClient from "../../../../api/client";
 import { useCustomToast } from "../../../../hooks/useCustomToast";
+import { getErrorMessage } from "../../../../api/query";
+import { printLabels } from "../../../../shared/scan/printLabels";
 import { usePermission } from "../../../../hooks/usePermission";
 import MasterPick from "../../components/MasterPick";
 import { StatusBadge, StatusTabs } from "../../../../shared/list/StatusParts";
@@ -31,6 +33,8 @@ const STATE = { active: { label: "Active", color: "#1BC5BD" }, inactive: { label
 const CONDITION = {
   inspect: { label: "To Inspect", color: "#D69E2E" }, ready: { label: "Ready", color: "#38A169" }, issued: { label: "Issued", color: "#3182CE" },
   damaged: { label: "Damaged", color: "#E53E3E" }, retired: { label: "Retired", color: "#4A5568" },
+  // Its life is used up: refurbished (a new life) or allowed some uses more, before the next job takes it
+  refurbish: { label: "Refurbish Required", color: "#DD6B20" },
 };
 // The one next step of each condition (a retired tool is brought back with Activate)
 const NEXT = {
@@ -38,9 +42,12 @@ const NEXT = {
   issued: { action: "return", label: "Return", title: "Return" },
   inspect: { action: "inspect", label: "Inspect", title: "Inspect" },
   damaged: { action: "repaired", label: "Repaired", title: "Repaired" },
+  refurbish: { action: "life", label: "Refurbish", title: "Refurbish" },
 };
-const FIELDS = ["name", "clientId", "productId", "artworkNumber", "supplierId", "ups", "dieType", "reference", "remark", "revision", "location"];
-const blank = (kind) => ({ kind, code: "", name: "", clientId: "", productId: "", artworkNumber: "", supplierId: "", ups: "", dieType: "", reference: "", remark: "", revision: "", location: "" });
+// Its present life against its limit: 3,000 / 5,000 (no limit: the uses alone)
+const lifeWords = (r) => (r.life?.limit ? `${(r.life.used ?? 0).toLocaleString("en-IN")} / ${r.life.limit.toLocaleString("en-IN")}` : "No limit");
+const FIELDS = ["name", "clientId", "productId", "artworkNumber", "supplierId", "ups", "dieType", "reference", "remark", "revision", "location", "maxUses"];
+const blank = (kind) => ({ kind, code: "", name: "", clientId: "", productId: "", artworkNumber: "", supplierId: "", ups: "", dieType: "", reference: "", remark: "", revision: "", location: "", maxUses: "" });
 const when = (v) => (v ? new Date(v).toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "-");
 // The server's tool rules, caught before sending (a blank optional box is fine)
 const CODE = /^[A-Z0-9][A-Z0-9/_-]{0,29}$/;
@@ -80,6 +87,8 @@ export default function Tools() {
   const { hasPermission } = usePermission();
   const mayAdd = hasPermission("machine_create");
   const mayChange = hasPermission("machine_update");
+  // Past its life only by who may authorise it
+  const mayAllowLife = hasPermission("tool_life_allow");
   // Opened from Tooling Requests' Inspect tool: the list searched to that tool
   const location = useLocation();
   const [query, setQuery] = useState(location.state?.q || "");
@@ -166,6 +175,7 @@ export default function Tools() {
         [/UPS/i, "ups"],
         [/design number/i, "artworkNumber"],
         [/die type/i, "dieType"],
+        [/The life is/i, "maxUses"],
       ].find(([re]) => re.test(message));
       if (own) setErrors((e) => ({ ...e, [own[1]]: message }));
       else showError("Not saved", message);
@@ -178,7 +188,7 @@ export default function Tools() {
     try {
       const [{ data: t }] = await Promise.all([apiClient.get(`${PATH}/${r._id}`), loadFormLists()]);
       const values = Object.fromEntries(FIELDS.map((k) => [k, t[k] === null || t[k] === undefined ? "" : String(t[k])]));
-      setForm({ id: t._id, kind: t.kind, kindLabel: t.kindLabel, code: t.code, madeBy: t.madeBy, condition: t.condition, usageCount: t.usageCount, issuedTo: t.issuedTo, ...values, was: values });
+      setForm({ id: t._id, kind: t.kind, kindLabel: t.kindLabel, code: t.code, madeBy: t.madeBy, condition: t.condition, usageCount: t.usageCount, life: t.life, issuedTo: t.issuedTo, ...values, was: values });
       setHistory([]);
       apiClient.get(`${PATH}/${r._id}/moves`).then((res) => setHistory(Array.isArray(res?.data) ? res.data : [])).catch(() => setHistory([]));
     } catch (err) {
@@ -190,7 +200,7 @@ export default function Tools() {
     setErrors(found);
     if (Object.keys(found).length) return undefined;
     const { id, was, kind, code } = form;
-    const value = (k) => (k === "ups" ? (form.ups === "" ? null : Number(form.ups)) : form[k] === "" ? null : form[k]);
+    const value = (k) => (k === "ups" || k === "maxUses" ? (form[k] === "" ? null : Number(form[k])) : form[k] === "" ? null : form[k]);
     if (!id) return send(() => apiClient.post(PATH, { kind, code, ...Object.fromEntries(FIELDS.map((k) => [k, value(k)])) }), (t) => `${t.kindLabel} ${t.code} saved`);
     const changes = Object.fromEntries(FIELDS.filter((k) => form[k] !== was[k]).map((k) => [k, value(k)]));
     if (!Object.keys(changes).length) return setForm(null);
@@ -200,20 +210,20 @@ export default function Tools() {
   const setStatus = (r, status, reason) => send(() => apiClient.post(`${PATH}/${r._id}/status`, { status, ...(reason ? { reason } : {}) }), (t) => `${t.kindLabel} ${t.code} ${t.status ? "is active" : "is inactive"}`);
   const kindLabel = (k) => choices.kinds.find((x) => x.value === k)?.label || k;
   // The next step of the cycle: the move's boxes; Damaged and Repaired say why
-  const openMove = (r) => setMove({ tool: r, action: NEXT[r.condition].action, result: "inspect_ok", issuedTo: "", docNumber: "", supplierId: "", uses: "1", note: "", error: "" });
-  const moveAction = (m) => (m.action === "inspect" ? m.result : m.action);
-  const moveNeedsNote = (m) => ["inspect_damaged", "repaired"].includes(moveAction(m));
+  const openMove = (r) => setMove({ tool: r, action: NEXT[r.condition].action, result: "inspect_ok", lifeResult: "refurbished", issuedTo: "", docNumber: "", supplierId: "", uses: "1", note: "", error: "" });
+  const moveAction = (m) => (m.action === "inspect" ? m.result : m.action === "life" ? m.lifeResult : m.action);
+  const moveNeedsNote = (m) => ["inspect_damaged", "repaired", "refurbished", "allow_use"].includes(moveAction(m));
   const sendMove = async () => {
     const m = move;
     const action = moveAction(m);
     if (moveNeedsNote(m) && !m.note.trim()) return setMove({ ...m, error: "Say why." });
     if (action === "issue" && !m.issuedTo.trim() && !m.docNumber.trim() && !m.supplierId) return setMove({ ...m, error: "Say what it is issued to: the operation, its job or the vendor." });
-    if (action === "return" && !(Number.isInteger(Number(m.uses)) && Number(m.uses) >= 1)) return setMove({ ...m, error: "Uses are a whole number from 1." });
+    if (["return", "allow_use"].includes(action) && !(Number.isInteger(Number(m.uses)) && Number(m.uses) >= 1)) return setMove({ ...m, error: "Uses are a whole number from 1." });
     setSaving(true);
     try {
       const body = { action, note: m.note.trim() || null };
       if (action === "issue") Object.assign(body, { issuedTo: m.issuedTo.trim() || null, docNumber: m.docNumber.trim() || null, supplierId: m.supplierId || null });
-      if (action === "return") body.uses = Number(m.uses);
+      if (["return", "allow_use"].includes(action)) body.uses = Number(m.uses);
       const res = await apiClient.post(`${PATH}/${m.tool._id}/move`, body);
       showSuccess("Saved", `${res.data.kindLabel} ${res.data.code} is ${CONDITION[res.data.condition]?.label.toLowerCase() || res.data.condition}`);
       setMove(null);
@@ -256,6 +266,7 @@ export default function Tools() {
             </Tooltip>
           ) },
           { name: "Uses", value: "usageCount", sortValue: null, render: (r) => r.usageCount ?? 0 },
+          { name: "Life Used", value: "life", sortValue: null, render: (r) => lifeWords(r) },
           { name: "Tool Status", value: (r) => r.status, sortValue: null, render: (r) => <StatusBadge tabs={STATE} status={r.status === 1 ? "active" : "inactive"} /> },
         ]}
         extraButtons={<StatusTabs tabs={TABS} tab={tab} onTab={setTab} testId="tools-tabs" />}
@@ -264,9 +275,10 @@ export default function Tools() {
         updatePermission={mayChange}
         onEditClick={(r) => openChange(r)}
         deletePermission={false}
-        actionsWidth={mayChange ? "230px" : null}
+        actionsWidth={mayChange ? "290px" : null}
         renderExtraActions={mayChange ? (r) => (r.status === 1 ? (
           <>
+          <CustomButton variant="outline" style={small} onClick={() => printLabels({ title: `${r.code} label`, labels: [{ code: r.code, title: `${r.kindLabel || kindLabel(r.kind)} ${r.code}`, lines: [r.name, r.location ? `Kept at ${r.location}` : null] }] }).catch((e) => showError("Not printed", getErrorMessage(e, "The label could not be made")))} data-testid={`tool-label-${r.code}`}>Label</CustomButton>
           {NEXT[r.condition] && <CustomButton variant="outline" style={small} isDisabled={saving} onClick={() => openMove(r)} data-testid={`tool-next-${r.code}`}>{NEXT[r.condition].label}</CustomButton>}
           <Tooltip label={r.condition === "issued" ? `${r.code} is issued: return it first` : ""} isDisabled={r.condition !== "issued"} shouldWrapChildren hasArrow>
           <CustomAlertDialog
@@ -372,6 +384,11 @@ export default function Tools() {
                   <Input size="sm" aria-label="Location" placeholder="e.g. Die rack 3" maxLength={100} value={form.location} onChange={(e) => set("location", e.target.value)} />
                   {errors.location && <FormErrorMessage>{errors.location}</FormErrorMessage>}
                 </FormControl>
+                <FormControl isInvalid={!!errors.maxUses}>
+                  <CustomFormLabel>Life (uses before refurbishing)</CustomFormLabel>
+                  <Input size="sm" aria-label="Life" inputMode="numeric" placeholder="No limit" value={form.maxUses} onChange={(e) => set("maxUses", e.target.value.replace(/[^0-9]/g, "").slice(0, 9))} />
+                  {errors.maxUses && <FormErrorMessage>{errors.maxUses}</FormErrorMessage>}
+                </FormControl>
                 <FormControl isInvalid={!!errors.remark} gridColumn={{ md: "span 2" }}>
                   <CustomFormLabel>Remark</CustomFormLabel>
                   <Input size="sm" aria-label="Remark" maxLength={500} value={form.remark} onChange={(e) => set("remark", e.target.value)} />
@@ -381,7 +398,7 @@ export default function Tools() {
               {form.id && (
                 <Box mt={4} data-testid="tool-history">
                   <Text fontSize="sm" fontWeight="600" mb={1}>
-                    History · {CONDITION[form.condition]?.label || form.condition} · {form.usageCount ?? 0} uses
+                    History · {CONDITION[form.condition]?.label || form.condition} · {form.usageCount ?? 0} uses{form.life?.limit ? ` · life ${lifeWords(form)}` : ""}
                   </Text>
                   <Box overflowX="auto" maxH="14rem" overflowY="auto">
                     <Table size="sm">
@@ -440,6 +457,23 @@ export default function Tools() {
                     <CustomFormLabel>Uses</CustomFormLabel>
                     <Input size="sm" aria-label="Uses" inputMode="numeric" value={move.uses} onChange={(e) => setMove({ ...move, uses: e.target.value.replace(/[^0-9]/g, "").slice(0, 7), error: "" })} />
                   </FormControl>
+                )}
+                {move.action === "life" && (
+                  <>
+                    <FormControl isRequired>
+                      <CustomFormLabel>What was done</CustomFormLabel>
+                      <CustomSelect aria-label="What was done" value={move.lifeResult} onChange={(e) => setMove({ ...move, lifeResult: e.target.value, error: "" })}>
+                        <option value="refurbished">Refurbished: a new life starts</option>
+                        {mayAllowLife && <option value="allow_use">Allow use past its life</option>}
+                      </CustomSelect>
+                    </FormControl>
+                    {move.lifeResult === "allow_use" && (
+                      <FormControl isRequired>
+                        <CustomFormLabel>Uses more</CustomFormLabel>
+                        <Input size="sm" aria-label="Uses more" inputMode="numeric" value={move.uses} onChange={(e) => setMove({ ...move, uses: e.target.value.replace(/[^0-9]/g, "").slice(0, 7), error: "" })} />
+                      </FormControl>
+                    )}
+                  </>
                 )}
                 {move.action === "inspect" && (
                   <FormControl isRequired>

@@ -25,7 +25,7 @@ import { ProductsService } from '../masters/products.service';
 import { inScope, DataScope } from '../../core/authz/data-scope';
 import { ARTWORK_KINDS, assertExpiryAfterMfg, BATCH_MODES, Batch, BatchInput, checkBatches, checkOrderDates, isRate, MAX_ETC_DAYS, MAX_ORDER_COMMENT, monthStartBack, quantityOf } from './domain/order-rules';
 import { dateOf } from '../../common/fields';
-import { CPO, JOB_SHEET, WORK_ORDER, OR, QuantityChange } from './order-flow-hooks';
+import { CPO, JOB_SHEET, WORK_ORDER, OR, QuantityChange, OrderFlowHooks } from './order-flow-hooks';
 import { checkGsmReason, checkRateReason, isRealChange, MAX_GSM } from '../masters/domain/products';
 import { activeReasonsOf } from '../masters/reason-views';
 import { holdReasonOf, holdRefusal, orderStatusWord } from './domain/holds';
@@ -114,6 +114,7 @@ export class OrdersService {
     private readonly audit: AuditService,
     private readonly settings: SettingsService,
     private readonly products: ProductsService,
+    private readonly hooks: OrderFlowHooks,
   ) {}
 
   private async plant(ctx: Ctx, plantId: string | undefined) {
@@ -515,7 +516,7 @@ export class OrdersService {
 
   /**
    * On hold (report 2026-12-01 item 17; ERPNext: Sales Order Hold), with a reason: no Job Sheet, MR or dispatch is made
-   * for it until it is resumed (what is in production goes on). A pending or complete order only. `withCpo`: held by its
+   * for it until it is resumed (no operation starts, resumes or goes on to Production; what runs is told to stop: owner 2027-01-02). A pending or complete order only. `withCpo`: held by its
    * Customer PO's hold (that PO's Resume resumes it). Recorded in its change log
    */
   async hold(ctx: Ctx, id: string, reason: unknown, { withCpo = false }: { withCpo?: boolean } = {}) {
@@ -526,6 +527,7 @@ export class OrdersService {
     if (!ctx.userId) throw new DomainError('An order is put on hold by a person', 422);
     await ctx.tx.update(ordersReceived).set({ heldAt: new Date(), heldBy: ctx.userId, holdReason: why, heldWithCpo: withCpo, updatedAt: new Date() }).where(eq(ordersReceived.id, id));
     await this.audit.record(ctx, { docType: OR, docId: id, action: 'update', changes: [{ field: 'onHold', from: false, to: true }], reason: why });
+    await this.hooks.runHeld(ctx, { orderId: id, orderNumber: order.number as string, on: true, reason: why });
     return this.get(ctx, id);
   }
 
@@ -547,6 +549,7 @@ export class OrdersService {
     const text = typeof note === 'string' && note.trim() ? note.trim().slice(0, 500) : null;
     await ctx.tx.update(ordersReceived).set({ heldAt: null, heldBy: null, holdReason: null, heldWithCpo: false, updatedAt: new Date() }).where(eq(ordersReceived.id, id));
     await this.audit.record(ctx, { docType: OR, docId: id, action: 'update', changes: [{ field: 'onHold', from: true, to: false }], reason: text ?? `Resumed (was held: ${order.holdReason})` });
+    await this.hooks.runHeld(ctx, { orderId: id, orderNumber: order.number as string, on: false, reason: text ?? '' });
     return this.get(ctx, id);
   }
 

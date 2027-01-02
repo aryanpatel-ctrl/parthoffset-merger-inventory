@@ -34,7 +34,7 @@ const SENT = ["Sent to Vendor", "Viewed"];
 const COLOURS = [["c", "Cyan"], ["m", "Magenta"], ["y", "Yellow"], ["k", "Black"]];
 // The head pill's colour (the lists' tones)
 const STATUS_TONE = { "Not Sent": "gray", "Sent to Vendor": "blue", Viewed: "blue", "Vendor Response Received": "orange", Done: "green", Cancelled: "red" };
-const TOOL_WORDS = { inspect: ["To inspect", "orange"], ready: ["Ready", "green"], issued: ["Issued (in use)", "blue"], damaged: ["Damaged", "red"], retired: ["Retired", "gray"] };
+const TOOL_WORDS = { inspect: ["To inspect", "orange"], ready: ["Ready", "green"], issued: ["Issued (in use)", "blue"], damaged: ["Damaged", "red"], refurbish: ["Refurbish required", "orange"], retired: ["Retired", "gray"] };
 const CDR_PDF = /\.(cdr|pdf)$/i;
 
 // The form's boxes as the SOB / inventory pages' (grey control, 28px, 13px)

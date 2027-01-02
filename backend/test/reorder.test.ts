@@ -125,7 +125,7 @@ describe('projected stock', () => {
     await stock(s.t.paper, 500, more.vapiStore);
     // Quarantine stock is not usable
     await stock(s.t.paper, 300, s.t.qc, { stockType: 'quality' });
-    expect(await projected(s.t.paper)).toEqual({ onHand: 2500, heldForMrs: 0, freeNow: 2500, onOrder: 0, inRfq: 0, requested: 0, wanted: 0, waiting: 0, projected: 2500 });
+    expect(await projected(s.t.paper)).toEqual({ onHand: 2500, heldForMrs: 0, freeNow: 2500, onOrder: 0, late: 0, inRfq: 0, requested: 0, wanted: 0, waiting: 0, projected: 2500 });
 
     // A job MR of 3000 approved: it holds Ahmedabad's 2000, the 1000 short bought on a draft PO; Vapi's 500 stay free
     const { mr: bought } = await s.sentPo('local', { send: false });
@@ -147,7 +147,7 @@ describe('projected stock', () => {
     // A held line of an approved job MR needs its quantity but buys nothing until it is decided
     const held = await raise({ mrType: 'job', jobDocId: await newJob(), lines: [{ itemId: s.t.paper, quantity: 250 }, { itemId: s.t.ink, quantity: 1 }] });
     await submitAndApprove(held.id, [{ lineId: held.lines[0].id, decision: 'hold' }, { lineId: held.lines[1].id, decision: 'approve' }]);
-    expect(await projected(s.t.paper)).toEqual({ onHand: 2500, heldForMrs: 2000, freeNow: 500, onOrder: 1000, inRfq: 3000, requested: 1700, wanted: 7250, waiting: 400, projected: 950 });
+    expect(await projected(s.t.paper)).toEqual({ onHand: 2500, heldForMrs: 2000, freeNow: 500, onOrder: 1000, late: 0, inRfq: 3000, requested: 1700, wanted: 7250, waiting: 400, projected: 950 });
     // Leaving an MR out (the review's view: what the rest of the company leaves)
     expect((await projected(s.t.paper, held.id)).projected).toBe(1200);
     const d = await docs(s.t.paper);
@@ -181,6 +181,22 @@ describe('projected stock', () => {
     const pos = app.get(PoService);
     await s.inT((ctx) => pos.update(ctx, poIds[0], { deliveryDate: inDays(7), modeOfTransport: 'road' }), 'nita');
     const po = await s.inT(async (ctx) => pos.send(ctx, poIds[0], 'manual', await s.who('nita')), 'nita');
+    // Past its delivery date: late, not coming, and it covers no job; a new date from the supplier and it counts again
+    const due = (day: string) => owner.query(`update po_lines set delivery_date = $1 where po_id = $2`, [day, po.id]);
+    const need = await raise({ mrType: 'job', jobDocId: await newJob(), lines: [{ itemId: s.t.ink, quantity: 5 }] });
+    await submitAndApprove(need.id);
+    const toRfq = async () => (await s.inT((ctx) => mrs().figures(ctx, need.id)))[0].figures.toRfq;
+    expect([await toRfq(), (await projected(s.t.ink)).projected]).toEqual([0, 15]);
+    await due(inDays(-1));
+    expect([await toRfq(), await projected(s.t.ink)]).toEqual([5, expect.objectContaining({ onOrder: 0, late: 20, requested: 5, wanted: 5, projected: 0 })]);
+    expect((await docs(s.t.ink)).late).toEqual([{ docId: po.id, number: po.number, qty: 20 }]);
+    // Its own MR line is not bought a second time
+    expect((await s.inT((ctx) => mrs().figures(ctx, adv.id)))[0].figures.toRfq).toBe(0);
+    await due(inDays(4));
+    expect([await toRfq(), await projected(s.t.ink)]).toEqual([0, expect.objectContaining({ onOrder: 20, late: 0, projected: 15 })]);
+    await s.inT((ctx) => mrs().cancel(ctx, need.id, 'job went away'));
+    // Late again, but it came: at the store it is material
+    await due(inDays(-1));
     const grns = app.get(GrnService);
     const grn = await s.inT(async (ctx) => grns.create(ctx, { poId: po.id, storageLocationId: s.t.store, challanNo: 'DC-12', lines: [{ poLineId: po.lines[0].id, quantity: 20 }] }, await s.who('sunil')), 'sunil');
     await s.inT(async (ctx) => grns.sendToQc(ctx, grn.id, await s.who('sunil')), 'sunil');
@@ -188,7 +204,7 @@ describe('projected stock', () => {
     expect(await projected(s.t.ink)).toMatchObject({ onHand: 0, onOrder: 20, projected: 20 });
     const inQc = await s.inT((ctx) => grns.get(ctx, grn.id));
     await s.inT(async (ctx) => grns.recordQc(ctx, await s.who('qadir'), grn.id, { lines: [{ lineId: inQc.lines[0].id, accepted: 20 }] }), 'qadir');
-    expect(await projected(s.t.ink)).toEqual({ onHand: 20, heldForMrs: 0, freeNow: 20, onOrder: 0, inRfq: 0, requested: 0, wanted: 0, waiting: 0, projected: 20 });
+    expect(await projected(s.t.ink)).toEqual({ onHand: 20, heldForMrs: 0, freeNow: 20, onOrder: 0, late: 0, inRfq: 0, requested: 0, wanted: 0, waiting: 0, projected: 20 });
     // The MR line itself: what was received for it is not bought again (its goods are free stock, its PO is closed)
     expect((await s.inT((ctx) => mrs().figures(ctx, adv.id)))[0].figures).toMatchObject({ stillToIssue: 20, free: 20, short: 20, inRfq: 0, onOrder: 0, received: 20, toRfq: 0 });
     expect(await refusal(s.inT(async (ctx) => rfqs.create(ctx, { plantId: s.t.ahd, lines: [{ mrLineId: adv.lines[0].id }], suppliers: [s.t.local], paymentTerms: 'net_30', quoteDeadline: inDays(5) }, await s.who('nita')), 'nita')))
@@ -212,7 +228,7 @@ describe('low stock', () => {
       // 0 of 10: critical, the reorder quantity; 20 of 50: high, 10 leaves it below the level so the 30 missing are added
       ['Process Cyan', 'critical', 0, 20], ['Carton 5 ply', 'high', 20, 40], ['Art Card - 300 GSM - ITC', 'medium', 600, 3000],
     ]);
-    expect(low.body.data.rows[2].projected).toMatchObject({ onHand: 600, freeNow: 600, onOrder: 0, inRfq: 0, requested: 0, wanted: 0, waiting: 0 });
+    expect(low.body.data.rows[2].projected).toMatchObject({ onHand: 600, freeNow: 600, onOrder: 0, late: 0, inRfq: 0, requested: 0, wanted: 0, waiting: 0 });
     expect((await api('get', '/low/count', 'ravi')).body).toEqual({ status: true, message: 'Low stock count', data: { total: 3, critical: 1, high: 1, medium: 1 } });
     expect((await api('get', '/low?search=cart', 'ravi')).body.data.rows.map((r: { itemName: string }) => r.itemName)).toEqual(['Carton 5 ply']);
     expect((await api('get', '/low/count', 'lata')).status).toBe(403);

@@ -8,6 +8,7 @@ import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, test } from 'vitest';
 import { legacyId } from '../src/compat/compat-ids';
 import { DocumentPdfService } from '../src/integration/pdf/document-pdf.service';
+import { ProgressQueue } from '../src/core/progress/progress-queue.service';
 import { ItemsService } from '../src/modules/masters/items.service';
 import { SuppliersService } from '../src/modules/masters/suppliers.service';
 import { VendorStockService } from '../src/modules/process-steps/vendor-stock.service';
@@ -45,6 +46,13 @@ const transfers = () => app.get(StockTransferService);
 const inStore = () => s.inT(async (ctx) => (await app.get(StockLedgerService).balances(ctx, { itemId: plates })).reduce((t, b) => t + b.quantity, 0));
 const there = () => s.inT(async (ctx) => app.get(VendorStockService).balance(ctx, vendor, 'printing_plate'));
 const history = () => s.inT(async (ctx) => (await app.get(VendorStockService).history(ctx, vendor, 'printing_plate')).moves.map((m) => [m.word, m.quantity, m.stepNumber]));
+/** What the stock ledger has of our blank plates at the vendor: pieces, value, and each posting in order */
+const inLedger = async () => {
+  const rows = (await owner.query(`select m.movement_type as type, m.quantity::float as q, m.value::float as v, d.number, l.kind, l.supplier_id from stock_movements m join items i on i.id = m.item_id and i.system_key = 'blank_printing_plate'
+    join storage_locations l on l.id = m.storage_location_id join material_documents x on x.id = m.material_doc_id left join documents d on d.id = x.reference_doc_id order by m.moment, m.created_at, m.line_no`)).rows;
+  expect(rows.every((r) => r.kind === 'vendor' && r.supplier_id === vendor)).toBe(true);
+  return { there: rows.reduce((t, r) => t + r.q, 0), worth: rows.reduce((t, r) => t + r.v, 0), lines: rows.map((r) => [r.type, r.q, r.v, r.number]) };
+};
 const opening = (quantity: number) => s.inT((ctx) => app.get(StockLedgerService).post(ctx, { lines: [{ movementType: 'opening', itemId: plates, storageLocationId: s.t.store, batch: 'P1', quantity, uom: 'Nos', rate: 200 }] }));
 const used = (count: number) => s.inT((ctx) => app.get(VendorStockService).count(ctx, { supplierId: vendor, kind: 'printing_plate', count, note: 'Counted at the vendor' }));
 const toSend = (quantity: number, more: Record<string, unknown> = {}) => ({ purpose: 'send_to_vendor', toSupplierId: vendor, vendorStockKind: 'printing_plate', lines: [{ itemId: plates, storageLocationId: s.t.store, batch: 'P1', quantity }], ...more });
@@ -57,9 +65,18 @@ describe('from our store', () => {
     const sent = await s.inT((ctx) => transfers().submit(ctx, draft.id));
     expect([sent.transfer.status, await inStore(), await there()]).toEqual(['submitted', 300, { tracked: true, balance: 500 }]);
     expect(await history()).toEqual([['Added', 500, draft.number]]);
+    // In the stock ledger at the vendor's own place, worth what they were in our store (500 at 200): nothing left our stock unseen
+    expect(await inLedger()).toEqual({ there: 500, worth: 100000, lines: [['blank_in', 500, 100000, draft.number]] });
     await s.inT((ctx) => transfers().cancel(ctx, draft.id, 'sent to the wrong vendor'));
     expect([await inStore(), await there()]).toEqual([800, { tracked: false, balance: 0 }]);
     expect((await history())[0]).toEqual(['Taken back', -500, draft.number]);
+    expect(await inLedger()).toMatchObject({ there: 0, worth: 0 });
+    // Its item is the platform's own: on no list, and nobody changes or activates it
+    const sys = (await owner.query(`select id, code, status from items where system_key = 'blank_printing_plate'`)).rows[0];
+    expect([sys.code, sys.status]).toEqual(['SYS-BLANK-PRINTING-PLATE', 0]);
+    expect((await s.inT((ctx) => app.get(ItemsService).list(ctx, { type: 'other', status: 'all' }))).data.map((i) => i.id)).toEqual([plates]);
+    expect(await refusal(s.inT((ctx) => app.get(ItemsService).setStatus(ctx, sys.id, 1)))).toMatch(/is kept by the platform/);
+    expect(await refusal(s.inT((ctx) => app.get(ItemsService).update(ctx, sys.id, { name: 'Mine' })))).toMatch(/is kept by the platform/);
   });
 
   test('not cancelled once the vendor used some; nothing changes on a refusal', async () => {
@@ -69,6 +86,19 @@ describe('from our store', () => {
     await used(496);
     expect(await refusal(s.inT((ctx) => transfers().cancel(ctx, t.id, 'sent by mistake')))).toBe(`${t.number} can't be cancelled: Ajanta Plates has 496 of its 500 blank printing plates left`);
     expect([await inStore(), (await there()).balance]).toEqual([0, 496]);
+    expect(await inLedger()).toEqual({ there: 496, worth: 99200, lines: [['blank_in', 500, 100000, t.number], ['blank_out', -4, -800, null]] });
+  });
+
+  test('counted before the ledger had it: the daily check posts it once, and the next change brings what is missing with it', async () => {
+    const old = (quantity: number, what: string) => owner.query(`insert into vendor_tool_stock_moves (tenant_id, supplier_id, kind, quantity, what, note, created_at) values ($1, $2, 'printing_plate', $3, $4, 'before', now() - interval '2 days')`, [s.t.tenantId, vendor, quantity, what]);
+    await old(50, 'added');
+    const progress = app.get(ProgressQueue);
+    expect((await s.inT((ctx) => progress.reconcile(ctx))).filter((d) => d.kind === 'vendor_stock')).toMatchObject([{ label: 'Our blanks at Ajanta Plates', stored: 1 }]);
+    expect((await inLedger()).there).toBe(50);
+    expect((await s.inT((ctx) => progress.reconcile(ctx))).filter((d) => d.kind === 'vendor_stock')).toEqual([]);
+    await old(-10, 'counted');
+    await used(35);
+    expect((await inLedger()).lines.map((l) => l[1])).toEqual([50, -10, -5]);
   });
 
   test('refused: no vendor, not a tooling vendor, no kind, a location too, loose units, more than there is', async () => {
@@ -125,6 +155,7 @@ describe('straight from the supplier', () => {
     // Only the 10 rejected lie with us (blocked), for the supplier
     expect([await inStore(), await there()]).toEqual([10, { tracked: true, balance: 490 }]);
     expect(await history()).toEqual([['Added', 490, grn.number]]);
+    expect(await inLedger()).toMatchObject({ there: 490, worth: 98000 });
     expect((await s.inT((ctx) => app.get(PoService).get(ctx, po.id))).lines[0].receivedStock).toBe(490);
     const page = await http().get(`/compat/admin/inventory/grn/${legacyId(grn.id)}`).set(as('sunil'));
     expect(page.body.data.deliveredToVendors).toEqual([{ _id: legacyId(vendor), supplierName: 'Ajanta Plates', kind: 'printing_plate', quantity: 490 }]);

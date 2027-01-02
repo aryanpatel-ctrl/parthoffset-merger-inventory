@@ -69,13 +69,13 @@ export const inStockUnit = (l: { quantity: number; entryQuantity: number }, v: n
 
 /** A projection's figures as the current app keeps them (projection.unit: the item's stock unit) */
 export const oldProjection = (p: StockProjection & { docs?: ItemProjection['docs'] }, unit: string) => ({
-  unit, onHand: p.onHand, heldForMrs: p.heldForMrs, freeNow: p.freeNow, onOrder: p.onOrder, inRfq: p.inRfq, requested: p.requested,
+  unit, onHand: p.onHand, heldForMrs: p.heldForMrs, freeNow: p.freeNow, onOrder: p.onOrder, late: p.late ?? 0, inRfq: p.inRfq, requested: p.requested,
   wantedByApproved: p.wanted, waitingApproval: p.waiting, projected: p.projected,
   // The documents behind each figure (the breakdown's "PO-… (40)"); a document not numbered yet by what it is
   ...(p.docs ? { docs: projectionDocs(p.docs) } : {}),
 });
 
-const UNNUMBERED: Record<string, string> = { onOrder: 'Draft PO', inRfq: 'Draft RFQ' };
+const UNNUMBERED: Record<string, string> = { onOrder: 'Draft PO', late: 'Draft PO', inRfq: 'Draft RFQ' };
 const projectionDocs = (docs: ItemProjection['docs']) => Object.fromEntries(Object.entries(docs).map(([figure, list]) => [
   figure,
   (list as { docId: string; number: string | null; qty: number; kind?: string }[]).map((d) => ({ _id: legacyId(d.docId), number: d.number ?? UNNUMBERED[figure] ?? 'Draft', qty: d.qty, ...(d.kind ? { kind: d.kind } : {}) })),
@@ -146,6 +146,8 @@ export const oldMrLine = (l: PlatformMrLine, index: number, c: LineContext) => {
         ? { decision: 'pending', jobCard: true, previousReason: 'Added on the job after the MR was approved' }
         : oldReview(l, c.personOf),
     rejectionLog: l.rejectionLog.map((e) => ({ event: e.event, at: iso(e.at), by: c.personOf(e.by), ...(e.reason ? { reason: e.reason } : {}) })),
+    // Its own part as chosen in Stock ▸ before the decision (another paper covers the rest)
+    ...(l.decision !== 'approved' && l.reviewQty !== null && l.reviewQty !== undefined ? { chosenQty: inLineUnit(l, l.reviewQty) } : {}),
     rfqSendPending: sendPendingOf(l, c.mrStatus, f),
     rfqSentAt: iso(l.sentForRfqAt),
     stockAtReview: oldStockAtReview(l),
@@ -153,6 +155,8 @@ export const oldMrLine = (l: PlatformMrLine, index: number, c: LineContext) => {
     parentLineId: L(l.parentLineId),
     // Another paper taken for that line (owner 2026-11-23): it follows that line's decision, never decided on its own
     alternativeOf: L((l as { alternativeOf?: string | null }).alternativeOf ?? null),
+    // Its own sign-off (0374): who chose it, who signed it and how it was agreed
+    ...(l.alternativeOf ? { substitute: { by: c.personOf(l.substituteBy), ok: !!l.substituteOkAt, okAt: iso(l.substituteOkAt), okBy: c.personOf(l.substituteOkBy), note: l.substituteNote } } : {}),
   };
 };
 

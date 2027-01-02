@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { firstFit, freeMinutes, machineMinutes, modeOf, OPERATION_TOOLS, overlaps } from '../../src/modules/manufacturing/domain/schedule-rules';
+import { firstFit, freeMinutes, machineMinutes, modeOf, OPERATION_TOOLS, overlaps, machineFitWhy } from '../../src/modules/manufacturing/domain/schedule-rules';
 
 const M = 60_000;
 const H = 60 * M;
@@ -35,5 +35,44 @@ describe('scheduling rules (the 40-page PDF pages 6, 20, 22)', () => {
     expect(OPERATION_TOOLS.printing).toEqual(['printing_plate']);
     expect(OPERATION_TOOLS.die_cut_emboss).toEqual(['die_drawing', 'emboss']);
     expect(OPERATION_TOOLS.packing).toBeUndefined();
+  });
+});
+
+describe('machine capability (the architecture flow, APS): what a machine can take against what the job asks', () => {
+  const press = { name: 'Komori', floorStatus: null, maxColours: 4, minGsm: 200, maxGsm: 400, minSheetLengthIn: 12, minSheetWidthIn: 10, maxSheetLengthIn: 40, maxSheetWidthIn: 28 };
+  const printing = { operation: 'printing', label: 'Printing', inUnit: 'Sheets' };
+  const sheet = (w: number, l: number) => ({ size: { widthIn: w, lengthIn: l }, area: w * l, words: `the ${w} × ${l} sheet` });
+  const job = { paperSheet: sheet(25, 36), sheet: sheet(20, 30), gsm: 300, colours: 4 };
+
+  test('a job inside every limit goes on; a figure the master does not give checks nothing', () => {
+    expect(machineFitWhy(press, printing, job, 'stop')).toBeNull();
+    expect(machineFitWhy({ ...press, maxColours: null, minGsm: null, maxGsm: null, maxSheetLengthIn: null, maxSheetWidthIn: null, minSheetLengthIn: null, minSheetWidthIn: null }, printing, { ...job, colours: 8, gsm: 90, sheet: sheet(60, 80) }, 'stop')).toBeNull();
+    expect(machineFitWhy(press, printing, null, 'stop')).toBeNull();
+  });
+
+  test('a 6-colour job is not placed on a 4-colour press, unless the setting lets it run in passes; only printing counts colours', () => {
+    expect(machineFitWhy(press, printing, { ...job, colours: 6 }, 'stop')).toBe('Komori prints 4 colours in one pass and this job has 6 on a side: place it on a press with 6 or more');
+    expect(machineFitWhy(press, printing, { ...job, colours: 6 }, 'allow')).toBeNull();
+    expect(machineFitWhy(press, { operation: 'lamination', label: 'Lamination', inUnit: 'Sheets' }, { ...job, colours: 6 }, 'stop')).toBeNull();
+  });
+
+  test('paper lighter or heavier than the machine takes is refused', () => {
+    expect(machineFitWhy(press, printing, { ...job, gsm: 150 }, 'stop')).toBe('Komori takes paper of 200 to 400 GSM and this job\'s paper is 150 GSM');
+    expect(machineFitWhy({ ...press, minGsm: null }, printing, { ...job, gsm: 450 }, 'stop')).toBe('Komori takes paper of – to 400 GSM and this job\'s paper is 450 GSM');
+  });
+
+  test('a sheet bigger than its largest is refused while the job runs as sheets; pieces are not measured against the sheet', () => {
+    expect(machineFitWhy(press, printing, { ...job, sheet: sheet(30, 42) }, 'stop')).toContain('is bigger than Komori\'s largest sheet');
+    expect(machineFitWhy(press, { operation: 'pasting', label: 'Pasting', inUnit: 'Pcs' }, { ...job, sheet: sheet(30, 42) }, 'stop')).toBeNull();
+    // Sheeting takes the paper as it comes from the store, before the cut
+    const cutter = { ...press, maxSheetLengthIn: 34, maxSheetWidthIn: 24 };
+    expect(machineFitWhy(cutter, { operation: 'sheeting', label: 'Sheeting', inUnit: 'paper sheets' }, job, 'stop')).toContain('the 25 × 36 sheet is bigger than Komori\'s largest sheet');
+    expect(machineFitWhy(cutter, printing, job, 'stop')).toBeNull();
+  });
+
+  test('a machine set to Maintenance or Problem takes no card, whatever the job; Setup keeps it on the board', () => {
+    expect(machineFitWhy({ ...press, floorStatus: 'Maintenance' }, printing, null, 'stop')).toBe('Komori is set to Maintenance (Master › Machines): place it on another machine or at a job worker');
+    expect(machineFitWhy({ ...press, floorStatus: 'Problem' }, printing, job, 'stop')).toContain('is set to Problem');
+    expect(machineFitWhy({ ...press, floorStatus: 'Setup' }, printing, job, 'stop')).toBeNull();
   });
 });

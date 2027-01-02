@@ -26,11 +26,16 @@ export const stockTransfers = pgTable('stock_transfers', {
   // Where the goods leave (every line's lot is there when it is given) and where they go (none for a scrap)
   fromLocationId: uuid('from_location_id'),
   toLocationId: uuid('to_location_id'),
+  // To another plant of the company (0374): only sent and then confirmed there; none: within the plant
+  toPlantId: uuid('to_plant_id'),
   // send_to_vendor (0351): the tooling vendor our blanks go to, and which count of ours there they add to
   toSupplierId: uuid('to_supplier_id'),
   vendorStockKind: text('vendor_stock_kind'),
   transferDate: date('transfer_date').notNull(),
   reason: text('reason'),
+  // On its way (0373): sent by one place, still a draft; its stock is in transit (0375) until all of it is received or settled
+  sentAt: timestamp('sent_at', { withTimezone: true }),
+  sentBy: uuid('sent_by'),
   postedDocId: uuid('posted_doc_id'),
   postedBy: uuid('posted_by'),
   postedAt: timestamp('posted_at', { withTimezone: true }),
@@ -48,6 +53,10 @@ export const stockTransfers = pgTable('stock_transfers', {
   check('stock_transfers_purpose', sql`${t.purpose} in ('putaway', 'transfer', 'release_from_quarantine', 'scrap', 'send_to_vendor')`),
   check('stock_transfers_vendor', sql`case when ${t.purpose} = 'send_to_vendor' then ${t.toSupplierId} is not null and ${t.vendorStockKind} is not null and ${t.toLocationId} is null else ${t.toSupplierId} is null and ${t.vendorStockKind} is null end`),
   check('stock_transfers_vendor_kind', sql`${t.vendorStockKind} in ('printing_plate', 'coating_plate', 'die_drawing', 'foils', 'emboss')`),
+  foreignKey({ name: 'stock_transfers_to_plant_fk', columns: [t.tenantId, t.toPlantId], foreignColumns: [plants.tenantId, plants.id] }),
+  index('stock_transfers_to_plant_fk_idx').on(t.tenantId, t.toPlantId),
+  foreignKey({ name: 'stock_transfers_sent_by_fk', columns: [t.tenantId, t.sentBy], foreignColumns: [users.tenantId, users.id] }),
+  index('stock_transfers_sent_by_fk_idx').on(t.tenantId, t.sentBy),
   foreignKey({ name: 'stock_transfers_to_supplier_fk', columns: [t.tenantId, t.toSupplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
   index('stock_transfers_to_supplier_fk_idx').on(t.tenantId, t.toSupplierId),
   foreignKey({ name: 'stock_transfers_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
@@ -69,10 +78,18 @@ export const stockTransferLines = pgTable('stock_transfer_lines', {
   batch: text('batch').notNull().default(''),
   stockType: text('stock_type').notNull(),
   quantity: numeric('quantity', { precision: 18, scale: 3 }).notNull(),
+  // The number a part of a pallet moves under: its own, never the pallet's it left (0375); none: the same batch
+  toBatch: text('to_batch'),
+  // Sent to another place (0375): of the quantity, what arrived, what was found at the sender again and what is lost;
+  // the rest is in transit
+  receivedQuantity: numeric('received_quantity', { precision: 18, scale: 3 }).notNull().default('0'),
+  returnedQuantity: numeric('returned_quantity', { precision: 18, scale: 3 }).notNull().default('0'),
+  lostQuantity: numeric('lost_quantity', { precision: 18, scale: 3 }).notNull().default('0'),
   remarks: text('remarks'),
 }, (t) => [
   uniqueIndex('stock_transfer_lines_no').on(t.transferId, t.lineNo),
   check('stock_transfer_lines_quantity', sql`${t.quantity} > 0`),
+  check('stock_transfer_lines_settled', sql`${t.receivedQuantity} >= 0 and ${t.returnedQuantity} >= 0 and ${t.lostQuantity} >= 0 and ${t.receivedQuantity} + ${t.returnedQuantity} + ${t.lostQuantity} <= ${t.quantity}`),
   check('stock_transfer_lines_stock_type', sql`${t.stockType} in ('unrestricted', 'quality', 'blocked')`),
   index('stock_transfer_lines_item_idx').on(t.tenantId, t.itemId),
   foreignKey({ name: 'stock_transfer_lines_transfer_fk', columns: [t.tenantId, t.transferId], foreignColumns: [stockTransfers.tenantId, stockTransfers.id] }).onDelete('cascade'),

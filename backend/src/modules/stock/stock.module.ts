@@ -1,6 +1,7 @@
 import { ProgressQueue } from '../../core/progress/progress-queue.service';
 import { MrProgressService } from './mr-progress.service';
 import { IssueCheckService } from './issue-check.service';
+import { REGISTERED_ONLY } from '../../core/records/scanners.service';
 import { DEFAULT_LEAD_DAYS, DEFAULT_LEAD_TIME_DAYS } from './domain/reorder-rules';
 import { Module, OnModuleInit } from '@nestjs/common';
 import { materialPlanningPolicies, materialIssueLines, mrLines, stockAdjustmentLines, stockBatches, stockCountLines, stockMovements, stockTransferLines } from '../../db/schema';
@@ -28,7 +29,7 @@ import { ProjectedStockService } from './projected-stock.service';
 import { ReorderController } from './reorder.controller';
 import { REORDER_RULE, ReorderService, STOCK_READ } from './reorder.service';
 import { HeldInService } from './held-in.service';
-import { HOLD_ORDER, HOLD_ORDERS, ReservationService } from './reservation.service';
+import { HOLD_DAYS, HOLD_ORDER, HOLD_ORDERS, HOLD_WARN_DAYS, ReservationService } from './reservation.service';
 import { HoldHistoryService } from './hold-history.service';
 import { ReturnHoldHooks } from './return-hold-hooks';
 import { VendorStockHooks } from './vendor-stock-hooks';
@@ -121,6 +122,7 @@ export class StockModule implements OnModuleInit {
       key: ISSUE_RECEIVER_CONFIRMS, label: 'The floor confirms each Material Issue: what arrived counts for the job, what did not goes back to the store and stays open on the MR',
       schema: z.boolean(), default: false, scopes: ['tenant', 'company', 'plant'],
     });
+    this.settings.define({ key: REGISTERED_ONLY, label: 'Only registered scanners may scan (Stock Transfer, Scan records, Scanners)', schema: z.boolean(), default: false, scopes: ['tenant'] });
     this.settings.define({ key: DEFAULT_LEAD_DAYS, label: 'Days a supplier takes when nothing says otherwise (no lead time on the planning policy, an MR with no required date, a quote with no delivery days)', schema: z.number().int().min(0).max(365), default: DEFAULT_LEAD_TIME_DAYS, scopes: ['tenant', 'company', 'plant'] });
     // Stock Settings (ERPNext): frozen stock, replacing the open window and the stock period closes (migration 0229).
     // 62 days by default: the whole previous month always stays open, as the one-month window did
@@ -136,6 +138,15 @@ export class StockModule implements OnModuleInit {
     this.settings.define({
       key: HOLD_ORDER, label: 'Which job gets stock first: the one that held it first keeps it (first_held), or the one needing it soonest (need_date)',
       schema: z.enum(HOLD_ORDERS), default: 'first_held', scopes: ['tenant', 'company', 'plant'],
+    });
+    // Reservations with an expiry (the architecture flow; 0369). 0 by default: a hold never ends by itself
+    this.settings.define({
+      key: HOLD_DAYS, label: 'Days a job keeps stock reserved before the reservation ends (0: until it is issued; a job released or running always keeps it)',
+      schema: z.number().int().min(0).max(365), default: 0, scopes: ['tenant', 'company', 'plant'],
+    });
+    this.settings.define({
+      key: HOLD_WARN_DAYS, label: 'A reservation ending within this many days shows under Ending soon on Stock Reservations',
+      schema: z.number().int().min(0).max(60), default: 3, scopes: ['tenant', 'company', 'plant'],
     });
     this.settings.define({
       key: OVER_ISSUE_PERCENT, label: 'An issue may give this % more than an MR line asks (a whole ream, a whole tin; 0: never more)', schema: z.number().min(0).max(50), default: 0, scopes: ['tenant', 'company', 'plant'],

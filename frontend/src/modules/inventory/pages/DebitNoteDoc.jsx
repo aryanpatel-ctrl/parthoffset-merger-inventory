@@ -365,7 +365,7 @@ export default function DebitNoteDoc() {
     cancel: {
       title: `Cancel ${dn?.debitNoteNumber}?`,
       prompt: status === "disputed"
-        ? "This cannot be undone. The debit note is withdrawn and its purchase return opens again for the supplier's decision (replacement or a new debit note); the PO waits for the rejected quantity again."
+        ? dn?.debitNoteType === "discount" ? "This cannot be undone. The discount is withdrawn; the goods stay kept." : "This cannot be undone. The debit note is withdrawn and its purchase return opens again for the supplier's decision (replacement or a new debit note); the PO waits for the rejected quantity again."
         : "This cannot be undone. The draft is cancelled and nothing is claimed from the supplier.",
       placeholder: status === "disputed" ? "Why is it withdrawn? (at least 5 characters)" : "Reason (optional)",
       confirmLabel: "Cancel debit note", closeLabel: "Keep", colorScheme: "red", minLength: status === "disputed" ? 5 : 0, onConfirm: cancel,

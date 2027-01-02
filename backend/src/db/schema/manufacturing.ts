@@ -7,6 +7,7 @@ import { plants, storageLocations } from './org';
 import { jobSheets } from './production';
 import { floorPeople, machines, operationFk, reasons, shifts, tools } from './production-masters';
 import { qcCheckLists } from './qc-check-lists';
+import { purchaseReturns } from './receiving';
 import { ordersReceived } from './sales';
 import { materialDocuments } from './stock';
 import { materialIssues } from './stock-documents';
@@ -180,6 +181,12 @@ export const workOrders = pgTable('work_orders', {
   stopScrap: jsonb('stop_scrap').notNull().default([]).$type<{ seq: number; label: string; quantity: number; unit: string }[]>(),
   /** A make-up work order (0347): the one whose QC scrap it makes up (same plan and job, its own target and MR) */
   makeUpOf: uuid('make_up_of'),
+  /** A sample job (0377): a few made first of the one in make_up_of, and the customer's word on them (approved, or changes asked) */
+  sample: boolean('sample').notNull().default(false),
+  sampleResult: text('sample_result').$type<'approved' | 'changes'>(),
+  sampleBy: text('sample_by'),
+  sampleOn: date('sample_on', { mode: 'string' }),
+  sampleNote: text('sample_note'),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
@@ -189,6 +196,9 @@ export const workOrders = pgTable('work_orders', {
   // Once a plan (the PDF: job_revision_id is unique on work_order); a cancelled one makes room for the next
   // Once a plan; a make-up work order (0347) is besides it
   uniqueIndex('work_orders_one_live').on(t.tenantId, t.jobPlanId).where(sql`${t.cancelledAt} is null and ${t.makeUpOf} is null`),
+  check('work_orders_sample', sql`(not ${t.sample} or ${t.makeUpOf} is not null) and (${t.sample} or ${t.sampleResult} is null)
+		and (${t.sampleResult} is null or ${t.sampleResult} in ('approved', 'changes')) and (${t.sampleResult} is null) = (${t.sampleBy} is null) and (${t.sampleResult} is null) = (${t.sampleOn} is null)
+		and (${t.sampleBy} is null or length(${t.sampleBy}) between 2 and 120) and (${t.sampleNote} is null or length(${t.sampleNote}) <= 500)`),
   index('work_orders_make_up_fk_idx').on(t.tenantId, t.makeUpOf),
   index('work_orders_stop_reason_fk_idx').on(t.tenantId, t.stopReasonId),
   check('work_orders_stopped', sql`(${t.stoppedAt} is null) = (${t.stopReasonId} is null) and (${t.stoppedAt} is not null or ${t.stopNote} is null) and (${t.stopNote} is null or length(${t.stopNote}) <= 400)`),
@@ -260,6 +270,8 @@ export const scheduleSlots = pgTable('schedule_slots', {
   startsAt: timestamp('starts_at', { withTimezone: true }),
   endsAt: timestamp('ends_at', { withTimezone: true }),
   minutes: integer('minutes'),
+  /** Of its minutes, the machine's make-ready (setup); the rest is the run (the architecture flow: setup and run kept apart) */
+  setupMinutes: integer('setup_minutes'),
   sendDate: date('send_date', { mode: 'string' }),
   returnDate: date('return_date', { mode: 'string' }),
   status: text('status').notNull().default('assigned'),
@@ -269,6 +281,7 @@ export const scheduleSlots = pgTable('schedule_slots', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('schedule_slots_tenant_id').on(t.tenantId, t.id),
+  check('schedule_slots_setup', sql`${t.setupMinutes} is null or (${t.setupMinutes} >= 0 and ${t.setupMinutes} <= ${t.minutes})`),
   check('schedule_slots_mode', sql`${t.mode} in ('machine', 'manual', 'outside') and ${t.status} in ('assigned', 'cancelled')`),
   check('schedule_slots_fields', sql`(${t.mode} = 'machine' and ${t.machineId} is not null and ${t.shiftId} is not null and ${t.slotDate} is not null and ${t.startsAt} is not null and ${t.endsAt} > ${t.startsAt} and ${t.minutes} > 0)
 		or (${t.mode} = 'manual' and ${t.shiftId} is not null and ${t.slotDate} is not null and ${t.startsAt} is not null and ${t.endsAt} > ${t.startsAt})
@@ -347,6 +360,8 @@ export const workOrderRuns = pgTable('work_order_runs', {
   machineId: uuid('machine_id'),
   /** Its operator; none for a run at a job worker (way job_work, its machine the job worker's) */
   operatorId: uuid('operator_id'),
+  /** The helpers working with the operator (the architecture flow, production entry: operator and helper labour) */
+  helperIds: uuid('helper_ids').array().notNull().default(sql`'{}'::uuid[]`),
   shiftId: uuid('shift_id'),
   status: text('status').notNull().default('running'),
   startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
@@ -450,12 +465,17 @@ export const workOrderMakeReadyUses = pgTable('work_order_make_ready_uses', {
   again: boolean('again').notNull().default(false),
   /** Scrap: the operation whose scrap it is (0359); empty: sheets of its own input */
   fromSeq: integer('from_seq'),
+  /** Reusable waste of another job (0371): the work order it is of; empty: its own */
+  fromWoId: uuid('from_wo_id'),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('work_order_make_ready_uses_tenant_id').on(t.tenantId, t.id),
   check('work_order_make_ready_uses_figures', sql`${t.category} in ('good', 'sorting', 'scrap') and ${t.quantity} > 0`),
   check('work_order_make_ready_uses_from', sql`${t.fromSeq} is null or (${t.fromSeq} > 0 and ${t.category} = 'scrap' and not ${t.again})`),
+  check('work_order_make_ready_uses_from_wo', sql`${t.fromWoId} is null or ${t.fromSeq} is not null`),
+  foreignKey({ name: 'work_order_make_ready_uses_from_wo_fk', columns: [t.tenantId, t.fromWoId], foreignColumns: [workOrders.tenantId, workOrders.id] }),
+  index('work_order_make_ready_uses_from_wo_fk_idx').on(t.tenantId, t.fromWoId),
   foreignKey({ name: 'work_order_make_ready_uses_run_fk', columns: [t.tenantId, t.runId], foreignColumns: [workOrderRuns.tenantId, workOrderRuns.id] }).onDelete('cascade'),
   index('work_order_make_ready_uses_run_fk_idx').on(t.tenantId, t.runId),
 ]);
@@ -491,6 +511,10 @@ export const workOrderOutputs = pgTable('work_order_outputs', {
   /** Beside the good (0358): sheets to check (at Blanking: pieces), and bad ones good for the next step's setup */
   sortingQty: integer('sorting_qty').notNull().default(0),
   scrapQty: integer('scrap_qty').notNull().default(0),
+  /** Of its scrap, what is final scrap (0371): the rest is reusable waste, good for a Make Ready; each with its why */
+  scrapFinalQty: integer('scrap_final_qty').notNull().default(0),
+  scrapReasonId: uuid('scrap_reason_id'),
+  reusableReasonId: uuid('reusable_reason_id'),
   /** Its Sorting waits for QC with its good (0359) */
   sortingQc: boolean('sorting_qc').notNull().default(false),
   /** At Blanking: the sales order these pieces are of */
@@ -506,6 +530,11 @@ export const workOrderOutputs = pgTable('work_order_outputs', {
   check('work_order_outputs_sorting', sql`(${t.sortingGood} is null) = (${t.sortingBad} is null) and (${t.sortingGood} is null) = (${t.sortingAt} is null)
 		and (${t.sortingGood} is null or (${t.orderId} is not null and ${t.sortingGood} >= 0 and ${t.sortingBad} >= 0 and ${t.sortingGood} + ${t.sortingBad} = ${t.sortingQty}))
 		and (coalesce(${t.sortingBad}, 0) = 0 or ${t.sortingReasonId} is not null) and (${t.sortingNote} is null or length(${t.sortingNote}) <= 500)`),
+  check('work_order_outputs_scrap_final', sql`${t.scrapFinalQty} >= 0 and ${t.scrapFinalQty} <= ${t.scrapQty}`),
+  foreignKey({ name: 'work_order_outputs_scrap_reason_fk', columns: [t.tenantId, t.scrapReasonId], foreignColumns: [reasons.tenantId, reasons.id] }),
+  foreignKey({ name: 'work_order_outputs_reusable_reason_fk', columns: [t.tenantId, t.reusableReasonId], foreignColumns: [reasons.tenantId, reasons.id] }),
+  index('work_order_outputs_scrap_reason_fk_idx').on(t.tenantId, t.scrapReasonId),
+  index('work_order_outputs_reusable_reason_fk_idx').on(t.tenantId, t.reusableReasonId),
   foreignKey({ name: 'work_order_outputs_order_fk', columns: [t.tenantId, t.orderId], foreignColumns: [ordersReceived.tenantId, ordersReceived.id] }),
   foreignKey({ name: 'work_order_outputs_sorting_reason_fk', columns: [t.tenantId, t.sortingReasonId], foreignColumns: [reasons.tenantId, reasons.id] }),
   index('work_order_outputs_order_fk_idx').on(t.tenantId, t.orderId),
@@ -558,7 +587,9 @@ export const workOrderOutputMaterials = pgTable('work_order_output_materials', {
 ]);
 
 /** One check point of an in-process QC record as it was marked: the template's point, the value given and whether it passed */
-export interface QcPointMark { parameter: string; numeric: boolean; min: number | null; max: number | null; expected: string | null; unit: string | null; value: string; pass: boolean }
+export interface QcPointMark { parameter: string; numeric: boolean; min: number | null; max: number | null; expected: string | null; unit: string | null; value: string; pass: boolean;
+  /** 0368: the target aimed at, the instrument read with, each sample's reading and their average (a measured point) */
+  target?: number | null; instrument?: string | null; readings?: number[]; average?: number | null }
 
 /**
  * An in-process QC record (the 40-page PDF pages 11-12, 32; manufacturing step 9): QC fills the operation's template for
@@ -593,6 +624,10 @@ export const workOrderInspections = pgTable('work_order_inspections', {
   /** A lot's Sorting checked with its good, and what of it is rejected (0359) */
   sortingQty: integer('sorting_qty').notNull().default(0),
   sortingRejectedQty: integer('sorting_rejected_qty').notNull().default(0),
+  /** Of the Sorting it rejected, what is final scrap (0371): the rest is reusable waste */
+  sortingFinalQty: integer('sorting_final_qty').notNull().default(0),
+  /** Its evidence (0368): the photos taken at the check, files of the work order; at most 4 */
+  photoFileIds: uuid('photo_file_ids').array().notNull().default(sql`'{}'::uuid[]`),
   holdReason: text('hold_reason'),
   inspectorId: uuid('inspector_id').notNull(),
   note: text('note'),
@@ -609,6 +644,8 @@ export const workOrderInspections = pgTable('work_order_inspections', {
 		and ${t.sortingRejectedQty} >= 0 and ${t.sortingQty} >= ${t.sortingRejectedQty} and (${t.kind} = 'lot' or ${t.sortingQty} = 0)
 		and (${t.kind} <> 'first_sheet' or ${t.quantity} = 0) and (${t.kind} = 'first_sheet' or ${t.quantity} + ${t.sortingQty} > 0)
 		and (${t.result} = 'approved' or ${t.acceptedQty} = 0) and (${t.heldQty} = 0 or ${t.holdReason} is not null)`),
+  check('work_order_inspections_sorting_final', sql`${t.sortingFinalQty} >= 0 and ${t.sortingFinalQty} <= ${t.sortingRejectedQty}`),
+  check('work_order_inspections_photos', sql`cardinality(${t.photoFileIds}) <= 4`),
   check('work_order_inspections_texts', sql`(${t.note} is null or length(${t.note}) <= 500) and (${t.holdReason} is null or length(${t.holdReason}) <= 500)`),
   foreignKey({ name: 'work_order_inspections_run_fk', columns: [t.tenantId, t.runId], foreignColumns: [workOrderRuns.tenantId, workOrderRuns.id] }).onDelete('cascade'),
   foreignKey({ name: 'work_order_inspections_wo_fk', columns: [t.tenantId, t.woId], foreignColumns: [workOrders.tenantId, workOrders.id] }).onDelete('cascade'),
@@ -642,9 +679,14 @@ export const workOrderQcDecisions = pgTable('work_order_qc_decisions', {
   useAsIsQty: integer('use_as_is_qty').notNull().default(0),
   reworkQty: integer('rework_qty').notNull().default(0),
   scrapQty: integer('scrap_qty').notNull().default(0),
+  /** Of its scrap, what is final scrap (0371): the rest is reusable waste */
+  scrapFinalQty: integer('scrap_final_qty').notNull().default(0),
   causeId: uuid('cause_id').notNull(),
   /** Why it is used as is (the concession) */
   concession: text('concession'),
+  /** Who at the customer agreed to it, and when (0376) */
+  customerBy: text('customer_by'),
+  customerOn: date('customer_on'),
   note: text('note'),
   /** How its scrap is settled: make_up (a make-up work order) or close_short (with a reason); null: not yet */
   shortage: text('shortage').$type<'make_up' | 'close_short'>(),
@@ -660,9 +702,11 @@ export const workOrderQcDecisions = pgTable('work_order_qc_decisions', {
   cancelReason: text('cancel_reason'),
 }, (t) => [
   unique('work_order_qc_decisions_tenant_id').on(t.tenantId, t.id),
+  check('work_order_qc_decisions_customer', sql`(${t.customerBy} is null) = (${t.customerOn} is null) and (${t.customerBy} is null or (${t.useAsIsQty} > 0 and length(${t.customerBy}) between 2 and 120))`),
   check('work_order_qc_decisions_figures', sql`${t.seq} > 0 and ${t.quantity} > 0 and ${t.sortedQty} >= 0 and ${t.useAsIsQty} >= 0 and ${t.reworkQty} >= 0 and ${t.scrapQty} >= 0
 		and ${t.sortedQty} + ${t.useAsIsQty} + ${t.reworkQty} + ${t.scrapQty} = ${t.quantity}
 		and (${t.useAsIsQty} = 0 or ${t.concession} is not null)`),
+  check('work_order_qc_decisions_scrap_final', sql`${t.scrapFinalQty} >= 0 and ${t.scrapFinalQty} <= ${t.scrapQty}`),
   check('work_order_qc_decisions_shortage', sql`(${t.shortage} is null or (${t.scrapQty} > 0 and ${t.settledAt} is not null))
 		and (${t.shortage} is null or ${t.shortage} in ('make_up', 'close_short'))
 		and ((${t.shortage} = 'make_up') = (${t.makeUpWoId} is not null))
@@ -682,6 +726,36 @@ export const workOrderQcDecisions = pgTable('work_order_qc_decisions', {
   index('work_order_qc_decisions_cause_fk_idx').on(t.tenantId, t.causeId),
   index('work_order_qc_decisions_short_reason_fk_idx').on(t.tenantId, t.shortReasonId),
   index('work_order_qc_decisions_make_up_fk_idx').on(t.tenantId, t.makeUpWoId),
+]);
+
+/**
+ * Planned maintenance of a machine (migration 0362; the architecture flow, APS: "cannot schedule during planned
+ * maintenance", maintenance_logs block slot): a time kept for it, what is to be done, then done (what was done) or
+ * cancelled (why). While planned its time is taken on the Shop Floor: no card is placed over it. A machine with a card
+ * placed then is not planned over it: the card is taken off first
+ */
+export const machineMaintenance = pgTable('machine_maintenance', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  machineId: uuid('machine_id').notNull(),
+  startsAt: timestamp('starts_at', { withTimezone: true }).notNull(),
+  endsAt: timestamp('ends_at', { withTimezone: true }).notNull(),
+  work: text('work').notNull(),
+  /** planned / done / cancelled */
+  status: text('status').notNull().default('planned'),
+  /** Done: what was done; cancelled: why */
+  note: text('note'),
+  closedAt: timestamp('closed_at', { withTimezone: true }),
+  closedBy: uuid('closed_by'),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('machine_maintenance_tenant_id').on(t.tenantId, t.id),
+  check('machine_maintenance_time', sql`${t.endsAt} > ${t.startsAt}`),
+  check('machine_maintenance_status', sql`${t.status} in ('planned', 'done', 'cancelled') and (${t.status} = 'planned') = (${t.closedAt} is null)`),
+  check('machine_maintenance_texts', sql`length(btrim(${t.work})) between 1 and 500 and (${t.note} is null or length(${t.note}) <= 500)`),
+  foreignKey({ name: 'machine_maintenance_machine_fk', columns: [t.tenantId, t.machineId], foreignColumns: [machines.tenantId, machines.id] }),
+  index('machine_maintenance_machine_fk_idx').on(t.tenantId, t.machineId, t.startsAt),
 ]);
 
 /**
@@ -769,9 +843,15 @@ export const jobWorkOrders = pgTable('job_work_orders', {
   closedAt: timestamp('closed_at', { withTimezone: true }),
   closedBy: uuid('closed_by'),
   closeNote: text('close_note'),
+  /** Its goods go from the job worker of this order, not from us (0377); and of what stayed there on this one, what was brought here instead */
+  fromJwoId: uuid('from_jwo_id'),
+  cameHereQty: integer('came_here_qty').notNull().default(0),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
+  check('job_work_orders_handover', sql`${t.cameHereQty} >= 0 and (${t.fromJwoId} is null or ${t.fromJwoId} <> ${t.id})`),
+  foreignKey({ name: 'job_work_orders_from_fk', columns: [t.tenantId, t.fromJwoId], foreignColumns: [t.tenantId, t.id] }),
+  index('job_work_orders_from_fk_idx').on(t.tenantId, t.fromJwoId),
   unique('job_work_orders_tenant_id').on(t.tenantId, t.id),
   check('job_work_orders_figures', sql`${t.seq} > 0 and ${t.quantity} > 0 and ${t.source} in ('plan', 'downtime') and (${t.source} = 'downtime') = (${t.downtimeId} is not null)
 		and ${t.wasteBy} in ('job_worker', 'us') and (${t.sentAt} is null) = (${t.locationId} is null)`),
@@ -975,12 +1055,17 @@ export const workOrderReceiptLines = pgTable('work_order_receipt_lines', {
   accepted: integer('accepted'),
   rejected: integer('rejected'),
   rejectReason: text('reject_reason'),
+  /** Its Final QC check list as marked (0376): the list's name and version, each point with its value and pass */
+  qcTemplateName: text('qc_template_name'),
+  qcTemplateVersion: integer('qc_template_version'),
+  qcPoints: jsonb('qc_points').$type<QcPointMark[]>(),
 }, (t) => [
   unique('work_order_receipt_lines_tenant_id').on(t.tenantId, t.id),
   uniqueIndex('work_order_receipt_lines_no').on(t.receiptId, t.lineNo),
   check('work_order_receipt_lines_figures', sql`${t.lineNo} > 0 and ${t.quantity} > 0 and (${t.accepted} is null) = (${t.rejected} is null)
 		and (${t.accepted} is null or (${t.accepted} >= 0 and ${t.rejected} >= 0 and ${t.accepted} + ${t.rejected} = ${t.quantity}))
 		and (${t.rejectReason} is null or length(${t.rejectReason}) between 5 and 500)`),
+  check('work_order_receipt_lines_points', sql`(${t.qcPoints} is null) = (${t.qcTemplateName} is null) and (${t.qcPoints} is null or ${t.accepted} is not null)`),
   foreignKey({ name: 'work_order_receipt_lines_receipt_fk', columns: [t.tenantId, t.receiptId], foreignColumns: [workOrderReceipts.tenantId, workOrderReceipts.id] }).onDelete('cascade'),
   foreignKey({ name: 'work_order_receipt_lines_order_fk', columns: [t.tenantId, t.orderId], foreignColumns: [ordersReceived.tenantId, ordersReceived.id] }),
   foreignKey({ name: 'work_order_receipt_lines_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
@@ -1092,6 +1177,8 @@ export const operatorLinks = pgTable('operator_links', {
   /** When it was sent on WhatsApp (asked to be): the next job needs no new message */
   sentAt: timestamp('sent_at', { withTimezone: true }),
   openedAt: timestamp('opened_at', { withTimezone: true }),
+  /** It opens nothing after this (0376; a setting's days from its last send or copy); none: until stopped */
+  expiresAt: timestamp('expires_at', { withTimezone: true }),
   revokedAt: timestamp('revoked_at', { withTimezone: true }),
   revokedBy: uuid('revoked_by'),
 }, (t) => [
@@ -1177,6 +1264,11 @@ export const fgDecisions = pgTable('fg_decisions', {
   /** The work order's number the pieces were made on */
   batch: text('batch').notNull(),
   goodQty: integer('good_qty').notNull().default(0),
+  /** Faulty, and used as is (0376): why, who at the customer agreed and when */
+  useAsIsQty: integer('use_as_is_qty').notNull().default(0),
+  concession: text('concession'),
+  customerBy: text('customer_by'),
+  customerOn: date('customer_on'),
   reworkQty: integer('rework_qty').notNull().default(0),
   scrapQty: integer('scrap_qty').notNull().default(0),
   /** Why scrapped (Master › Reasons › Finished goods write-off) */
@@ -1194,7 +1286,8 @@ export const fgDecisions = pgTable('fg_decisions', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('fg_decisions_tenant_id').on(t.tenantId, t.id),
-  check('fg_decisions_figures', sql`${t.goodQty} >= 0 and ${t.reworkQty} >= 0 and ${t.scrapQty} >= 0 and ${t.goodQty} + ${t.reworkQty} + ${t.scrapQty} > 0 and (${t.scrapQty} = 0 or ${t.reasonId} is not null)`),
+  check('fg_decisions_figures', sql`${t.goodQty} >= 0 and ${t.useAsIsQty} >= 0 and ${t.reworkQty} >= 0 and ${t.scrapQty} >= 0 and ${t.goodQty} + ${t.useAsIsQty} + ${t.reworkQty} + ${t.scrapQty} > 0 and (${t.scrapQty} = 0 or ${t.reasonId} is not null)`),
+  check('fg_decisions_customer', sql`(${t.useAsIsQty} > 0) = (${t.concession} is not null) and (${t.customerBy} is null) = (${t.customerOn} is null) and (${t.customerBy} is null or (${t.useAsIsQty} > 0 and length(${t.customerBy}) between 2 and 120))`),
   check('fg_decisions_rework', sql`(${t.reworkGood} is null) = (${t.reworkScrap} is null) and (${t.reworkGood} is null) = (${t.reworkAt} is null)
 		and (${t.reworkGood} is null or (${t.reworkGood} >= 0 and ${t.reworkScrap} >= 0 and ${t.reworkQty} > 0 and ${t.reworkGood} + ${t.reworkScrap} = ${t.reworkQty}))
 		and (coalesce(${t.reworkScrap}, 0) = 0 or ${t.reworkReasonId} is not null)`),
@@ -1216,4 +1309,264 @@ export const fgDecisions = pgTable('fg_decisions', {
   foreignKey({ name: 'fg_decisions_rework_reason_fk', columns: [t.tenantId, t.reworkReasonId], foreignColumns: [reasons.tenantId, reasons.id] }),
   foreignKey({ name: 'fg_decisions_material_doc_fk', columns: [t.tenantId, t.materialDocId], foreignColumns: [materialDocuments.tenantId, materialDocuments.id] }),
   foreignKey({ name: 'fg_decisions_rework_doc_fk', columns: [t.tenantId, t.reworkDocId], foreignColumns: [materialDocuments.tenantId, materialDocuments.id] }),
+]);
+
+/**
+ * CAPA (the architecture flow, in-process QC: "QC failure creates a CAPA record"; migration 0365): the corrective and
+ * preventive action on a problem found, most often a QC rejection (its decision and operation kept with it). Raised by
+ * a button, never by itself. Open until both actions are written and someone says how it was checked (Done), or
+ * cancelled with why
+ */
+export const capaRecords = pgTable('capa_records', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  /** Its number, counted from 1 (shown as CAPA-0001) */
+  capaNo: integer('capa_no').notNull(),
+  /** The work order and operation it came from; none: a problem found elsewhere (a complaint, an audit) */
+  woId: uuid('wo_id'),
+  seq: integer('seq'),
+  /** The QC decision on rejected sheets it was raised from */
+  decisionId: uuid('decision_id'),
+  /** A complaint to a supplier (0374): the purchase return it is about, and whose goods they were */
+  supplierId: uuid('supplier_id'),
+  returnId: uuid('return_id'),
+  problem: text('problem').notNull(),
+  rootCause: text('root_cause'),
+  corrective: text('corrective'),
+  preventive: text('preventive'),
+  /** Who sees it through (Master › Employees) and by when */
+  ownerId: uuid('owner_id'),
+  dueDate: date('due_date'),
+  /** open / done / cancelled */
+  status: text('status').notNull().default('open'),
+  /** Done: how it was checked that it worked; cancelled: why */
+  closeNote: text('close_note'),
+  closedAt: timestamp('closed_at', { withTimezone: true }),
+  closedBy: uuid('closed_by'),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('capa_records_tenant_id').on(t.tenantId, t.id),
+  unique('capa_records_no').on(t.tenantId, t.capaNo),
+  check('capa_records_status', sql`${t.status} in ('open', 'done', 'cancelled') and (${t.status} = 'open') = (${t.closedAt} is null)`),
+  check('capa_records_done', sql`${t.status} <> 'done' or (${t.corrective} is not null and ${t.preventive} is not null and ${t.closeNote} is not null)`),
+  check('capa_records_texts', sql`length(btrim(${t.problem})) between 1 and 1000 and coalesce(length(${t.rootCause}), 0) <= 1000 and coalesce(length(${t.corrective}), 0) <= 1000 and coalesce(length(${t.preventive}), 0) <= 1000 and coalesce(length(${t.closeNote}), 0) <= 1000`),
+  foreignKey({ name: 'capa_records_wo_fk', columns: [t.tenantId, t.woId], foreignColumns: [workOrders.tenantId, workOrders.id] }),
+  foreignKey({ name: 'capa_records_decision_fk', columns: [t.tenantId, t.decisionId], foreignColumns: [workOrderQcDecisions.tenantId, workOrderQcDecisions.id] }),
+  foreignKey({ name: 'capa_records_owner_fk', columns: [t.tenantId, t.ownerId], foreignColumns: [floorPeople.tenantId, floorPeople.id] }),
+  foreignKey({ name: 'capa_records_supplier_fk', columns: [t.tenantId, t.supplierId], foreignColumns: [suppliers.tenantId, suppliers.id] }),
+  foreignKey({ name: 'capa_records_return_fk', columns: [t.tenantId, t.returnId], foreignColumns: [purchaseReturns.tenantId, purchaseReturns.id] }),
+  index('capa_records_supplier_fk_idx').on(t.tenantId, t.supplierId),
+  index('capa_records_return_fk_idx').on(t.tenantId, t.returnId),
+  index('capa_records_wo_fk_idx').on(t.tenantId, t.woId),
+  index('capa_records_decision_fk_idx').on(t.tenantId, t.decisionId),
+  index('capa_records_owner_fk_idx').on(t.tenantId, t.ownerId),
+]);
+
+/**
+ * Scrap as stock (the architecture flow: scrap declaration, scrap location stock, scrap ledger, scrap sale; migration
+ * 0366). A Scrap Note declares scrap by weight into the plant's scrap yard: a work order's waste and scrap sheets
+ * (its estimate kept beside what the bin weighed), or scrap from elsewhere (old plates, damaged board). Posted at once
+ * as one stock posting (scrap_receipt); cancelled with why (the posting reversed)
+ */
+export const scrapNotes = pgTable('scrap_notes', {
+  id: uuid('id').primaryKey(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  plantId: uuid('plant_id').notNull(),
+  /** The work order whose waste it is; none: scrap from elsewhere */
+  woId: uuid('wo_id'),
+  itemId: uuid('item_id').notNull(),
+  noteDate: date('note_date').notNull(),
+  /** What the bin weighed, in the scrap item's unit (Kg) */
+  quantity: numeric('quantity', { precision: 14, scale: 3 }).notNull(),
+  /** What the work order's waste was worked out to weigh then (null: not from a work order, or its paper has no size) */
+  estimatedQty: numeric('estimated_qty', { precision: 14, scale: 3 }),
+  note: text('note'),
+  materialDocId: uuid('material_doc_id'),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('scrap_notes_tenant_id').on(t.tenantId, t.id),
+  check('scrap_notes_quantity', sql`${t.quantity} > 0 and (${t.estimatedQty} is null or ${t.estimatedQty} >= 0) and (${t.note} is null or length(${t.note}) <= 500)`),
+  foreignKey({ name: 'scrap_notes_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'scrap_notes_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
+  foreignKey({ name: 'scrap_notes_wo_fk', columns: [t.tenantId, t.woId], foreignColumns: [workOrders.tenantId, workOrders.id] }),
+  foreignKey({ name: 'scrap_notes_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
+  index('scrap_notes_plant_fk_idx').on(t.tenantId, t.plantId),
+  index('scrap_notes_wo_fk_idx').on(t.tenantId, t.woId),
+  index('scrap_notes_item_fk_idx').on(t.tenantId, t.itemId),
+]);
+
+/** A Scrap Sale: scrap out of the plant's scrap yard to a buyer, by weight (its price a unit kept, 0 when not said) */
+export const scrapSales = pgTable('scrap_sales', {
+  id: uuid('id').primaryKey(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  plantId: uuid('plant_id').notNull(),
+  itemId: uuid('item_id').notNull(),
+  buyer: text('buyer').notNull(),
+  saleDate: date('sale_date').notNull(),
+  quantity: numeric('quantity', { precision: 14, scale: 3 }).notNull(),
+  rate: numeric('rate', { precision: 18, scale: 4 }).notNull().default('0'),
+  vehicleNo: text('vehicle_no'),
+  note: text('note'),
+  materialDocId: uuid('material_doc_id'),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('scrap_sales_tenant_id').on(t.tenantId, t.id),
+  check('scrap_sales_quantity', sql`${t.quantity} > 0 and ${t.rate} >= 0 and length(btrim(${t.buyer})) between 1 and 200 and (${t.note} is null or length(${t.note}) <= 500)`),
+  foreignKey({ name: 'scrap_sales_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'scrap_sales_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
+  foreignKey({ name: 'scrap_sales_item_fk', columns: [t.tenantId, t.itemId], foreignColumns: [items.tenantId, items.id] }),
+  index('scrap_sales_plant_fk_idx').on(t.tenantId, t.plantId),
+  index('scrap_sales_item_fk_idx').on(t.tenantId, t.itemId),
+]);
+
+/**
+ * A Job Work Order's challan (migration 0367; the architecture flow's jobwork_challans): the delivery challan that
+ * travels with what it sends, a numbered document of its own (JWC), made when the order is sent. One an order: what
+ * goes on another trip is another order
+ */
+export const jobWorkChallans = pgTable('job_work_challans', {
+  id: uuid('id').primaryKey(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  jwoId: uuid('jwo_id').notNull(),
+  challanDate: date('challan_date', { mode: 'string' }).notNull(),
+  quantity: numeric('quantity', { precision: 18, scale: 3 }).notNull(),
+  unit: text('unit').notNull(),
+  vehicle: text('vehicle'),
+  transporter: text('transporter'),
+  ewayBill: text('eway_bill'),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('job_work_challans_tenant_id').on(t.tenantId, t.id),
+  check('job_work_challans_quantity', sql`${t.quantity} > 0`),
+  uniqueIndex('job_work_challans_jwo').on(t.tenantId, t.jwoId),
+  foreignKey({ name: 'job_work_challans_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'job_work_challans_jwo_fk', columns: [t.tenantId, t.jwoId], foreignColumns: [jobWorkOrders.tenantId, jobWorkOrders.id] }),
+]);
+
+/**
+ * What came back on a Job Work Order, each time (migration 0367; the architecture flow's jobwork_receipts): a numbered
+ * document of its own (JWR) on the operation's output entry it recorded, with the job worker's own challan number and
+ * date and the vehicle it came by. Cancelled with its entry
+ */
+export const jobWorkReceipts = pgTable('job_work_receipts', {
+  id: uuid('id').primaryKey(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  jwoId: uuid('jwo_id').notNull(),
+  outputId: uuid('output_id').notNull(),
+  receiptDate: date('receipt_date', { mode: 'string' }).notNull(),
+  vendorChallanNo: text('vendor_challan_no'),
+  vendorChallanDate: date('vendor_challan_date', { mode: 'string' }),
+  vehicle: text('vehicle'),
+  /** What came back stays at the job worker (0377): it goes straight to the next one from there */
+  stays: boolean('stays').notNull().default(false),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('job_work_receipts_tenant_id').on(t.tenantId, t.id),
+  check('job_work_receipts_texts', sql`(${t.vendorChallanNo} is null or length(${t.vendorChallanNo}) <= 60) and (${t.vehicle} is null or length(${t.vehicle}) <= 60)`),
+  index('job_work_receipts_jwo_fk_idx').on(t.tenantId, t.jwoId),
+  uniqueIndex('job_work_receipts_output').on(t.tenantId, t.outputId),
+  foreignKey({ name: 'job_work_receipts_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
+  foreignKey({ name: 'job_work_receipts_jwo_fk', columns: [t.tenantId, t.jwoId], foreignColumns: [jobWorkOrders.tenantId, jobWorkOrders.id] }),
+  foreignKey({ name: 'job_work_receipts_output_fk', columns: [t.tenantId, t.outputId], foreignColumns: [workOrderOutputs.tenantId, workOrderOutputs.id] }),
+]);
+
+/**
+ * Reusable waste (owner 2027-01-01, migration 0371): a process's scrap that is still good for a machine's setting. Its
+ * quantity is never kept here: it is what the process counted and QC rejected as reusable, less what a Make Ready used,
+ * what was moved to final scrap and what is at a job worker. This row says what it is, its sheet and board, written
+ * when it is first counted, so another job on the same sheet and board can be offered it
+ */
+export const reusableWasteLots = pgTable('reusable_waste_lots', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  plantId: uuid('plant_id').notNull(),
+  woId: uuid('wo_id').notNull(),
+  seq: integer('seq').notNull(),
+  unit: text('unit').notNull(),
+  paperItemId: uuid('paper_item_id'),
+  paperName: text('paper_name'),
+  /** The sheet's two sides, the smaller first (15x23); empty: not known, it is offered to its own job only */
+  sizeKey: text('size_key'),
+  sizeWords: text('size_words'),
+  gsm: numeric('gsm', { precision: 8, scale: 2 }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  unique('reusable_waste_lots_tenant_id').on(t.tenantId, t.id),
+  unique('reusable_waste_lots_of').on(t.tenantId, t.woId, t.seq),
+  check('reusable_waste_lots_figures', sql`${t.seq} > 0 and length(${t.unit}) between 1 and 40`),
+  foreignKey({ name: 'reusable_waste_lots_plant_fk', columns: [t.tenantId, t.plantId], foreignColumns: [plants.tenantId, plants.id] }),
+  foreignKey({ name: 'reusable_waste_lots_wo_fk', columns: [t.tenantId, t.woId], foreignColumns: [workOrders.tenantId, workOrders.id] }),
+  foreignKey({ name: 'reusable_waste_lots_item_fk', columns: [t.tenantId, t.paperItemId], foreignColumns: [items.tenantId, items.id] }),
+  index('reusable_waste_lots_plant_fk_idx').on(t.tenantId, t.plantId),
+  index('reusable_waste_lots_item_fk_idx').on(t.tenantId, t.paperItemId),
+]);
+
+export const REUSABLE_MOVE_KINDS = ['scrap', 'job_work_out', 'job_work_back'] as const;
+export type ReusableMoveKind = (typeof REUSABLE_MOVE_KINDS)[number];
+/** What left a process's reusable waste other than into a Make Ready (0371): to final scrap, out with a job work order, back from it */
+export const reusableWasteMoves = pgTable('reusable_waste_moves', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  woId: uuid('wo_id').notNull(),
+  seq: integer('seq').notNull(),
+  kind: text('kind').notNull().$type<ReusableMoveKind>(),
+  quantity: integer('quantity').notNull(),
+  reasonId: uuid('reason_id'),
+  note: text('note'),
+  jobWorkId: uuid('job_work_id'),
+  // The receipt's entry the sheets came back with (cancelled with it)
+  outputId: uuid('output_id'),
+  createdBy: uuid('created_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+  cancelledBy: uuid('cancelled_by'),
+  cancelReason: text('cancel_reason'),
+}, (t) => [
+  unique('reusable_waste_moves_tenant_id').on(t.tenantId, t.id),
+  check('reusable_waste_moves_figures', sql`${t.seq} > 0 and ${t.quantity} > 0 and ${t.kind} in ('scrap', 'job_work_out', 'job_work_back')
+		and ((${t.kind} = 'scrap') = (${t.jobWorkId} is null))
+		and (${t.outputId} is null or ${t.kind} = 'job_work_back')
+		and (${t.note} is null or length(${t.note}) <= 500)
+		and ((${t.cancelledAt} is null) = (${t.cancelReason} is null))`),
+  foreignKey({ name: 'reusable_waste_moves_output_fk', columns: [t.tenantId, t.outputId], foreignColumns: [workOrderOutputs.tenantId, workOrderOutputs.id] }),
+  index('reusable_waste_moves_output_fk_idx').on(t.tenantId, t.outputId),
+  foreignKey({ name: 'reusable_waste_moves_wo_fk', columns: [t.tenantId, t.woId], foreignColumns: [workOrders.tenantId, workOrders.id] }),
+  foreignKey({ name: 'reusable_waste_moves_reason_fk', columns: [t.tenantId, t.reasonId], foreignColumns: [reasons.tenantId, reasons.id] }),
+  foreignKey({ name: 'reusable_waste_moves_job_work_fk', columns: [t.tenantId, t.jobWorkId], foreignColumns: [jobWorkOrders.tenantId, jobWorkOrders.id] }),
+  index('reusable_waste_moves_wo_fk_idx').on(t.tenantId, t.woId, t.seq),
+  index('reusable_waste_moves_reason_fk_idx').on(t.tenantId, t.reasonId),
+  index('reusable_waste_moves_job_work_fk_idx').on(t.tenantId, t.jobWorkId),
+]);
+
+/**
+ * A stop confirmed after an order was put on hold (owner 2027-01-02): of an operation on the floor (by its operator, or
+ * the supervisor for them) or at a job worker (who there was told). One after the latest hold answers it; kept as written
+ */
+export const holdStops = pgTable('hold_stops', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
+  woId: uuid('wo_id').notNull(),
+  seq: integer('seq').notNull(),
+  jobWorkId: uuid('job_work_id'),
+  personId: uuid('person_id'),
+  toldTo: text('told_to'),
+  note: text('note'),
+  stoppedAt: timestamp('stopped_at', { withTimezone: true }).notNull().defaultNow(),
+  createdBy: uuid('created_by'),
+}, (t) => [
+  unique('hold_stops_tenant_id').on(t.tenantId, t.id),
+  check('hold_stops_fields', sql`${t.seq} > 0 and (${t.jobWorkId} is null) = (${t.toldTo} is null)`),
+  check('hold_stops_texts', sql`(${t.toldTo} is null or length(${t.toldTo}) between 2 and 120) and (${t.note} is null or length(${t.note}) <= 500)`),
+  foreignKey({ name: 'hold_stops_wo_fk', columns: [t.tenantId, t.woId], foreignColumns: [workOrders.tenantId, workOrders.id] }).onDelete('cascade'),
+  foreignKey({ name: 'hold_stops_job_work_fk', columns: [t.tenantId, t.jobWorkId], foreignColumns: [jobWorkOrders.tenantId, jobWorkOrders.id] }).onDelete('cascade'),
+  foreignKey({ name: 'hold_stops_person_fk', columns: [t.tenantId, t.personId], foreignColumns: [floorPeople.tenantId, floorPeople.id] }),
+  index('hold_stops_wo_fk_idx').on(t.tenantId, t.woId, t.seq),
+  index('hold_stops_job_work_fk_idx').on(t.tenantId, t.jobWorkId),
+  index('hold_stops_person_fk_idx').on(t.tenantId, t.personId),
 ]);

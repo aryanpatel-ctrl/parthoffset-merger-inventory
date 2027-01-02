@@ -17,6 +17,8 @@ import {
   formatDate, formatQty, formatNumber, indicatorForStatus,
 } from "../../../shared/doc";
 import { docUrlOf, viewUrlOf } from "../utils/docLifecycle";
+import PalletRacks from "../pallets/PalletRacks";
+import { acceptedSheets, isPaperLine } from "../pallets/sheets";
 import useInventoryEnums from "../hooks/useInventoryEnums";
 import AfterQcSection, { afterQcRowOf } from "../components/AfterQcSection";
 import DocTimeline from "../../../shared/doc/DocTimeline";
@@ -36,13 +38,20 @@ const resultOf = (received, rejected) => {
 // A result's words are Master › Reasons' (the enums' qcStatuses); its colour is the page's
 const RESULT_COLOR = { passed: "indicator.green.fg", partial: "indicator.orange.fg", failed: "indicator.red.fg", pending: "fg.muted" };
 
+/** Paper is checked in sheets, pallet by pallet (owner 2027-01-01); anything else in the unit it was bought in */
+const inSheets = (l) => isPaperLine(l) && Number.isFinite(Number(l.countedSheets));
+const unitOf = (l) => (inSheets(l) ? l.stockUom : l.unit);
+const receivedOf = (l) => num(inSheets(l) ? l.countedSheets : l.receivedQty);
+const rejectedOf = (l) => num(inSheets(l) ? (num(l.rejectedStockQty) > 0 && !(num(l.acceptedStockQty) > 0) ? l.countedSheets : l.rejectedStockQty) : l.rejectedQty);
+const acceptedOf = (l) => num(inSheets(l) ? acceptedSheets(l) : l.acceptedQty);
+
 /** The QC entry of a GRN as the page edits it: date, notes, attachments, rejected qty + reason per line */
 const entryOf = (grn) => ({
   date: grn?.qualityCheckDate ? formatDateForInput(grn.qualityCheckDate) : getTodayForInput(),
   notes: grn?.qualityCheckNotes || "",
   attachments: grn?.attachments || [],
   lines: (grn?.items || []).map((l) => ({
-    rejected: num(l.rejectedQty),
+    rejected: rejectedOf(l),
     code: l.rejectionReasonCode || "",
     reason: l.rejectionReason || "",
     remarks: l.qcRemarks || "",
@@ -135,9 +144,11 @@ export default function QualityCheckDoc() {
   const setLine = (i, patch) => setEntry((prev) => ({ ...prev, lines: prev.lines.map((l, k) => (k === i ? { ...l, ...patch } : l)) }));
   // Rejected stays between 0 and received; accepted is the rest. Nothing rejected: no reason to keep
   const setRejected = (i, value) => {
-    const received = num(items[i]?.receivedQty);
+    const received = receivedOf(items[i]);
     const rejected = Math.min(Math.max(0, num(value)), received);
-    setLine(i, rejected > 0 ? { rejected } : { rejected, code: "", reason: "" });
+    // Some sheets of a pallet refused: they are damaged, unless the inspector says otherwise. A whole pallet asks why
+    const damaged = inSheets(items[i]) && rejected < received ? enumOptions("rejectionReasons").find((o) => o.active !== false && /^physical_damage$/i.test(o.value))?.value : "";
+    setEntry((prev) => ({ ...prev, lines: prev.lines.map((l, k) => (k !== i ? l : rejected > 0 ? { ...l, rejected, code: l.code || damaged || "" } : { ...l, rejected, code: "", reason: "" })) }));
   };
 
   // ---------------------------------------------------------------- actions
@@ -225,12 +236,16 @@ export default function QualityCheckDoc() {
       return act(grnService.completeQC, id, {
         items: items.map((l, i) => {
           const line = entry.lines[i] || {};
-          const rejected = Math.min(num(line.rejected), num(l.receivedQty));
+          const rejected = Math.min(num(line.rejected), receivedOf(l));
+          // In sheets: what the weight gives, less the refused ones (the count's difference goes with the accepted)
+          const expected = num(l.expectedStockQty);
+          const refused = rejected >= receivedOf(l) ? expected : Math.min(rejected, expected);
           return {
             itemIndex: i,
+            ...(inSheets(l) ? { acceptedStockQty: Math.round((expected - refused) * 1e6) / 1e6, rejectedStockQty: refused } : {
             // Rounded: 300.3 - 100.1 would send 200.20000000000002, which the server refuses
             acceptedQty: Math.max(0, Math.round((num(l.receivedQty) - rejected) * 1e6) / 1e6),
-            rejectedQty: rejected,
+            rejectedQty: rejected }),
             qcRemarks: line.remarks || "",
             ...(rejected > 0 ? { rejectionReasonCode: line.code || null, rejectionReason: line.reason || null } : {}),
           };
@@ -318,16 +333,18 @@ export default function QualityCheckDoc() {
     { key: "item", label: "Item", render: (l) => (
       <Box>
         <Text fontSize="sm" color="fg.default">{l.itemName}</Text>
+        {inSheets(l) && l.pallet && <Text fontSize="xs" color="fg.default">Pallet {l.pallet}</Text>}
+        {inSheets(l) && l.specification && <Text fontSize="sm" fontWeight="semibold" data-testid="qc-ordered">Ordered: {l.specification}</Text>}
         <Text fontSize="xs" color="fg.subtle">{[labelOf("itemTypes", l.itemType), l.batchNumber ? `Batch ${l.batchNumber}` : ""].filter(Boolean).join(" · ")}</Text>
       </Box>
     ) },
-    { key: "receivedQty", label: "Received", align: "right", render: (l) => formatQty(l.receivedQty, l.unit) },
+    { key: "receivedQty", label: "Received", align: "right", render: (l) => formatQty(receivedOf(l), unitOf(l)) },
     {
       key: "rejected", label: "Rejected", align: "right",
-      render: (l) => (num(l.rejectedQty) > 0 ? <Text fontSize="sm" color="indicator.red.fg">{formatQty(l.rejectedQty, l.unit)}</Text> : "—"),
+      render: (l) => (rejectedOf(l) > 0 ? <Text fontSize="sm" color="indicator.red.fg">{formatQty(rejectedOf(l), unitOf(l))}</Text> : "—"),
       edit: (l, i) => (
         <Input
-          type="number" size="sm" w="96px" ml="auto" textAlign="right" min={0} max={num(l.receivedQty)}
+          type="number" size="sm" w="96px" ml="auto" textAlign="right" min={0} max={receivedOf(l)}
           aria-label={`Rejected ${l.itemName}`}
           value={entry.lines[i]?.rejected ? entry.lines[i].rejected : ""}
           placeholder="0"
@@ -337,8 +354,8 @@ export default function QualityCheckDoc() {
     },
     {
       key: "accepted", label: "Accepted", align: "right",
-      render: (l) => formatQty(inspected ? l.acceptedQty : 0, l.unit) || "—",
-      edit: (l, i) => <Text fontSize="sm" color="indicator.green.fg">{formatQty(num(l.receivedQty) - num(entry.lines[i]?.rejected), l.unit)}</Text>,
+      render: (l) => formatQty(inspected ? acceptedOf(l) : 0, unitOf(l)) || "—",
+      edit: (l, i) => <Text fontSize="sm" color="indicator.green.fg">{formatQty(receivedOf(l) - num(entry.lines[i]?.rejected), unitOf(l))}</Text>,
     },
     {
       key: "reason", label: "Rejection reason",
@@ -367,19 +384,24 @@ export default function QualityCheckDoc() {
         return <Text fontSize="sm" color={RESULT_COLOR[r] || "fg.muted"}>{labelOf("qcStatuses", r)}</Text>;
       },
       edit: (l, i) => {
-        const r = resultOf(num(l.receivedQty), num(entry.lines[i]?.rejected));
+        const r = resultOf(receivedOf(l), num(entry.lines[i]?.rejected));
         return <Text fontSize="sm" color={RESULT_COLOR[r]}>{labelOf("qcStatuses", r)}</Text>;
       },
     },
     {
       // Quick fill: accept everything (0 rejected) / reject everything
       key: "quick", label: "", hidden: !editing, render: () => null,
-      edit: (l, i) => (
+      edit: (l, i) => (inSheets(l) ? (
+        <HStack spacing={1} justify="flex-end">
+          <Button size="xs" variant="outline" colorScheme="green" aria-label={`Accept all ${l.itemName}`} onClick={() => setRejected(i, 0)}>Matches</Button>
+          <Button size="xs" variant="outline" colorScheme="red" aria-label={`Reject all ${l.itemName}`} onClick={() => setEntry((prev) => ({ ...prev, lines: prev.lines.map((x, k) => (k === i ? { ...x, rejected: receivedOf(l), code: x.rejected < receivedOf(l) ? "" : x.code } : x)) }))}>Does not match</Button>
+        </HStack>
+      ) : (
         <HStack spacing={1} justify="flex-end">
           <Tooltip label="Accept all"><IconButton size="xs" variant="outline" colorScheme="green" icon={<FiCheck />} aria-label={`Accept all ${l.itemName}`} onClick={() => setRejected(i, 0)} /></Tooltip>
           <Tooltip label="Reject all"><IconButton size="xs" variant="outline" colorScheme="red" icon={<FiX />} aria-label={`Reject all ${l.itemName}`} onClick={() => setRejected(i, l.receivedQty)} /></Tooltip>
         </HStack>
-      ),
+      )),
     },
   ];
 
@@ -424,6 +446,7 @@ export default function QualityCheckDoc() {
       <FieldSection label={`Lines (${items.length})`} id="qc-lines">
         <ItemsGrid mode={editing ? "edit" : "read"} columns={lineColumns} rows={items} emptyText="No lines" errorLine={lineError} renderBelow={editing ? undefined : (l, i) => afterQcRowOf(grn, i)} />
       </FieldSection>
+      {status === "posted" && <PalletRacks grn={id} from={`${grn.grnNumber}, ${supplierName}`} />}
       <FieldSection label="Retest (sent back by the manager)" hidden={!retestLines.length} id="qc-retest">
         <ItemsGrid
           mode="read"

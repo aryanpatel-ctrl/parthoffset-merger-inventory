@@ -1,13 +1,17 @@
 import { Injectable } from '@nestjs/common';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { AuditService } from '../../core/audit/audit.service';
 import { DomainError } from '../../core/domain-error';
+import { OrgService } from '../../core/org/org.service';
+import type { ProgressDifference, ProgressProvider } from '../../core/progress/progress-queue.service';
 import { Ctx } from '../../db/db.service';
 import { qualified } from '../../db/sql-helpers';
 import { localToday } from '../../common/local-dates';
 import { roundTo } from '../../common/numbers';
+import { ItemsService } from '../masters/items.service';
+import { StockLedgerService } from '../stock/stock-ledger.service';
 import type { VendorStockDoc, VendorStockSource } from '../stock/vendor-stock-hooks';
-import { companies, documents, processStepQc, processStepRounds, processSteps, suppliers, users, vendorToolStockMoves } from '../../db/schema';
+import { companies, documents, plants, processStepQc, processStepRounds, processSteps, stockMovements, storageLocations, suppliers, users, vendorToolStockMoves } from '../../db/schema';
 import { extraPiecesOf, isRepeat, piecesOf, STEP_KINDS, StepKind, VENDOR_STOCK, vendorStockKindOf } from './domain/process-step-rules';
 
 /** Statuses in which a step's pieces are not being made: not sent yet, a tool reused, cancelled */
@@ -21,11 +25,12 @@ const MOVE_WORDS = { added: 'Added', counted: 'Count put right', used: 'Used', r
  * extra plates not the vendor's mistake, its remakes of our mistake) and the difference posted, so a send, a change, a
  * QC, a cancel or a Received taken back each leave the count right. A vendor with nothing of ours added for a kind keeps
  * no count of ours for it: its steps use the vendor's own. So do the pieces asked for before ours were there (sent, an
- * extra, a remake): they stay the vendor's own when they come in later
+ * extra, a remake): they stay the vendor's own when they come in later. Each move is posted in the stock ledger too, at
+ * the vendor's own place, before its transaction commits (0375, the progress queue: no change of the count can miss it)
  */
 @Injectable()
-export class VendorStockService implements VendorStockSource {
-  constructor(private readonly audit: AuditService) {}
+export class VendorStockService implements VendorStockSource, ProgressProvider {
+  constructor(private readonly audit: AuditService, private readonly org: OrgService, private readonly items: ItemsService, private readonly ledger: StockLedgerService) {}
 
   private async supplier(ctx: Ctx, id: unknown) {
     if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id)) throw new DomainError('Choose the vendor', 422);
@@ -44,11 +49,11 @@ export class VendorStockService implements VendorStockSource {
     return v;
   }
 
-  async add(ctx: Ctx, doc: VendorStockDoc, to: { supplierId: string; kind: StepKind }, quantity: number, note: string) {
+  async add(ctx: Ctx, doc: VendorStockDoc, to: { supplierId: string; kind: StepKind }, quantity: number, note: string, value: number) {
     const q = roundTo(quantity, 3);
     if (!Number.isInteger(q) || q < 1) throw new DomainError(`${doc.number}: ${VENDOR_STOCK[to.kind].label.toLowerCase()} are counted in whole pieces, not ${q}`, 422);
     await this.lock(ctx, to.supplierId, to.kind);
-    await ctx.tx.insert(vendorToolStockMoves).values({ tenantId: ctx.tenantId, supplierId: to.supplierId, kind: to.kind, quantity: q, what: 'added', docId: doc.id, note: note.slice(0, 500), createdBy: ctx.userId });
+    await ctx.tx.insert(vendorToolStockMoves).values({ tenantId: ctx.tenantId, supplierId: to.supplierId, kind: to.kind, quantity: q, what: 'added', docId: doc.id, note: note.slice(0, 500), value: String(roundTo(Math.max(0, value), 4)), createdBy: ctx.userId });
   }
 
   async takeBack(ctx: Ctx, doc: VendorStockDoc, why: string) {
@@ -69,6 +74,66 @@ export class VendorStockService implements VendorStockSource {
   /** One change at a time to a vendor's count of a kind (till the end of the transaction): never used and taken back at once */
   private lock(ctx: Ctx, supplierId: string, kind: StepKind) {
     return ctx.tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`vendor-stock:${ctx.tenantId}:${supplierId}:${kind}`}, 0))`);
+  }
+
+  // ------------------------------------------------------------------ the stock ledger (0375)
+
+  /** These vendors' moves not in the stock ledger yet, posted in the order they were made (the progress queue calls it) */
+  async refresh(ctx: Ctx, supplierIds: string[]) {
+    for (const supplierId of [...supplierIds].sort()) {
+      const kinds = await ctx.tx.selectDistinct({ kind: vendorToolStockMoves.kind }).from(vendorToolStockMoves)
+        .where(and(eq(vendorToolStockMoves.supplierId, supplierId), isNull(vendorToolStockMoves.postedDocId))).orderBy(vendorToolStockMoves.kind);
+      for (const { kind } of kinds) await this.post(ctx, supplierId, kind as StepKind);
+    }
+  }
+
+  /** The vendors with a move the ledger does not show (made before 0375) */
+  async differences(ctx: Ctx): Promise<ProgressDifference[]> {
+    const rows = await ctx.tx.select({ id: vendorToolStockMoves.supplierId, name: suppliers.name, n: sql<number>`count(*)::int` }).from(vendorToolStockMoves)
+      .innerJoin(suppliers, eq(suppliers.id, vendorToolStockMoves.supplierId)).where(isNull(vendorToolStockMoves.postedDocId)).groupBy(vendorToolStockMoves.supplierId, suppliers.name);
+    return rows.map((r) => ({ kind: 'vendor_stock', id: r.id, label: `Our blanks at ${r.name}`, field: 'moves not in the stock ledger', stored: r.n, worked: 0 }));
+  }
+
+  private async post(ctx: Ctx, supplierId: string, kind: StepKind) {
+    await this.lock(ctx, supplierId, kind);
+    // Made in one transaction, they have one time: what comes in goes first, so the count never passes below 0
+    const moves = await ctx.tx.select().from(vendorToolStockMoves)
+      .where(and(eq(vendorToolStockMoves.supplierId, supplierId), eq(vendorToolStockMoves.kind, kind), isNull(vendorToolStockMoves.postedDocId)))
+      .orderBy(asc(vendorToolStockMoves.createdAt), desc(vendorToolStockMoves.quantity), asc(vendorToolStockMoves.id));
+    if (!moves.length) return;
+    const itemId = await this.items.systemItem(ctx, `blank_${kind}`, `${VENDOR_STOCK[kind].label} at tooling vendors`, 'Nos');
+    const placeId = await this.placeOf(ctx, supplierId, itemId);
+    for (const m of moves) {
+      const rate = m.quantity < 0 ? undefined : await this.rateOf(ctx, m, itemId, placeId);
+      const posted = await this.ledger.post(ctx, {
+        reference: m.docId ?? m.stepId ? { docId: (m.docId ?? m.stepId) as string } : undefined, idempotencyKey: `VTS:${m.id}`, reason: m.note ?? MOVE_WORDS[m.what as keyof typeof MOVE_WORDS],
+        lines: [{ movementType: m.quantity > 0 ? 'blank_in' : 'blank_out', itemId, storageLocationId: placeId, stockType: 'unrestricted', quantity: Math.abs(m.quantity), ...(rate === undefined ? {} : { rate }) }],
+      }, { fromDocument: true });
+      await ctx.tx.update(vendorToolStockMoves).set({ postedDocId: posted.id }).where(eq(vendorToolStockMoves.id, m.id));
+    }
+  }
+
+  /** What a piece coming into the count is worth: as it left our stock; given back by a step, as it was used; else as those there (none: nothing) */
+  private async rateOf(ctx: Ctx, m: typeof vendorToolStockMoves.$inferSelect, itemId: string, placeId: string): Promise<number | undefined> {
+    if (m.value !== null) return Number(m.value) / m.quantity;
+    if (m.stepId) {
+      const [used] = await ctx.tx.select({ q: sql<string>`coalesce(-sum(${stockMovements.quantity}), 0)`, v: sql<string>`coalesce(-sum(${stockMovements.value}), 0)` }).from(vendorToolStockMoves)
+        .innerJoin(stockMovements, eq(stockMovements.materialDocId, vendorToolStockMoves.postedDocId)).where(and(eq(vendorToolStockMoves.stepId, m.stepId), eq(vendorToolStockMoves.what, 'used')));
+      if (Number(used?.q) > 0) return Number(used.v) / Number(used.q);
+    }
+    const [there] = await ctx.tx.select({ q: sql<string>`coalesce(sum(${stockMovements.quantity}), 0)` }).from(stockMovements).where(and(eq(stockMovements.itemId, itemId), eq(stockMovements.storageLocationId, placeId)));
+    return Number(there?.q) > 0 ? undefined : 0;
+  }
+
+  /** The vendor's own place our blanks of this kind lie in: where they already are, else at the first plant (a vendor's count is one, for every plant) */
+  private async placeOf(ctx: Ctx, supplierId: string, itemId: string): Promise<string> {
+    const [was] = await ctx.tx.select({ id: storageLocations.id }).from(stockMovements).innerJoin(storageLocations, eq(storageLocations.id, stockMovements.storageLocationId))
+      .where(and(eq(stockMovements.itemId, itemId), eq(storageLocations.supplierId, supplierId), eq(storageLocations.status, 1))).orderBy(desc(stockMovements.createdAt)).limit(1);
+    if (was) return was.id;
+    const [plant] = await ctx.tx.select({ id: plants.id }).from(plants).innerJoin(companies, eq(companies.id, plants.companyId)).where(eq(plants.status, 1)).orderBy(asc(companies.code), asc(plants.code)).limit(1);
+    if (!plant) throw new DomainError('No active plant: our blanks at a vendor need one', 422);
+    const [v] = await ctx.tx.select({ id: suppliers.id, code: suppliers.code, name: suppliers.name }).from(suppliers).where(eq(suppliers.id, supplierId)).limit(1);
+    return (await this.org.vendorPlaceOf(ctx, plant.id, v)).id;
   }
 
   // ------------------------------------------------------------------ the count

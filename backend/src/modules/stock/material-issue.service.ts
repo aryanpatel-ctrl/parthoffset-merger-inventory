@@ -122,6 +122,7 @@ export class MaterialIssueService {
     const [person] = await ctx.tx.select({ id: users.id }).from(users).where(eq(users.id, input.issuedTo)).limit(1);
     if (!person) throw new DomainError('The person the goods are issued to was not found', 404);
     if (!Array.isArray(input.lines) || !input.lines.length) throw new DomainError('Add at least one item to issue', 422);
+    await this.mrs.assertOwnPaper(ctx, mr.jobDocId, mr.lines.filter((x) => input.lines?.some((l) => l?.mrLineId === x.id)).map((x) => x.itemId));
     const seen = new Set<string>();
     const lines = [];
     const atStep = await this.usedAtStep(ctx, mr);
@@ -132,6 +133,7 @@ export class MaterialIssueService {
       if (seen.has(line.id)) throw new DomainError(`"${line.itemName}" is on the slip twice: change the quantity there instead`, 422);
       seen.add(line.id);
       if (line.decision !== 'approved') throw new DomainError(`"${line.itemName}" is ${line.decision} on ${mr.number}: only approved lines are issued`, 409);
+      if (line.alternativeOf && !line.substituteOkAt) throw new DomainError(`"${line.itemName}" is used instead of another paper: it is issued once that is signed on ${mr.number} (Inventory › Review)`, 409);
       if (!(typeof l.quantity === 'number' && Number.isFinite(l.quantity) && l.quantity > 0)) throw new DomainError(`"${line.itemName}": the quantity to issue must be more than 0`, 422);
       const units = await unitsOf(ctx);
       units.assertQuantity(l.quantity, units.of(l.uom || line.uom), `"${line.itemName}"`);
@@ -218,7 +220,7 @@ export class MaterialIssueService {
     for (const r of res.rows) {
       const state = r.batch ? (await this.batches.record(ctx, companyId, line.itemId, r.batch))?.state ?? null : null;
       if (unusableWhy(line.itemName, state, onDate)) continue;
-      out.push({ storageLocationId: r.storage_location_id, locationName: r.location_name, batch: r.batch, quantity: Number(r.quantity) });
+      out.push({ storageLocationId: r.storage_location_id, locationName: r.location_name, batch: r.batch, quantity: q3(Number(r.quantity)) });
     }
     const issueLocationId = line.storageLocationId ? null : (await this.storage.of(ctx, { plantId, item: { id: line.itemId, itemType: line.itemType } })).issueLocationId;
     const ordered = issueOrderOf(out, { askedLocationId: line.storageLocationId, askedBatch: line.batch, issueLocationId });
@@ -298,8 +300,11 @@ export class MaterialIssueService {
     return { today, mrs: mrsOut, walk, short };
   }
 
-  /** Issued: every line through MrService.issue, lot by lot, on the issue date; what each lot gave is kept */
-  async issue(ctx: Ctx, id: string, actor?: Principal) {
+  /**
+   * Issued: every line through MrService.issue, lot by lot, on the issue date; what each lot gave is kept. `scanned`
+   * (owner 2027-01-01): by MR line, the pallets the store scanned, in that order: only those are taken
+   */
+  async issue(ctx: Ctx, id: string, actor?: Principal, scanned: Map<string, { storageLocationId: string; batch: string }[]> = new Map()) {
     const mi = await this.locked(ctx, id);
     if (actor) assertCan(actor, POST, { companyId: mi.companyId, plantId: mi.plantId }, `issue ${mi.number}`);
     if (mi.status !== 'draft') throw new DomainError(`${mi.number} is already ${mi.status.replace(/_/g, ' ')}.`, 409);
@@ -311,7 +316,9 @@ export class MaterialIssueService {
     const shorts: { line: (typeof mi.lines)[number]; got: number; message: string }[] = [];
     for (const line of mi.lines) {
       let left = line.quantity;
-      const lots = await this.lotsFor(ctx, mi.companyId, mi.plantId, line, mi.issueDate);
+      const here = await this.lotsFor(ctx, mi.companyId, mi.plantId, line, mi.issueDate);
+      const picks = scanned.get(line.mrLineId);
+      const lots = picks ? picks.flatMap((p) => here.find((l) => l.storageLocationId === p.storageLocationId && l.batch === p.batch) ?? []) : here;
       for (const [n, lot] of lots.entries()) {
         if (left <= 0) break;
         const take = lot.quantity === null ? left : Math.min(left, lot.quantity);

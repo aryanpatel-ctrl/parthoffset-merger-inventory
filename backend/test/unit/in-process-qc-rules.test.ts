@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { decisionWhy, lotStanding, makeUpShare, markPoints, piecesShort, qcFinishWhy, splitWhy, TemplatePoint } from '../../src/modules/manufacturing/domain/in-process-qc-rules';
+import { decisionWhy, lotStanding, makeUpShare, markPoints, readingsOf, piecesShort, qcFinishWhy, splitWhy, TemplatePoint } from '../../src/modules/manufacturing/domain/in-process-qc-rules';
 
 const printing: TemplatePoint[] = [
   { parameter: 'Registration', numeric: false, min: null, max: null, expected: 'Pass', unit: null },
@@ -8,6 +8,22 @@ const printing: TemplatePoint[] = [
 ];
 
 describe('in-process QC rules (PDF pages 12, 25, 32)', () => {
+  test('a point read on several samples (0368): every sample is asked, each within the limits, their average kept with the target and the instrument', () => {
+    const shade: TemplatePoint[] = [{ parameter: 'Delta-E', numeric: true, min: null, max: 2, expected: null, unit: 'dE', target: 1, instrument: 'Spectrophotometer', samples: 3 }];
+    const ok = markPoints(shade, [{ parameter: 'Delta-E', value: '0.8, 1.2 1.6' }]);
+    expect(ok.result).toBe('approved');
+    expect(ok.marks[0]).toMatchObject({ value: '0.8, 1.2, 1.6', pass: true, readings: [0.8, 1.2, 1.6], average: 1.2, target: 1, instrument: 'Spectrophotometer' });
+    // One sample outside: the point fails though the average is inside
+    const bad = markPoints(shade, [{ parameter: 'Delta-E', value: [0.5, 0.5, 2.4] }]);
+    expect([bad.result, bad.marks[0].pass, bad.marks[0].average]).toEqual(['rejected', false, 1.1333]);
+    // Too few or too many readings, or one that is not a number: asked again
+    expect(markPoints(shade, [{ parameter: 'Delta-E', value: '0.8, 1.2' }]).missing).toEqual(['Delta-E (3 readings)']);
+    expect(markPoints(shade, [{ parameter: 'Delta-E', value: '0.8, 1.2, 1, 1' }]).missing).toEqual(['Delta-E (3 readings)']);
+    expect(markPoints(shade, [{ parameter: 'Delta-E', value: '0.8, x, 1' }]).missing).toEqual(['Delta-E (3 readings)']);
+    expect(readingsOf(' 1; 2 ,3 ')).toEqual([1, 2, 3]);
+    expect(readingsOf(4.5)).toEqual([4.5]);
+  });
+
   test('every point passed gives Approved; a number outside its limits is a Fail; an empty point is asked', () => {
     expect(markPoints(printing, [{ parameter: 'Registration', value: 'pass' }, { parameter: 'shade', value: 'Pass' }, { parameter: 'Carton length', value: '200.2' }]).result).toBe('approved');
     const out = markPoints(printing, [{ parameter: 'Registration', value: 'Pass' }, { parameter: 'Shade', value: 'Pass' }, { parameter: 'Carton length', value: 201 }]);

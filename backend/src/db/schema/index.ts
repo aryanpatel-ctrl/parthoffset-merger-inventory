@@ -22,6 +22,8 @@ export * from './dispatch';
 export * from './notifications';
 export * from './data-move';
 export * from './stock-documents';
+export * from './inventory-desk';
+export * from './records';
 export * from './progress';
 export * from './parties';
 export * from './holiday-lists';

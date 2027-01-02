@@ -28,7 +28,8 @@ export interface MrJobChanging { mrNumber: string; mrType: MrType; jobDocId: str
 
 /** Stock about to be issued to an MR's job: its job may refuse (material goes to a released job) */
 /** An issue to a job's MR; mrLineIds: the lines it issues (a job may let only some of them out yet) */
-export interface MrJobIssuing { mrNumber: string; jobDocId: string; mrLineIds?: string[] }
+/** usedAtStep: floor stock a running step used (recorded, it left the store long ago) */
+export interface MrJobIssuing { mrNumber: string; jobDocId: string; mrLineIds?: string[]; usedAtStep?: boolean }
 /** What the job's module says of an issue to it: into the job's work in process (its own lots), or plainly out of the store */
 export interface MrJobIssueWay { intoWip: boolean }
 

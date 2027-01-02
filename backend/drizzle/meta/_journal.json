@@ -2304,6 +2304,139 @@
       "when": 1798450000000,
       "tag": "0359_scrap_by_process",
       "breakpoints": true
+    },
+    {
+      "idx": 360,
+      "version": "7",
+      "when": 1798540000000,
+      "tag": "0360_machine_gsm_range",
+      "breakpoints": true
+    },
+    {
+      "idx": 361,
+      "version": "7",
+      "when": 1798540100000,
+      "tag": "0361_tool_life",
+      "breakpoints": true
+    },
+    {
+      "idx": 362,
+      "version": "7",
+      "when": 1798540200000,
+      "tag": "0362_machine_maintenance",
+      "breakpoints": true
+    },
+    {
+      "idx": 363,
+      "version": "7",
+      "when": 1798540300000,
+      "tag": "0363_slot_setup_minutes",
+      "breakpoints": true
+    },
+    {
+      "idx": 364,
+      "version": "7",
+      "when": 1798540400000,
+      "tag": "0364_run_helpers",
+      "breakpoints": true
+    },
+    {
+      "idx": 365,
+      "version": "7",
+      "when": 1798540500000,
+      "tag": "0365_capa_records",
+      "breakpoints": true
+    },
+    {
+      "idx": 366,
+      "version": "7",
+      "when": 1798540600000,
+      "tag": "0366_scrap_stock",
+      "breakpoints": true
+    },
+    {
+      "idx": 367,
+      "version": "7",
+      "when": 1798540700000,
+      "tag": "0367_job_work_challans_receipts",
+      "breakpoints": true
+    },
+    {
+      "idx": 368,
+      "version": "7",
+      "when": 1798540800000,
+      "tag": "0368_dynamic_qc",
+      "breakpoints": true
+    },
+    {
+      "idx": 369,
+      "version": "7",
+      "when": 1798541800000,
+      "tag": "0369_hold_expiry",
+      "breakpoints": true
+    },
+    {
+      "idx": 370,
+      "version": "7",
+      "when": 1798542800000,
+      "tag": "0370_capa_updated_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 371,
+      "version": "7",
+      "when": 1798629200000,
+      "tag": "0371_reusable_waste",
+      "breakpoints": true
+    },
+    {
+      "idx": 372,
+      "version": "7",
+      "when": 1798632800000,
+      "tag": "0372_reuse_scope",
+      "breakpoints": true
+    },
+    {
+      "idx": 373,
+      "version": "7",
+      "when": 1798719200000,
+      "tag": "0373_inventory_desk",
+      "breakpoints": true
+    },
+    {
+      "idx": 374,
+      "version": "7",
+      "when": 1798805600000,
+      "tag": "0374_inventory_gaps",
+      "breakpoints": true
+    },
+    {
+      "idx": 375,
+      "version": "7",
+      "when": 1798809200000,
+      "tag": "0375_seven_gaps",
+      "breakpoints": true
+    },
+    {
+      "idx": 376,
+      "version": "7",
+      "when": 1798812800000,
+      "tag": "0376_hold_forecast_final_qc",
+      "breakpoints": true
+    },
+    {
+      "idx": 377,
+      "version": "7",
+      "when": 1798816400000,
+      "tag": "0377_samples_handover_instruments",
+      "breakpoints": true
+    },
+    {
+      "idx": 378,
+      "version": "7",
+      "when": 1798816500000,
+      "tag": "0378_hold_stops",
+      "breakpoints": true
     }
   ]
 }

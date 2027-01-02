@@ -19,6 +19,7 @@ export const breakdownRows = (p) => [
   ["Held for MRs", p.heldForMrs, p.docs?.held, "part of on hand; counted again under wanted"],
   ["Free now", p.freeNow, [], "on hand − held"],
   ["On order (POs)", p.onOrder, p.docs?.onOrder, "still to arrive, drafts included"],
+  ...(p.late > 0 ? [["Late POs", p.late, p.docs?.late, "past their delivery date: not counted as coming"]] : []),
   ["In RFQ", p.inRfq, p.docs?.inRfq, "asked, not on a PO yet"],
   ["Requested (MRs to buy)", p.requested, p.docs?.requested, "advance MRs and approved MRs' shortfall still to buy, not in an RFQ / PO yet"],
   ["Wanted by approved MRs", p.wantedByApproved, p.docs?.wanted, "still to issue"],

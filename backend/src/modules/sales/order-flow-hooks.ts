@@ -31,6 +31,9 @@ export interface QuantityChange {
 /** An SOB being cancelled (directly or with its order): what was made from it goes first, or the cancel is refused */
 export interface SobCancelling { sobId: string; sobNumber: string; reason: string }
 
+/** An order put on hold, or resumed */
+export interface OrderHeld { orderId: string; orderNumber: string; on: boolean; reason: string }
+
 type Handler<T> = (ctx: Ctx, event: T) => Promise<void>;
 
 /**
@@ -45,6 +48,15 @@ export class OrderFlowHooks {
   private readonly quantityChanged: Handler<QuantityChange>[] = [];
   private readonly sobChanged: Handler<SobChanged>[] = [];
   private readonly sobCancelling: Handler<SobCancelling>[] = [];
+  private readonly held: Handler<OrderHeld>[] = [];
+
+  onHeld(handler: Handler<OrderHeld>): void {
+    this.held.push(handler);
+  }
+
+  async runHeld(ctx: Ctx, event: OrderHeld): Promise<void> {
+    for (const h of this.held) await h(ctx, event);
+  }
 
   onSobCancelling(handler: Handler<SobCancelling>): void {
     this.sobCancelling.push(handler);

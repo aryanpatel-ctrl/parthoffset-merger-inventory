@@ -107,7 +107,8 @@ export const grnLines = pgTable('grn_lines', {
 }, (t) => [
   unique('grn_lines_tenant_id').on(t.tenantId, t.id),
   uniqueIndex('grn_lines_no').on(t.grnId, t.lineNo),
-  uniqueIndex('grn_lines_po_line').on(t.grnId, t.poLineId),
+  // A delivery counted pallet by pallet has a line a pallet (0373)
+  index('grn_lines_grn_po_line').on(t.grnId, t.poLineId),
   index('grn_lines_po_line_all').on(t.tenantId, t.poLineId),
   check('grn_lines_counted', sql`${t.countedStock} is null or ${t.countedStock} > 0`),
   foreignKey({ name: 'grn_lines_grn_fk', columns: [t.tenantId, t.grnId], foreignColumns: [grns.tenantId, grns.id] }).onDelete('cascade'),
@@ -314,13 +315,15 @@ export const debitNotes = pgTable('debit_notes', {
   disputeReason: text('dispute_reason'),
   disputedAt: timestamp('disputed_at', { withTimezone: true }),
   disputedBy: uuid('disputed_by'),
+  // The supplier's discount on damaged goods kept (the review's keep): closes nothing short, its return goes on without it
+  isDiscount: boolean('is_discount').notNull().default(false),
   // Withdrawn after a dispute: its return is open again for the supplier's decision (the next debit note is a new one)
   cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique('debit_notes_tenant_id').on(t.tenantId, t.id),
-  uniqueIndex('debit_notes_one_per_return').on(t.returnId).where(sql`${t.cancelledAt} is null`),
+  uniqueIndex('debit_notes_one_per_return').on(t.returnId).where(sql`${t.cancelledAt} is null and not ${t.isDiscount}`),
   // The debit note list: newest first
   index('debit_notes_list').on(t.tenantId, t.createdAt),
   foreignKey({ name: 'debit_notes_doc_fk', columns: [t.tenantId, t.id], foreignColumns: [documents.tenantId, documents.id] }),
@@ -339,7 +342,7 @@ export const debitNoteLines = pgTable('debit_note_lines', {
   tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
   debitNoteId: uuid('debit_note_id').notNull(),
   lineNo: integer('line_no').notNull(),
-  // goods / charges
+  // goods / charges / discount (damaged goods kept: quantity kept, the discount its amount)
   kind: text('kind').notNull().default('goods'),
   // A charges line's words
   description: text('description'),
@@ -363,7 +366,7 @@ export const debitNoteLines = pgTable('debit_note_lines', {
   amount: numeric('amount', { precision: 18, scale: 2 }).notNull(),
 }, (t) => [
   uniqueIndex('debit_note_lines_no').on(t.debitNoteId, t.lineNo),
-  check('debit_note_lines_kind', sql`(${t.kind} = 'goods' and ${t.returnLineId} is not null and ${t.poLineId} is not null and ${t.itemId} is not null and ${t.uom} is not null)
+  check('debit_note_lines_kind', sql`(${t.kind} in ('goods', 'discount') and ${t.returnLineId} is not null and ${t.poLineId} is not null and ${t.itemId} is not null and ${t.uom} is not null)
     or (${t.kind} = 'charges' and ${t.returnLineId} is null and ${t.poLineId} is null and ${t.itemId} is null and ${t.description} is not null)`),
   foreignKey({ name: 'debit_note_lines_note_fk', columns: [t.tenantId, t.debitNoteId], foreignColumns: [debitNotes.tenantId, debitNotes.id] }),
   foreignKey({ name: 'debit_note_lines_return_line_fk', columns: [t.tenantId, t.returnLineId], foreignColumns: [purchaseReturnLines.tenantId, purchaseReturnLines.id] }),

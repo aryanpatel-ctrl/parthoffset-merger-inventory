@@ -230,6 +230,7 @@ describe('an ArtWork', () => {
 
   test('a change after the lock (Rev3 §01 step 05, §10): a change request holds the order and stops the job; approved, the design goes back for its new version, verified on it the hold comes off; rejected, the locked version stays', async () => {
     const aws = () => app.get(ArtworkService);
+    await inT((ctx) => app.get(SettingsService).set(ctx, ARTWORK_LOCK_REQUIRED, true));
     const ordersOf = () => app.get(OrdersService);
     const o = await order();
     await inT((ctx) => aws().update(ctx, o.aw, { nvz: ['Batch No'] }));
@@ -284,6 +285,25 @@ describe('an ArtWork', () => {
     expect([kept.status, !!kept.lockedAt]).toEqual(['approved', true]);
     expect((await inT((ctx) => ordersOf().get(ctx, b.order.id))).holdReason).toBe('Client asked to wait for the price');
     expect((await http().get(`/compat/admin/art-work/${legacyId(b.aw)}/changes`).set(as('planner')).expect(200)).body.data[0]).toMatchObject({ status: 'rejected', decisionNote: 'Spelling is right as approved' });
+    await inT((ctx) => app.get(SettingsService).set(ctx, ARTWORK_LOCK_REQUIRED, false));
+  });
+
+  test('a change where no lock is asked (owner 2027-01-01): an approved ArtWork is enough; verified once its new version is approved', async () => {
+    const aws = () => app.get(ArtworkService);
+    await inT((ctx) => app.get(SettingsService).set(ctx, ARTWORK_LOCK_REQUIRED, false));
+    const o = await order();
+    await inT((ctx) => aws().update(ctx, o.aw, { nvz: ['Batch No'] }));
+    const number = (await inT((ctx) => aws().get(ctx, o.aw))).number;
+    const raise = () => inT((ctx) => aws().raiseChange(ctx, o.aw, { cause: 'client', reason: 'Client sent a new barcode' }));
+    expect(await refusal(raise())).toBe(`${number} is not approved yet: change it the usual way (send a new version)`);
+    await inT((ctx) => aws().approveInternal(ctx, o.aw, { imageUrl: 'https://files.example/n1.png' }));
+    expect((await raise())[0]).toMatchObject({ status: 'raised', fromRevision: 'R01', heldOrder: true });
+    await inT((ctx) => aws().decideChange(ctx, o.aw, { decision: 'approved' }));
+    const verify = () => inT((ctx) => aws().verifyChange(ctx, o.aw, { disposition: 'Nothing printed yet' }));
+    expect(await refusal(verify())).toBe(`${number} / CR1: approve ${number}'s new version first (it is R01; the change was from R01)`);
+    await inT((ctx) => aws().approveInternal(ctx, o.aw, { imageUrl: 'https://files.example/n2.png' }));
+    expect((await verify())[0]).toMatchObject({ status: 'verified', toRevision: 'R02' });
+    expect((await inT((ctx) => app.get(OrdersService).get(ctx, o.order.id))).heldAt).toBeNull();
   });
 
   test('the client\'s approval page carries the Foil type names: it needs no signed-in call', async () => {

@@ -46,7 +46,7 @@ export interface PlatformPoLine {
   deliveryDate?: string | null;
 }
 
-export interface LineItem { itemType: string; code: string; hsnCode?: string | null }
+export interface LineItem { itemType: string; code: string; hsnCode?: string | null; /** A paper's quality, GSM and size */ specification?: string | null }
 
 /** A PO line as the current app's items[]: quantities in the line's unit; received / closed short too */
 export const oldPoLine = (l: PlatformPoLine, item: LineItem | undefined, isInterState: boolean) => {
@@ -61,7 +61,7 @@ export const oldPoLine = (l: PlatformPoLine, item: LineItem | undefined, isInter
     _id: l.id, id: l.id, lineNo: l.lineNo, itemType,
     // The current app's lines point at their Paper / InkAndChemical master; the platform's one item master for every type
     item: l.itemId, itemModel: itemType === 'paper' ? 'Paper' : itemType === 'ink' ? 'InkAndChemical' : null, itemCode: item?.code ?? null, itemName: l.itemName,
-    specification: null, hsnCode: l.hsnCode ?? item?.hsnCode ?? null, quantity: l.quantity, unit: l.uom, rate: l.rate, rateLocked: l.rateLocked, gstPercent: l.gstPercent, discountPercent: l.discountPercent,
+    specification: item?.specification || null, hsnCode: l.hsnCode ?? item?.hsnCode ?? null, quantity: l.quantity, unit: l.uom, rate: l.rate, rateLocked: l.rateLocked, gstPercent: l.gstPercent, discountPercent: l.discountPercent,
     taxableAmount: l.taxableAmount, cgstAmount: isInterState ? 0 : half, sgstAmount: isInterState ? 0 : round2(l.gstAmount - half), igstAmount: isInterState ? l.gstAmount : 0, amount: l.amount,
     conversionFactor: round(factor, 6), stockUom: l.stockUom,
     // A line ordered from a quote can't order more than it was made with (PoService.update)

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Helmet } from "react-helmet";
+import { ExpectedField } from "../components/Expected";
 import { useNavigate, useParams } from "react-router-dom";
 import { Box, Checkbox, Flex, FormControl, HStack, Link, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay, Select, SimpleGrid, Skeleton, Tag, Text, Tooltip } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
@@ -17,13 +18,14 @@ import { StatusBadge } from "../../../shared/list/StatusParts";
 import { floorStateColour, PRIORITY_WORDS, WO_TABS } from "../woWords";
 import JobWorkDialog from "../components/JobWorkDialog";
 import JobWorkerOptions from "../components/JobWorkerOptions";
+import { dayIn } from "../../../utils/companyTime";
 
 const btn = { height: "1.5rem", fontSize: "0.75rem" };
 const idOf = (x) => x?._id ?? x?.id;
 const JWO_WORDS = { draft: "Draft", sent: "Challan sent", closed: "Closed" };
 const addDays = (d, k) => { const x = new Date(`${d}T00:00:00Z`); x.setUTCDate(x.getUTCDate() + k); return x.toISOString().slice(0, 10); };
 const n = (v) => Number(v || 0).toLocaleString("en-IN", { maximumFractionDigits: 3 });
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => dayIn();
 const FIRST_SHEET = { waiting: "First sheet: waiting for QC", approved: "First sheet: passed QC", rejected: "First sheet: failed QC" };
 // A click on one of these inside a card is its own; anywhere else on the card opens the operation
 const OWN_CLICK = "button, select, input, a, label, [role='menuitem']";
@@ -84,12 +86,17 @@ export default function ShopFloorBoard() {
   const may = hasPermission("jobcardgenerate_update");
   const formOf = (op) => {
     const f = form[op.seq] || {};
+    // Offered first: a shift still running today; after the last one has ended, tomorrow's first (a past shift is refused)
+    const shifts = plan?.shifts || [];
+    const now = new Date().toTimeString().slice(0, 5);
+    const open = shifts.find((s) => String(s.endsAt).slice(0, 5) <= String(s.startsAt).slice(0, 5) || String(s.endsAt).slice(0, 5) > now);
+    const date = f.date || (open || !shifts.length ? today() : addDays(today(), 1));
     return {
       mode: f.mode || op.modes[0],
-      machineId: f.machineId ?? (idOf(op.machines.find((m) => m.minutes && !m.why) ?? op.machines.find((m) => m.minutes)) || ""),
+      machineId: f.machineId ?? (idOf(op.machines.find((m) => m.minutes && !m.why) ?? op.machines.find((m) => m.minutes) ?? op.machines[0]) || ""),
       jobWorkerId: f.jobWorkerId ?? (idOf(op.jobWorkers.find((m) => m.does)) || ""),
-      date: f.date || today(),
-      shiftId: f.shiftId ?? (idOf(plan?.shifts?.[0]) || ""),
+      date,
+      shiftId: f.shiftId ?? (idOf((date === today() && open) || shifts[0]) || ""),
       sendDate: f.sendDate || today(),
       returnDate: f.returnDate || addDays(today(), 2),
     };
@@ -161,7 +168,8 @@ export default function ShopFloorBoard() {
     const f = formOf(op);
     const board = days[f.date];
     if (f.mode !== "machine" || !board) return [];
-    return board.machines.find((m) => idOf(m) === f.machineId)?.slots || [];
+    // Only what still holds the machine's time: a finished one no longer does (the day's board sends those too, for By machine)
+    return (board.machines.find((m) => idOf(m) === f.machineId)?.slots || []).filter((s) => !s.done);
   };
 
   const ops = plan.operations;
@@ -243,6 +251,9 @@ export default function ShopFloorBoard() {
                         Open job work while one is open; in house: Open operation */}
                     {op.released && op.slot.mode === "outside" && (c.jobWork || []).some((j) => !["closed", "cancelled"].includes(j.status))
                       ? <CustomButton designType={3} onClick={() => navigate(`/admin/manufacturing/job-work/view/${idOf(c.jobWork.filter((j) => !["closed", "cancelled"].includes(j.status)).at(-1))}`)} style={btn} data-testid={`sf-open-jwo-${op.seq}`}>Open job work</CustomButton>
+                      // Its job work came back and is closed: the operation's page is next (Finish, or another order for what is left)
+                      : op.released && op.slot.mode === "outside" && !c.finishedAt && (c.jobWork || []).some((j) => j.status === "closed")
+                        ? <CustomButton onClick={() => openOp(op)} style={btn} data-testid={`sb-open-${op.seq}`}>Open operation</CustomButton>
                       : op.released && op.slot.mode === "outside" && !c.finishedAt
                         ? (
                           <Tooltip label={!mayJw ? "You do not have the right to make job work" : ""} isDisabled={mayJw} shouldWrapChildren hasArrow>
@@ -297,6 +308,7 @@ export default function ShopFloorBoard() {
             <FormControl><CustomFormLabel>Priority</CustomFormLabel><CustomInput value={PRIORITY_WORDS[plan.priority] || plan.priority} isReadOnly /></FormControl>
             <FormControl gridColumn={{ lg: "span 2" }}><CustomFormLabel>Customer</CustomFormLabel><CustomInput value={floor.wo?.clientName || "-"} isReadOnly /></FormControl>
             <FormControl><CustomFormLabel>Placed</CustomFormLabel><CustomInput value={`${plan.placed} of ${ops.length}`} isReadOnly data-testid="sb-placed" /></FormControl>
+            <ExpectedField forecast={floor.forecast} gridColumn={{ lg: "span 3" }} />
             <FormControl gridColumn={{ lg: "span 2" }}><CustomFormLabel>Ends</CustomFormLabel>
               <CustomInput value={ends ? `${formatDate(ends)}${!ops.every((o) => o.slot) ? " so far" : late ? ", after the due day" : ""}` : "-"} isReadOnly color={late ? "red.600" : undefined} data-testid="sb-ends" /></FormControl>
             <FormControl><CustomFormLabel>Operations done</CustomFormLabel><CustomInput value={`${done} of ${ops.length}`} isReadOnly data-testid="sf-done" /></FormControl>
@@ -361,7 +373,7 @@ export default function ShopFloorBoard() {
 /** When a placed operation runs: its day and shift (and the machine's time), or the days it is away at the job worker */
 function whenOf(slot) {
   if (slot.mode === "outside") return `Sent ${formatDate(slot.sendDate)}, back ${formatDate(slot.returnDate)}`;
-  return [formatDate(slot.date), slot.shiftName, slot.mode === "machine" && slot.time, slot.minutes && `(${slot.minutes} min)`].filter(Boolean).join(" ");
+  return [formatDate(slot.date), slot.shiftName, slot.mode === "machine" && slot.time, slot.minutes && (slot.runMinutes !== null && slot.runMinutes !== undefined ? `(${slot.minutes} min: ${slot.setupMinutes} setup + ${slot.runMinutes} run)` : `(${slot.minutes} min)`)].filter(Boolean).join(" ");
 }
 
 /**
@@ -408,7 +420,7 @@ function PlaceDialog({ op, f, shifts, setF, thatDay, why, busy, others, forAll, 
               <FormControl><CustomFormLabel>Machine</CustomFormLabel>
                 {f.mode === "machine" ? (
                   <Select size="sm" value={f.machineId} onChange={(e) => setF({ machineId: e.target.value })} aria-label="Machine">
-                    {op.machines.map((m) => <option key={idOf(m)} value={idOf(m)}>{m.name}{m.minutes ? ` · ${m.minutes} min` : " · no speed"}{m.minutes && / is down /.test(m.why ?? "") ? " · down" : ""}</option>)}
+                    {op.machines.map((m) => <option key={idOf(m)} value={idOf(m)} title={m.why || undefined}>{m.name}{m.minutes ? ` · ${m.minutes} min` : " · no speed"}{m.minutes && m.why ? (/ is down /.test(m.why) ? " · down" : " · cannot run this job") : ""}</option>)}
                   </Select>
                 ) : <CustomInput value="By hand (no machine does it)" isReadOnly />}</FormControl>
               <SimpleGrid columns={2} spacing={2}>

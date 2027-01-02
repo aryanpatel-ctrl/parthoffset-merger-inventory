@@ -170,7 +170,9 @@ describe('who may call each route', () => {
     const compat = ["RightInService() /compat/admin/job-sheet-preparation Post('send-to-process-approval/:id')",
       // A document's trail on its display page (2026-11-08): its type's read rights, as /admin/documents/:id/flow and /changes
       "RightInService() /compat/admin/documents Get(':id/trail')",
-      "RightInService() /compat/admin/documents Get(':id/timeline')", "RightInService() /compat/admin/documents Post(':id/comments')", "RightInService() /compat/admin/documents Delete(':id/comments/:commentId')"];
+      "RightInService() /compat/admin/documents Get(':id/timeline')", "RightInService() /compat/admin/documents Post(':id/comments')", "RightInService() /compat/admin/documents Delete(':id/comments/:commentId')",
+      // Barcode scanning (2026-12-31): each match by its own read right (ScanService.resolve); a picture reads nothing
+      "RightInService() /compat/admin/scan Get()", "RightInService() /compat/admin/scan Post('pictures')"];
     // Phase S2: an MR's, RFQ's or PO's files through the current screens' paths: the document's own rights (FilesService)
     const attachments = ["Get(':docType/:id')", "Post(':docType/:id')", "Get(':docType/:id/:attachmentId/download')", "Delete(':docType/:id/:attachmentId')"].map((r) => `RightInService() /compat/admin/inventory/attachments ${r}`);
     expect(byMarker('RightInService')).toEqual([...steps, ...options, ...tools, ...documents, ...compat, ...attachments, "RightInService() /compat/admin Post('custom-api/existingField')",

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { countWhy, fanOut, FanStep, leftAfter, openingOf, perUnit, setupTakes, splitByUps, wastedIn, workedSeconds } from '../../src/modules/manufacturing/domain/sheet-flow-rules';
+import { countWhy, fanOut, FanStep, leftAfter, openingOf, perUnit, setupTakes, splitByUps, unionSeconds, wastedIn, workedSeconds } from '../../src/modules/manufacturing/domain/sheet-flow-rules';
 
 /** The shop floor's sheet flow (owner 2026-12-28) */
 const S = 'sheets'; const P = 'pcs';
@@ -58,4 +58,11 @@ test('worked time is without the pauses that fall in it', () => {
   expect(workedSeconds([{ from: at(0), to: at(30) }], [{ from: at(10), to: at(15) }, { from: at(40), to: at(50) }], at(59))).toEqual({ worked: 1500, paused: 300 });
   // Still running, and paused now
   expect(workedSeconds([{ from: at(0), to: null }], [{ from: at(20), to: null }], at(30))).toEqual({ worked: 1200, paused: 600 });
+});
+
+describe('the time a machine was there for (owner 2027-01-01)', () => {
+  test('spans that overlap count once, one inside another adds nothing, an empty one is left out', () => {
+    expect(unionSeconds([])).toBe(0);
+    expect(unionSeconds([[5000, 9000], [0, 6000], [1000, 2000], [20000, 21000], [30000, 30000]])).toBe(10);
+  });
 });

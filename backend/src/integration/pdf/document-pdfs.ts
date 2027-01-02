@@ -40,7 +40,7 @@ export interface PoPdfData {
   /** The plant the goods go to (its name and address); none: the letterhead's */
   deliverTo?: { name: string; address: string | null } | null;
   /** inStock: what it comes to in the unit it is stocked in, for a line bought in another ("= 3,000 Sheets") */
-  lines: { itemName: string; hsnCode: string | null; quantity: number; uom: string; rate: number; gstPercent: number; taxableAmount: number; inStock?: string | null }[];
+  lines: { itemName: string; hsnCode: string | null; quantity: number; uom: string; rate: number; gstPercent: number; taxableAmount: number; specification?: string | null; inStock?: string | null }[];
   subtotal: number; discountAmount: number; taxableAmount: number; cgstAmount: number; sgstAmount: number; igstAmount: number; isInterState: boolean;
   freightCharges: number; packingCharges: number; otherCharges: number; totalAmount: number; remarks: string | null;
   onHold: boolean; cancelled: boolean;
@@ -73,7 +73,7 @@ export const poPdf = async (d: PoPdfData): Promise<Buffer> => {
   w.table([
     { key: '#', w: 20 }, { key: 'Item', w: 190 }, { key: 'HSN', w: 46 }, { key: 'Qty', w: 50, align: 'right' }, { key: 'Unit', w: 38 },
     { key: 'Rate', w: 56, align: 'right' }, { key: 'GST %', w: 34, align: 'right' }, { key: 'Amount', w: w.width - 434, align: 'right' },
-  ], d.lines.map((l, i) => ({ cells: [String(i + 1), l.itemName, l.hsnCode || '-', qty(l.quantity), l.uom, plain(l.rate), String(l.gstPercent), plain(l.taxableAmount)], sub: l.inStock || undefined })));
+  ], d.lines.map((l, i) => ({ cells: [String(i + 1), l.itemName, l.hsnCode || '-', qty(l.quantity), l.uom, plain(l.rate), String(l.gstPercent), plain(l.taxableAmount)], sub: [l.specification, l.inStock].filter(Boolean).join(' · ') || undefined })));
   w.totals([
     ['Subtotal', d.subtotal],
     ...(d.discountAmount > 0 ? [['Discount', -d.discountAmount] as [string, number]] : []),

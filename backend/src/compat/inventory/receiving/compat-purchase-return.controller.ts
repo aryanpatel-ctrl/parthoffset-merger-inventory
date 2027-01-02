@@ -105,7 +105,7 @@ export class CompatPurchaseReturnController {
     return { prId, pr, lineOf, stock };
   }
 
-  /** The current screens' review: { note, lines: [{ lineId, keep, retest, scrap }] } in the line's unit, or { note, returnAll: true } */
+  /** The current screens' review: { note, lines: [{ lineId, keep, retest, scrap, discount (rupees off what is kept) }] } in the line's unit, or { note, returnAll: true } */
   @Post(':id/review')
   @HttpCode(200)
   @RequirePermission(RESOLVE)
@@ -115,13 +115,13 @@ export class CompatPurchaseReturnController {
       const { prId, lineOf, stock } = await this.target(ctx, id);
       const lines = (Array.isArray(body?.lines) ? body.lines as Body[] : []).map((b) => {
         const l = lineOf(b.lineId);
-        return { lineId: l.id, keep: stock(l, b.keep), retest: stock(l, b.retest), scrap: stock(l, b.scrap) };
+        return { lineId: l.id, keep: stock(l, b.keep), retest: stock(l, b.retest), scrap: stock(l, b.scrap), discount: num(b.discount) };
       });
       const returnAll = body?.returnAll === true;
-      const { purchaseReturn } = await this.returns.review(ctx, who, prId, { lines, note: text(body?.note), returnAll });
+      const { purchaseReturn, discountNote } = await this.returns.review(ctx, who, prId, { lines, note: text(body?.note), returnAll });
       const old = mongoIds((await this.reader.pr(ctx, prId, purchaseReturn)).old);
       if (returnAll) return oldOk('Reviewed: everything goes back to the supplier', old);
-      return oldOk(purchaseReturn.status === 'closed' ? 'Reviewed: nothing is left to return, the return is closed' : 'Reviewed', old);
+      return oldOk(`${purchaseReturn.status === 'closed' ? 'Reviewed: nothing is left to return, the return is closed' : 'Reviewed'}${discountNote ? `. Discount on ${discountNote.number}` : ''}`, old);
     });
   }
 

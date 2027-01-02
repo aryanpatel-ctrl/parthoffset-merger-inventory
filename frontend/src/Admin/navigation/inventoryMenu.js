@@ -13,6 +13,7 @@
 import {
   FiAlertTriangle, FiBox, FiCheckCircle, FiCheckSquare, FiClock, FiCornerDownLeft, FiCreditCard,
   FiEdit3, FiFileText, FiLayers, FiLogIn, FiMail, FiShield, FiRepeat, FiShoppingCart, FiArchive, FiColumns, FiGitBranch,
+  FiLock,
 } from "react-icons/fi";
 import { BiPackage, BiSolidObjectsHorizontalLeft } from "react-icons/bi";
 import { routeForLink } from "../routesRegistry";
@@ -65,6 +66,8 @@ export const INVENTORY_SECTIONS = [
       { link: "/inventory/stock-projected-qty", name: "Stock Projected Qty", icon: FiLayers },
       { link: "/inventory/stock-aging", name: "Stock Aging", icon: FiClock },
       { link: "/inventory/batch-trace", name: "Batch Trace", icon: FiGitBranch },
+      // Stock held for jobs, with the last day of each hold (0369)
+      { link: "/inventory/stock-reservations", name: "Stock Reservations", icon: FiLock },
       // Owner 2026-12-21 (plan.txt step 25): material lots found bad, held wherever they are
       { link: "/inventory/quality-hold", name: "Quality Holds", icon: FiAlertTriangle },
       { link: "/inventory/quarantine", name: "Quarantine", icon: FiAlertTriangle },

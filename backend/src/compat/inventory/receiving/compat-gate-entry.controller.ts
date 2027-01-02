@@ -5,7 +5,7 @@ import { assertCan, Principal } from '../../../core/authz/authz';
 import { DomainError } from '../../../core/domain-error';
 import type { Ctx } from '../../../db/db.service';
 import { DbService } from '../../../db/db.service';
-import { gateEntries, purchaseOrders, suppliers } from '../../../db/schema';
+import { gateEntries, items, poLines, purchaseOrders, suppliers } from '../../../db/schema';
 import { Auth, RequirePermission } from '../../../modules/auth/auth.guard';
 import { GateEntryInput, GateEntryService, GateLineInput } from '../../../modules/receiving/gate-entry.service';
 import { PoService } from '../../../modules/purchasing/po.service';
@@ -13,7 +13,9 @@ import { scopeOfAny } from '../../../core/authz/data-scope';
 import { CompatController, CompatError, oldOk, OldStatus } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
 import { oldPoStatus } from '../po/old-po';
-import { mergedPo, oldGrnStatus } from './old-receiving';
+import { countedInSheets, mergedPo, oldGrnStatus } from './old-receiving';
+import { eq, inArray } from 'drizzle-orm';
+import { roundTo } from '../../../common/numbers';
 import { dayOf, defaultOrg, idIn, L, pageOf, people, person, read, refId, run, supplierRefs } from '../shared';
 
 const READ = 'grn_read';
@@ -50,6 +52,14 @@ export class CompatGateEntryController {
   private async old(ctx: Ctx, e: Entry) {
     const [who, refs] = await Promise.all([people(ctx, [e.createdBy, e.returnedBy]), supplierRefs(ctx, [e.supplierId])]);
     const s = e.supplierId ? refs.get(e.supplierId) : null;
+    // Paper bought by weight: its challan in sheets, as it is counted (Kg is said on the RFQ and the PO only)
+    const poLineIds = e.lines.map((l) => l.poLineId).filter((x): x is string => !!x);
+    const bought = new Map(poLineIds.length ? (await ctx.tx.select({ id: poLines.id, uom: poLines.uom, factor: poLines.factor, stockUom: items.stockUom }).from(poLines)
+      .innerJoin(items, eq(items.id, poLines.itemId)).where(inArray(poLines.id, poLineIds))).map((r) => [r.id, r]) : []);
+    const saidIn = (l: Entry['lines'][number]) => {
+      const pl = bought.get(l.poLineId ?? '');
+      return pl && countedInSheets(pl.stockUom, pl.uom) ? { unit: pl.stockUom, challanQty: Math.round(l.challanQuantity * Number(pl.factor)) } : { unit: l.uom, challanQty: l.challanQuantity };
+    };
     return {
       _id: L(e.id), id: L(e.id), gateEntryNumber: e.number, entryStatus: e.status, unordered: e.unordered,
       supplier: s ? { _id: s._id, supplierName: s.supplierName } : null, supplierName: e.supplierName, supplierSnapshot: e.supplierSnapshot,
@@ -58,7 +68,7 @@ export class CompatGateEntryController {
       purchaseOrders: e.poIds.map((pid, i) => ({ _id: L(pid), poNumber: e.poNumbers[i] ?? null })),
       gateInAt: e.gateInAt, vehicleNumber: e.vehicleNo, driverName: e.driverName, driverPhone: e.driverPhone, transporterName: e.transporterName, lrNumber: e.lrNo,
       challanNumber: e.challanNo, challanDate: e.challanDate, supplierInvoiceNo: e.supplierInvoiceNo, supplierInvoiceDate: e.supplierInvoiceDate, numberOfPackages: e.packages,
-      items: e.lines.map((l) => ({ _id: L(l.id), poItemId: l.poLineId ? L(l.poLineId) : null, itemName: l.itemName, unit: l.uom, challanQty: l.challanQuantity })),
+      items: e.lines.map((l) => ({ _id: L(l.id), poItemId: l.poLineId ? L(l.poLineId) : null, itemName: l.itemName, ...saidIn(l) })),
       grn: e.grnId ? { _id: L(e.grnId), grnNumber: e.grnNumber, grnStatus: e.grnStatus ? oldGrnStatus(e.grnStatus) : null } : null,
       returnReason: e.returnReason, returnedAt: e.returnedAt, returnedBy: person(who, e.returnedBy), remarks: e.remarks, status: 1, stranded: e.stranded,
       createdBy: person(who, e.createdBy), createdAt: e.createdAt, updatedAt: e.updatedAt, __v: versionOf(e.updatedAt),
@@ -92,7 +102,9 @@ export class CompatGateEntryController {
     return items.map((l, i) => {
       const pl = poLineOf(po, l?.poItemId);
       if (refId(l?.poItemId) && po && !pl) throw new CompatError(400, `Line ${i + 1} is not a line of ${po.label}`);
-      return { poLineId: pl?.id ?? null, itemName: text(l?.itemName) ?? null, uom: text(l?.unit) ?? null, challanQuantity: Number(l?.challanQty) || 0 };
+      const said = Number(l?.challanQty) || 0;
+      const sheets = pl && countedInSheets(pl.stockUom, pl.uom) && text(l?.unit) === pl.stockUom;
+      return { poLineId: pl?.id ?? null, itemName: text(l?.itemName) ?? null, uom: text(l?.unit) ?? null, challanQuantity: sheets ? roundTo(said / pl.factor, 3) : said };
     });
   }
 

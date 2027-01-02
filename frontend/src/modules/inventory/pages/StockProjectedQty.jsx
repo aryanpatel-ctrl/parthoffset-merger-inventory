@@ -52,10 +52,11 @@ export default function StockProjectedQty() {
         <ErpCard p={0}>
           {!rows ? <Skeleton h="200px" /> : (
             <ErpGrid testId="projected-rows" rows={rows} rowKey={(r) => r._id ?? r.itemId} empty="No item of this type has stock or is on order" columns={[
-              { key: "itemCode", label: "Item Code" }, { key: "itemName", label: "Item Name" }, { key: "stockUom", label: "UOM" },
+              { key: "itemCode", label: "Item Code" }, { key: "itemName", label: "Item Name", render: (r) => <>{r.itemName}{r.specification && <Text fontSize="xs" color="fg.subtle">{r.specification}</Text>}</> }, { key: "stockUom", label: "UOM" },
               { key: "actualQty", label: "Actual Qty", isNumeric: true, render: (r) => formatNumber(r.actualQty) },
               { key: "reservedQty", label: "Reserved Qty", isNumeric: true, render: (r) => formatNumber(r.reservedQty) },
               { key: "orderedQty", label: "Ordered Qty", isNumeric: true, render: (r) => formatNumber(r.orderedQty) },
+              { key: "lateQty", label: "Late Qty", isNumeric: true, render: (r) => <span style={{ color: r.lateQty > 0 ? "#C53030" : undefined }}>{formatNumber(r.lateQty)}</span> },
               { key: "requestedQty", label: "Requested Qty", isNumeric: true, render: (r) => formatNumber(r.requestedQty) },
               { key: "wantedQty", label: "Reserved for Production", isNumeric: true, render: (r) => formatNumber(r.wantedQty) },
               { key: "projectedQty", label: "Projected Qty", isNumeric: true, render: (r) => <Text as="span" fontWeight="semibold" color={r.projectedQty < 0 ? "indicator.red.fg" : undefined}>{formatNumber(r.projectedQty)}</Text> },

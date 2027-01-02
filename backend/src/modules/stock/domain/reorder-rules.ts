@@ -59,6 +59,8 @@ export interface StockProjection {
   freeNow: number;
   /** Still to arrive on open POs (drafts included): ordered − received − closed short */
   onOrder: number;
+  /** On POs past their delivery date and not at the gate: shown, not counted as coming until the PO has a new date */
+  late: number;
   /** Asked in open RFQs (not on a PO yet) */
   inRfq: number;
   /** What MRs will still buy (ERPNext "indented"): advance and re-order MRs, and approved job MR lines short of stock */
@@ -73,7 +75,7 @@ export interface StockProjection {
 export const projectedOf = (f: Omit<StockProjection, 'projected' | 'freeNow'>): StockProjection => {
   const r = (v: number) => roundTo(v, 3);
   return {
-    onHand: r(f.onHand), heldForMrs: r(f.heldForMrs), freeNow: r(f.onHand - f.heldForMrs), onOrder: r(f.onOrder), inRfq: r(f.inRfq), requested: r(f.requested),
+    onHand: r(f.onHand), heldForMrs: r(f.heldForMrs), freeNow: r(f.onHand - f.heldForMrs), onOrder: r(f.onOrder), late: r(f.late), inRfq: r(f.inRfq), requested: r(f.requested),
     wanted: r(f.wanted), waiting: r(f.waiting), projected: r(f.onHand + f.onOrder + f.inRfq + f.requested - f.wanted),
   };
 };

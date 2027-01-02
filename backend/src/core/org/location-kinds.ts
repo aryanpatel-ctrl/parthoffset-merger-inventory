@@ -28,4 +28,6 @@ export const LOCATION_KIND_LIST = Object.keys(LOCATION_KINDS) as LocationKind[];
 
 /** The manufacturing places: only manufacturing documents post there */
 export const MANUFACTURING_KINDS: readonly LocationKind[] = ['wip', 'fg', 'vendor', 'dispatch', 'tooling'];
+/** In transit: only a transfer that was sent posts there (0375), so what is on its way is always one transfer's */
+export const TRANSIT: LocationKind = 'transit';
 export const isManufacturingPlace = (kind: string) => (MANUFACTURING_KINDS as readonly string[]).includes(kind);

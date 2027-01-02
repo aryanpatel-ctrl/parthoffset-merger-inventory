@@ -21,6 +21,7 @@ import { ArtworkFileHooks } from '../modules/artwork/artwork-file-hooks';
 import { RfqReminderService } from './messaging/rfq-reminders.service';
 import { DocumentPdfService } from './pdf/document-pdf.service';
 import { PoViewLinkService } from './po-view-links.service';
+import { ApprovalRemindersService } from './scheduler/approval-reminders.service';
 import { SchedulerService } from './scheduler/scheduler.service';
 import { WhatsAppWebhookController } from './whatsapp/whatsapp-webhook.controller';
 import { WhatsAppWebhookService } from './whatsapp/whatsapp-webhook.service';
@@ -44,7 +45,7 @@ import { whatsAppWebTransportFor } from './whatsapp/web/whatsapp-web.transport';
     { provide: FILE_STORE, inject: [ENV], useFactory: (env: Env) => fileStoreFor(env) },
     // Upload routes read at most FILE_MAX_MB (+1 byte) of a file: a route sets only its file count
     { provide: MULTER_MODULE_OPTIONS, inject: [ENV], useFactory: (env: Env) => uploadOptions(env) },
-    CompanyProfileService, OutboundService, NotificationPlanner, PoViewLinkService, DocumentPdfService, PoResendService, RfqReminderService, SchedulerService, FilesService,
+    CompanyProfileService, OutboundService, NotificationPlanner, PoViewLinkService, DocumentPdfService, PoResendService, RfqReminderService, ApprovalRemindersService, SchedulerService, FilesService,
     WhatsAppWebhookService,
   ],
   // FilesService and PoResendService: also for the compatibility layer (src/compat: the current screens' attachments and "send again")

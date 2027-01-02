@@ -12,7 +12,7 @@ import { ProcurementHooks } from './procurement-hooks';
 
 /** The documents behind a figure: an MR, RFQ or PO and its part of it */
 export interface DocShare { docId: string; number: string; qty: number }
-export type ProjectionDocs = Record<'held' | 'onOrder' | 'inRfq' | 'requested' | 'wanted' | 'waiting', DocShare[]>;
+export type ProjectionDocs = Record<'held' | 'onOrder' | 'late' | 'inRfq' | 'requested' | 'wanted' | 'waiting', DocShare[]>;
 export type ItemProjection = StockProjection & { docs: ProjectionDocs; openReorderMrs: { docId: string; number: string }[] };
 
 const EPS = 1e-9;
@@ -23,6 +23,7 @@ const EPS = 1e-9;
  * figure. Used by the low-stock list, the MR page and the review (frozen with the decision).
  *   onHand / heldForMrs / freeNow   usable stock of the company's plants, what approved job MR lines reserve of it
  *   onOrder                         open PO lines (drafts included): ordered − received − closed short
+ *   late                            what of them is past its delivery date and not at the gate: shown, not counted as coming
  *   inRfq                           open RFQ lines
  *   requested                       what MRs will still buy: advance and re-order MR lines (drafts, waiting, approved:
  *                                   as asked − re-order cover − ordered − in their RFQs), and the approved job MR
@@ -51,8 +52,8 @@ export class ProjectedStockService {
     const out = new Map<string, ItemProjection>();
     if (!ids.length) return out;
     const plantIds = (await ctx.tx.select({ id: plants.id }).from(plants).where(eq(plants.companyId, companyId))).map((p) => p.id);
-    const sums = new Map(ids.map((id) => [id, { onHand: 0, heldForMrs: 0, onOrder: 0, inRfq: 0, requested: 0, wanted: 0, waiting: 0 }]));
-    const docs = new Map(ids.map((id) => [id, { held: [], onOrder: [], inRfq: [], requested: [], wanted: [], waiting: [] } as ProjectionDocs]));
+    const sums = new Map(ids.map((id) => [id, { onHand: 0, heldForMrs: 0, onOrder: 0, late: 0, inRfq: 0, requested: 0, wanted: 0, waiting: 0 }]));
+    const docs = new Map(ids.map((id) => [id, { held: [], onOrder: [], late: [], inRfq: [], requested: [], wanted: [], waiting: [] } as ProjectionDocs]));
     const reorderMrs = new Map(ids.map((id) => [id, [] as { docId: string; number: string }[]]));
     const add = (itemId: string, figure: keyof ProjectionDocs | 'onHand', doc: Omit<DocShare, 'qty'> | null, qty: number) => {
       if (!(Math.abs(qty) > EPS)) return;
@@ -83,7 +84,10 @@ export class ProjectedStockService {
       add(itemId, 'onHand', null, a.onHand);
       for (const d of a.demands) add(itemId, 'held', { docId: d.mrId, number: d.number }, a.reserved.get(d.lineId) ?? 0);
     }
-    for (const p of onOrder) add(p.itemId, 'onOrder', { docId: p.docId, number: p.number }, p.q);
+    for (const p of onOrder) {
+      add(p.itemId, 'onOrder', { docId: p.docId, number: p.number }, p.q);
+      add(p.itemId, 'late', { docId: p.docId, number: p.number }, p.late ?? 0);
+    }
     for (const r of inRfq) add(r.itemId, 'inRfq', { docId: r.docId, number: r.number }, r.q);
 
     // The MRs: what they will still buy, what approved job lines still need, what job MRs waiting for approval ask
@@ -128,5 +132,5 @@ export class ProjectedStockService {
 
 /** Only the figures of a projection (what a review decision freezes) */
 export const figuresOf = (p: StockProjection): StockProjection => ({
-  onHand: p.onHand, heldForMrs: p.heldForMrs, freeNow: p.freeNow, onOrder: p.onOrder, inRfq: p.inRfq, requested: p.requested, wanted: p.wanted, waiting: p.waiting, projected: p.projected,
+  onHand: p.onHand, heldForMrs: p.heldForMrs, freeNow: p.freeNow, onOrder: p.onOrder, late: p.late, inRfq: p.inRfq, requested: p.requested, wanted: p.wanted, waiting: p.waiting, projected: p.projected,
 });

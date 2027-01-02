@@ -5,7 +5,7 @@ import { diff } from '../../core/audit/diff';
 import { DomainError } from '../../core/domain-error';
 import { masterName, optionalText, statusOf, textOf } from '../../common/fields';
 import { Ctx } from '../../db/db.service';
-import { JobWorkSend, operationRequirements, operationSubOperations, operationTypes, qcCheckLists } from '../../db/schema';
+import { JobWorkSend, operationRequirements, operationSubOperations, operationTypes, qcCheckLists, REUSABLE_SCOPES } from '../../db/schema';
 import { EXECUTION_LABELS, EXECUTIONS, Execution, ALWAYS_ON, BUILT_IN_CATALOGUE, calculatedMaterial, CUSTOM_STAGES, CustomStage, isBuiltInKind, NEEDED_MATERIALS, NEEDED_TOOLS, neededMaterialLabel, neededToolLabel, OperationCatalogue, OperationDef, operationKindOf, OperationNeeds, STAGE_LABELS, Stage } from './domain/operations';
 
 export interface SubOperationInput { subOperation?: unknown; timeInMins?: unknown; description?: unknown }
@@ -184,6 +184,42 @@ export class OperationTypesService {
     if (row.was === value) return;
     await ctx.tx.update(operationTypes).set({ isCorrectiveOperation: value, updatedAt: new Date() }).where(eq(operationTypes.id, row.id));
     await this.audit.record(ctx, { docType: TYPE, docId: row.id, action: 'update', changes: [{ field: 'isCorrectiveOperation', from: row.was, to: value }], reason: optionalText(reason, 'Reason') });
+  }
+
+  /** Its Make Ready may use reusable waste (owner 2027-01-01): the scrap of a process before it still good for a setting */
+  async setMakeReadyReusable(ctx: Ctx, code: string, value: unknown, reason?: string) {
+    if (typeof value !== 'boolean') throw new DomainError('Make Ready may use reusable waste is yes or no', 422);
+    const kinds = await this.catalogue(ctx);
+    const op = operationKindOf(code, kinds, { forNew: false });
+    const [row] = await ctx.tx.select({ id: operationTypes.id, was: operationTypes.makeReadyReusable }).from(operationTypes).where(eq(operationTypes.code, op)).limit(1);
+    if (!row) throw new DomainError(`There is no process "${code}"`, 404);
+    if (row.was === value) return;
+    await ctx.tx.update(operationTypes).set({ makeReadyReusable: value, updatedAt: new Date() }).where(eq(operationTypes.id, row.id));
+    await this.audit.record(ctx, { docType: TYPE, docId: row.id, action: 'update', changes: [{ field: 'makeReadyReusable', from: row.was, to: value }], reason: optionalText(reason, 'Reason') });
+  }
+
+  /** How long what it made waits (ink, varnish, glue drying) before the next process starts (owner 2027-01-01), in minutes */
+  async setWait(ctx: Ctx, code: string, value: unknown, reason?: string) {
+    const minutes = value === null || value === '' ? 0 : Number(value);
+    if (!Number.isInteger(minutes) || minutes < 0 || minutes > 10080) throw new DomainError('The drying time is 0 to 10,080 minutes (7 days)', 422);
+    const op = operationKindOf(code, await this.catalogue(ctx), { forNew: false });
+    const [row] = await ctx.tx.select({ id: operationTypes.id, was: operationTypes.waitMinutes }).from(operationTypes).where(eq(operationTypes.code, op)).limit(1);
+    if (!row) throw new DomainError(`There is no process "${code}"`, 404);
+    if (row.was === minutes) return;
+    await ctx.tx.update(operationTypes).set({ waitMinutes: minutes, updatedAt: new Date() }).where(eq(operationTypes.id, row.id));
+    await this.audit.record(ctx, { docType: TYPE, docId: row.id, action: 'update', changes: [{ field: 'waitMinutes', from: row.was, to: minutes }], reason: optionalText(reason, 'Reason') });
+  }
+
+  /** Whose reusable waste its Make Ready may use (owner 2027-01-01): its own job's, the same product's, or any on the same sheet and board */
+  async setReusableScope(ctx: Ctx, code: string, value: unknown, reason?: string) {
+    const scope = REUSABLE_SCOPES.find((x) => x === value);
+    if (!scope) throw new DomainError('Whose reusable waste: its own job, the same product, or any job on the same sheet and board?', 422);
+    const op = operationKindOf(code, await this.catalogue(ctx), { forNew: false });
+    const [row] = await ctx.tx.select({ id: operationTypes.id, was: operationTypes.reusableScope }).from(operationTypes).where(eq(operationTypes.code, op)).limit(1);
+    if (!row) throw new DomainError(`There is no process "${code}"`, 404);
+    if (row.was === scope) return;
+    await ctx.tx.update(operationTypes).set({ reusableScope: scope, updatedAt: new Date() }).where(eq(operationTypes.id, row.id));
+    await this.audit.record(ctx, { docType: TYPE, docId: row.id, action: 'update', changes: [{ field: 'reusableScope', from: row.was, to: scope }], reason: optionalText(reason, 'Reason') });
   }
 
   /** Every process's Sub Operations (ERPNext: Operation › Sub Operations), by the process's code, in order */

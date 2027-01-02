@@ -63,11 +63,11 @@ export class BatchService {
   }
 
   /** The record of a batch, made (with no expiry date) when it has none yet */
-  async ensure(ctx: Ctx, companyId: string, itemId: string, batch: string): Promise<BatchRecord> {
+  async ensure(ctx: Ctx, companyId: string, itemId: string, batch: string, why = 'batch first retested, extended or put on a Quality Hold'): Promise<BatchRecord> {
     if (!batch) throw new DomainError('This stock is not kept in batches', 422);
     const found = await this.record(ctx, companyId, itemId, batch);
     if (found) return found;
-    await this.create(ctx, { companyId, itemId, batch, expiryDate: null, parentId: null, why: 'batch first retested, extended or put on a Quality Hold' });
+    await this.create(ctx, { companyId, itemId, batch, expiryDate: null, parentId: null, why });
     return this.record(ctx, companyId, itemId, batch) as Promise<BatchRecord>;
   }
 

@@ -32,8 +32,12 @@ test("Review rejected goods: keep / retest / scrap, retest result in Quality Che
   await dialog.getByRole("button", { name: "Save review" }).click();
   await expect(dialog.getByText(/Write the review note/).first()).toBeVisible();
   await dialog.getByRole("textbox", { name: "Review note" }).fill("Edge damage only, usable for inner cartons");
+  // The supplier takes ₹20 off the 5 kept: a debit note of its own, the return goes on as before (owner 2027-01-01)
+  await dialog.getByRole("spinbutton", { name: /discount.*Review card/i }).fill("20");
   await dialog.getByRole("button", { name: "Save review" }).click();
   await expect(dialog).toBeHidden();
+  await expect(page.getByText("supplier discount ₹20").first()).toBeVisible();
+  expect((await api.get(`/inventory/purchase-return/${prId}`)).discountNotes).toHaveLength(1);
   await expect(notice).toContainText("sent to retest");
   const row = page.getByRole("row", { name: /Review card/ }).first();
   await expect(row).toContainText("5 Kg");   // kept

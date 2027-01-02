@@ -21,9 +21,9 @@ describe('a reorder rule', () => {
 
 describe('projected stock', () => {
   test('on hand + on order + in RFQ + requested − wanted; free = on hand − held; waiting is not subtracted', () => {
-    expect(projectedOf({ onHand: 1000, heldForMrs: 600, onOrder: 300, inRfq: 200, requested: 150, wanted: 900, waiting: 400 }))
-      .toEqual({ onHand: 1000, heldForMrs: 600, freeNow: 400, onOrder: 300, inRfq: 200, requested: 150, wanted: 900, waiting: 400, projected: 750 });
-    expect(projectedOf({ onHand: 0, heldForMrs: 0, onOrder: 0, inRfq: 0, requested: 0, wanted: 250.0004, waiting: 0 }).projected).toBe(-250);
+    expect(projectedOf({ onHand: 1000, heldForMrs: 600, onOrder: 300, late: 0, inRfq: 200, requested: 150, wanted: 900, waiting: 400 }))
+      .toEqual({ onHand: 1000, heldForMrs: 600, freeNow: 400, onOrder: 300, late: 0, inRfq: 200, requested: 150, wanted: 900, waiting: 400, projected: 750 });
+    expect(projectedOf({ onHand: 0, heldForMrs: 0, onOrder: 0, late: 0, inRfq: 0, requested: 0, wanted: 250.0004, waiting: 0 }).projected).toBe(-250);
   });
 
   test('an advance or re-order line still buys what it asks (approved: that), less its re-order cover, what is ordered and in RFQ', () => {

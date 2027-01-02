@@ -13,11 +13,12 @@ import { tenants } from './core';
 export const progressQueue = pgTable('progress_queue', {
   id: uuid('id').primaryKey().defaultRandom(),
   tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
-  // mr: a material_requisitions row; order: an orders_received row; cpo: a customer_pos row
+  // mr: a material_requisitions row; order: an orders_received row; cpo: a customer_pos row; vendor_stock: a tooling vendor whose count of ours
+  // moved; reusable_waste: a work order whose reusable waste changed (both posted in the stock ledger, 0375)
   kind: text('kind').notNull(),
   refId: uuid('ref_id').notNull(),
   queuedAt: timestamp('queued_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
-  check('progress_queue_kind', sql`${t.kind} in ('mr', 'order', 'cpo')`),
+  check('progress_queue_kind', sql`${t.kind} in ('mr', 'order', 'cpo', 'vendor_stock', 'reusable_waste')`),
   index('progress_queue_tenant').on(t.tenantId, t.kind),
 ]);

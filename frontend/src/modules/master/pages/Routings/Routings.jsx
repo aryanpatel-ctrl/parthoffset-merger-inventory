@@ -86,14 +86,21 @@ export default function Routings() {
   /** Add: the plants' standard routings read as they are now (the active ones), then the form from the main plant's */
   const openAdd = async () => {
     let list = [];
+    let mainPlantId = options.mainPlantId;
     try {
+      // Create pressed before the page's lists came: read first, else the form opens with no plant and no steps
+      if (!mainPlantId) {
+        const lists = (await apiClient.get(`${PATH}/options`)).data;
+        setOptions(lists);
+        mainPlantId = lists.mainPlantId;
+      }
       list = (await apiClient.get(PATH)).data.filter((r) => r.standard);
     } catch (err) {
       showError("Error", err.response?.data?.message || err.message || "Could not load the standard routings");
     }
     setStandards(list);
     setProducts([]);
-    setForm({ plantId: options.mainPlantId || "", categoryId: "", productId: "", steps: standardSteps(options.mainPlantId, list) });
+    setForm({ plantId: mainPlantId || "", categoryId: "", productId: "", steps: standardSteps(mainPlantId, list) });
   };
 
   const set = (key, value) => setForm((f) => ({ ...f, [key]: value }));

@@ -8,9 +8,10 @@ import { lotIdOf } from './lot-id';
  * in stock-view.service.ts). Words and codes as the current screens read them:
  *
  *   a lot's state   usable     unrestricted stock in a store / production location, its batch usable and not expired
- *                   quarantine blocked stock, stock in a quarantine / scrap / transit location, or of a batch a retest
+ *                   quarantine blocked stock, stock in a quarantine / scrap location, or of a batch a retest
  *                              blocked (the current app's "held" bins)
  *                   expired    usable but its batch's expiry date is past
+ *                   on_way     sent on a stock transfer, not received yet (0375): nobody can take it
  *                   in_qc      quality-inspection stock (a GRN sent to QC): the current app has no stock row for it yet
  *                              (its goods are "received, not in stock yet"), so it is left out of the stock rows and
  *                              shown as a receipt waiting on the item page
@@ -35,10 +36,11 @@ export const KIND_OF_LOCATION_TYPE: Record<string, string> = { warehouse: 'store
 /** The current app's master of an item type (lines and stock rows name it) */
 export const itemModelOf = (itemType: string): string | null => (itemType === 'paper' ? 'Paper' : itemType === 'ink' ? 'InkAndChemical' : null);
 
-export type LotState = 'usable' | 'quarantine' | 'expired' | 'in_qc';
+export type LotState = 'usable' | 'quarantine' | 'expired' | 'in_qc' | 'on_way';
 
 export const lotStateOf = (l: { stockType: string; locationKind: string; batchStatus: string | null; expired: boolean }): LotState => {
   if (l.stockType === 'quality') return 'in_qc';
+  if (l.locationKind === 'transit' && l.stockType === 'unrestricted') return 'on_way';
   if (l.stockType !== 'unrestricted' || !USABLE_KINDS.includes(l.locationKind) || (l.batchStatus ?? 'usable') !== 'usable') return 'quarantine';
   return l.expired ? 'expired' : 'usable';
 };
@@ -199,17 +201,17 @@ export const oldItemLot = (l: ViewLot) => ({
 const docsOut = (list: { docId: string; number: string; qty: number }[] = []) => list.map((d) => ({ _id: L(d.docId), number: d.number, qty: d.qty }));
 
 export interface PlatformProjection {
-  onHand: number; heldForMrs: number; freeNow: number; onOrder: number; inRfq: number; requested: number; wanted: number; waiting: number; projected: number;
-  docs?: Record<'held' | 'onOrder' | 'inRfq' | 'requested' | 'wanted' | 'waiting', { docId: string; number: string; qty: number }[]>;
+  onHand: number; heldForMrs: number; freeNow: number; onOrder: number; late?: number; inRfq: number; requested: number; wanted: number; waiting: number; projected: number;
+  docs?: Record<'held' | 'onOrder' | 'late' | 'inRfq' | 'requested' | 'wanted' | 'waiting', { docId: string; number: string; qty: number }[]>;
   openReorderMrs?: { docId: string; number: string }[];
 }
 
 /** Projected stock in the current app's words (projectedStock.service: wantedByApproved, waitingApproval, docs.reorderMrs) */
 export const oldProjection = (p: PlatformProjection, openReorderMrs: { docId: string; number: string }[] = p.openReorderMrs ?? []) => ({
-  onHand: p.onHand, heldForMrs: p.heldForMrs, freeNow: p.freeNow, onOrder: p.onOrder, inRfq: p.inRfq, requested: p.requested,
+  onHand: p.onHand, heldForMrs: p.heldForMrs, freeNow: p.freeNow, onOrder: p.onOrder, late: p.late ?? 0, inRfq: p.inRfq, requested: p.requested,
   wantedByApproved: p.wanted, waitingApproval: p.waiting, projected: p.projected,
   docs: {
-    held: docsOut(p.docs?.held), onOrder: docsOut(p.docs?.onOrder), inRfq: docsOut(p.docs?.inRfq), requested: docsOut(p.docs?.requested),
+    held: docsOut(p.docs?.held), onOrder: docsOut(p.docs?.onOrder), late: docsOut(p.docs?.late), inRfq: docsOut(p.docs?.inRfq), requested: docsOut(p.docs?.requested),
     wanted: docsOut(p.docs?.wanted), waiting: docsOut(p.docs?.waiting), reorderMrs: openReorderMrs.map((m) => ({ _id: L(m.docId), number: m.number })),
   },
 });
@@ -239,7 +241,12 @@ export const oldMovementType = (m: { movementType: string; quantity: number; sto
     case 'issue_return': return 'issue_return';
     case 'return_supplier': return 'return_to_supplier';
     case 'scrap': return 'scrap';
+    case 'to_transit': case 'from_transit': return 'transfer';
+    case 'transit_lost': return 'scrap';
     case 'to_tool_vendor': return 'sent_to_vendor';
+    case 'blank_in': case 'reuse_in': return 'receipt';
+    case 'blank_out': case 'reuse_out': return 'issue';
+    case 'reuse_move': return 'transfer';
     case 'adjustment_in': case 'adjustment_out': return 'adjustment';
     // ERPNext's Stock Reconciliation (a new valuation rate) and Stock Entry rows (package P4): adjustments to the current screens
     case 'revaluation': case 'material_receipt': case 'material_issue': case 'repack_out': case 'repack_in': case 'repack_finished': return 'adjustment';

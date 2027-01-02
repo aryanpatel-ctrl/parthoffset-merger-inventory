@@ -436,5 +436,11 @@ describe('an operator\'s phone link (owner 2026-12-26)', () => {
     await s.inT((ctx) => app.get(OperatorLinkService).stop(ctx, p.id));
     await settle();
     expect(fake.sent).toHaveLength(1);
+    // Past its end date: a link opens nothing, and the next one is a new link
+    const copy = () => s.inT((ctx) => app.get(OperatorLinkService).copy(ctx, p.id));
+    const before = (await copy()).url;
+    expect((await copy()).url).toBe(before);
+    await owner.query(`update operator_links set expires_at = now() - interval '1 minute' where person_id = $1 and revoked_at is null`, [p.id]);
+    expect((await copy()).url).not.toBe(before);
   });
 });

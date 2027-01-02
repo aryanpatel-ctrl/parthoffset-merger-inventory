@@ -51,7 +51,7 @@ describe('the return lists come from Master › Reasons', () => {
     expect(pairs(e.qcStatuses)).toEqual([['pending', 'Not checked', true], ['passed', 'Accepted', true], ['partial', 'Partly rejected', true], ['failed', 'Rejected', true]]);
     expect(pairs(e.issueTypes)).toEqual([['full', 'Full', true], ['partial', 'Partial', true]]);
     expect(pairs(e.returnTypes)).toEqual([['rejection', 'Rejected at quality check', true]]);
-    expect(pairs(e.debitNoteTypes)).toEqual([['rejection', 'Rejected goods', true]]);
+    expect(pairs(e.debitNoteTypes)).toEqual([['rejection', 'Rejected goods', true], ['discount', 'Discount on goods kept', true]]);
     const fixed = ['returnDecisions', 'returnDispositions', 'issueReturnTargets', 'qcStatuses', 'issueTypes', 'returnTypes', 'debitNoteTypes'];
     expect(fixed.filter((k) => k in inventoryEnums())).toEqual([]);
   });

@@ -68,7 +68,7 @@ export class CompatEarlierRfqController {
     const [pr] = await ctx.tx.select({ id: purchaseReturns.id, poId: purchaseReturns.poId, grnId: purchaseReturns.grnId, supplierId: purchaseReturns.supplierId, number: documents.number, status: documents.status })
       .from(purchaseReturns).innerJoin(documents, eq(documents.id, purchaseReturns.id)).where(eq(purchaseReturns.id, link.id));
     const [dn] = await ctx.tx.select({ id: debitNotes.id, number: documents.number, status: documents.status, totalAmount: debitNotes.totalAmount })
-      .from(debitNotes).innerJoin(documents, eq(documents.id, debitNotes.id)).where(eq(debitNotes.returnId, link.id)).limit(1);
+      .from(debitNotes).innerJoin(documents, eq(documents.id, debitNotes.id)).where(and(eq(debitNotes.returnId, link.id), eq(debitNotes.isDiscount, false))).limit(1);
     const [po] = pr ? await ctx.tx.select({ number: documents.number }).from(documents).where(eq(documents.id, pr.poId)) : [];
     const [grn] = pr ? await ctx.tx.select({ number: documents.number, at: documents.createdAt }).from(documents).where(eq(documents.id, pr.grnId)) : [];
     const [sup] = pr ? await ctx.tx.select({ name: suppliers.name }).from(suppliers).where(eq(suppliers.id, pr.supplierId)) : [];

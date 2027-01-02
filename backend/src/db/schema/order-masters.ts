@@ -104,6 +104,8 @@ export const clients = pgTable('clients', {
   contactEmail: text('contact_email'),
   // Its open orders' value may not pass it without a release (SAP's credit limit); null: no limit
   creditLimit: numeric('credit_limit', { precision: 18, scale: 2 }),
+  // Its jobs' waste sheets never set up another job, nor another job's its own (0372: a pharma customer)
+  wasteOwnJobOnly: boolean('waste_own_job_only').notNull().default(false),
   // Its Payment Terms Template (0216; FK clients_payment_terms_template_fk)
   paymentTermsTemplateId: uuid('payment_terms_template_id'),
   // Its default Price List (0210; ERPNext Customer.default_price_list): a selling list its Customer PO rates start from

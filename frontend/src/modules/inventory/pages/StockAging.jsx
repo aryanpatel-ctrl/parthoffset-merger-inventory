@@ -101,7 +101,7 @@ export default function StockAging() {
             )}
             {rows.map((r) => (
               <Tr key={String(r.stockId)}>
-                <Td><Text fontSize="sm" fontWeight="medium">{r.itemName}</Text><Text fontSize="xs" color="fg.subtle">{r.itemType}{r.itemCode ? ` · ${r.itemCode}` : ""}</Text></Td>
+                <Td><Text fontSize="sm" fontWeight="medium">{r.itemName}</Text>{r.specification && <Text fontSize="xs" color="fg.subtle">{r.specification}</Text>}<Text fontSize="xs" color="fg.subtle">{r.itemType}{r.itemCode ? ` · ${r.itemCode}` : ""}</Text></Td>
                 <Td>{r.batchNumber || "—"}</Td>
                 <Td>{r.locationName || "—"}</Td>
                 <Td>{r.since ? formatDate(r.since) : "—"}</Td>

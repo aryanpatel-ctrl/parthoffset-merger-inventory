@@ -21,6 +21,8 @@ export const LINE_TABS = {
   "Part reserved": { label: "Part reserved", color: "#FFA800" },
   "Fully reserved": { label: "Fully reserved", color: "#1BC5BD" },
   Issued: { label: "Issued", color: "#0BB783" },
+  // Another paper taken in its place (Review › Stock ▸)
+  "Other paper used": { label: "Other paper used", color: "#7E8299" },
   // A closed MR: a line it never gave out (or a floor item the job never used)
   "Not issued": { label: "Not issued", color: "#7E8299" },
   "Not used": { label: "Not used", color: "#7E8299" },
@@ -88,6 +90,45 @@ export const DOWNTIME_TABS = {
   cancelled: { label: "Cancelled", color: "#6c757d" },
 };
 export const downtimeColour = (status = "") => DOWNTIME_TABS[status]?.color || "#6c757d";
+/** Planned Maintenance: a time a machine is kept free, then done or cancelled */
+export const MAINTENANCE_TABS = {
+  planned: { label: "Planned", color: "#FFA800" },
+  done: { label: "Done", color: "#0BB783" },
+  cancelled: { label: "Cancelled", color: "#6c757d" },
+  all: { label: "All", color: "#275B9B" },
+};
+export const maintenanceColour = (status = "") => MAINTENANCE_TABS[status]?.color || "#6c757d";
+/** CAPA: corrective and preventive action records */
+export const CAPA_TABS = {
+  open: { label: "Open", color: "#FFA800" },
+  overdue: { label: "Overdue", color: "#F64E60" },
+  done: { label: "Done", color: "#0BB783" },
+  cancelled: { label: "Cancelled", color: "#6c757d" },
+  all: { label: "All", color: "#275B9B" },
+};
+/** The Scrap Yard: scrap in (Scrap Notes), out (Scrap Sales), cancelled */
+export const SCRAP_TABS = {
+  all: { label: "All", color: "#275B9B" },
+  in: { label: "In", color: "#FFA800" },
+  out: { label: "Sold", color: "#0BB783" },
+  cancelled: { label: "Cancelled", color: "#6c757d" },
+};
+/** Reusable Waste: lots with sheets still there, lots used up */
+export const REUSABLE_TABS = {
+  there: { label: "There", color: "#FFA800" },
+  used: { label: "Used up", color: "#6c757d" },
+  all: { label: "All", color: "#275B9B" },
+};
+/** Work in Process: where what lies between the steps stands */
+export const WIP_TABS = {
+  all: { label: "All", color: "#275B9B" },
+  passed: { label: "Waiting for the next step", color: "#275B9B" },
+  withQc: { label: "With QC", color: "#8950FC" },
+  rework: { label: "In rework", color: "#FFA800" },
+  rejected: { label: "Rejected, to decide", color: "#F64E60" },
+  outside: { label: "At a job worker", color: "#D97706" },
+};
+export const capaColour = (status = "") => CAPA_TABS[status]?.color || "#6c757d";
 /** Seconds as h:mm:ss (a running clock), or in words for a report: 1 h 5 min, 4 min, 20 s */
 export const clockWords = (s = 0) => { const t = Math.max(0, Math.floor(s)); return `${Math.floor(t / 3600) ? `${Math.floor(t / 3600)}:` : ""}${String(Math.floor((t % 3600) / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`; };
 export const timeWords = (s) => (s === null || s === undefined ? "-" : s >= 86400 ? `${Math.floor(s / 86400)} d ${Math.floor((s % 86400) / 3600)} h` : s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min` : s >= 60 ? `${Math.floor(s / 60)} min` : `${Math.floor(s)} s`);
@@ -100,3 +141,7 @@ export const REJECTED_TABS = {
   rework: { label: "At rework", color: "#8950FC" },
   done: { label: "Decided", color: "#0BB783" },
 };
+
+const holdTime = (v) => (v ? new Date(v).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "-");
+/** An order's hold on the work under way: which, since when, why, and who stopped (owner 2027-01-02) */
+export const holdWords = (h, asksStop = true) => `${h.orders.join(", ")} since ${holdTime(h.since)}${h.reason ? `: ${h.reason}` : ""}${!asksStop ? "" : h.stopped ? ` · Stopped ${holdTime(h.stopped.at)}${h.stopped.by ? ` by ${h.stopped.by}` : ""}` : " · Not stopped yet"}`;

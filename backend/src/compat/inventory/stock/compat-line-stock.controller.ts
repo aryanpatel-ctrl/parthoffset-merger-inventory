@@ -1,5 +1,5 @@
 import { IncomingSupplyService } from '../../../modules/purchasing/incoming-supply.service';
-import { Body, Get, Param, Post, Put } from '@nestjs/common';
+import { Body, Get, HttpCode, Param, Post, Put } from '@nestjs/common';
 import { Principal, scopesFor } from '../../../core/authz/authz';
 import { DbService } from '../../../db/db.service';
 import { eq } from 'drizzle-orm';
@@ -49,6 +49,15 @@ export class CompatLineStockController {
       const chosen = await this.mrs.setStockChoice(ctx, who, mrId, line, { alternatives, altReasonId: body?.altReasonId ?? null, altNote: body?.altNote ?? null, approvedQty: body?.approvedQty, fromStock: body?.fromStock, buy: body?.buy, lots, reasonId: body?.reasonId ?? null, note: body?.note ?? null, reason: body?.reason });
       return mongoIds({ ...(await this.lineStock.of(ctx, scopesFor(who, RIGHT), mrId, line)), saved: { approvedQty: chosen.approvedQty, ownQty: chosen.ownQty, fromStock: chosen.fromStock, buy: chosen.buy, reason: chosen.reason, alternatives: chosen.alternatives } });
     }));
+  }
+
+  /** Another paper used instead, signed { note: how it was agreed } (owner 2027-01-01) */
+  @Post(':id/lines/:lineId/sign-substitute')
+  @HttpCode(200)
+  @RequirePermission('materialRequisition_substitute')
+  async sign(@Auth() who: Principal, @Param('id') id: string, @Param('lineId') lineId: string, @Body() body: { note?: unknown }) {
+    await run(this.db, who, async (ctx) => this.mrs.signSubstitute(ctx, who, await platformId(ctx.tx, materialRequisitions, id, 'MR not found'), await platformId(ctx.tx, mrLines, lineId, 'That line is not on this MR'), body?.note));
+    return oldOk('Signed: it may be issued', null);
   }
 
   /**

@@ -46,7 +46,7 @@ export const reviewFigures = (r, advance) => {
     return { available: Number(saved.available) || 0, toRfq: Number(saved.toRfq) || 0, kind: saved.step === "substitute" ? "substitute" : "review", at: saved.at || null };
   }
   if (r.availableStock === undefined || r.availableStock === null) return { available: null, toRfq: null, kind: "now", at: null };
-  const open = Math.max(0, allowedNow(r) - (Number(r.issuedQty) || 0));
+  const open = Math.max(0, (isNum(r.chosenQty) ? Number(r.chosenQty) : allowedNow(r)) - (Number(r.issuedQty) || 0));
   const available = Math.max(0, Number(r.availableStock) || 0);
   return { available, toRfq: advance ? open : Number(r.onBuyingList) > 0 ? 0 : Math.max(0, open - available - (Number(r.comingQty) || 0)), kind: "now", at: null };
 };

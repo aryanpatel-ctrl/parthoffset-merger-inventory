@@ -234,6 +234,12 @@ export const JobWork = lazyPage(() => import("../../modules/manufacturing/pages/
 export const JobWorkDoc = lazyPage(() => import("../../modules/manufacturing/pages/JobWorkDoc"));
 export const Downtime = lazyPage(() => import("../../modules/manufacturing/pages/Downtime"));
 export const DowntimeDoc = lazyPage(() => import("../../modules/manufacturing/pages/DowntimeDoc"));
+export const Maintenance = lazyPage(() => import("../../modules/manufacturing/pages/Maintenance"));
+export const Capa = lazyPage(() => import("../../modules/manufacturing/pages/Capa"));
+export const ScrapYard = lazyPage(() => import("../../modules/manufacturing/pages/ScrapYard"));
+export const ReusableWaste = lazyPage(() => import("../../modules/manufacturing/pages/ReusableWaste"));
+export const Wip = lazyPage(() => import("../../modules/manufacturing/pages/Wip"));
+export const MachineDay = lazyPage(() => import("../../modules/manufacturing/pages/MachineDay"));
 export const WorkOrderDoc = lazyPage(() => import("../../modules/manufacturing/pages/WorkOrderDoc"));
 export const ManufacturingComingSoon = lazyPage(() => import("../../modules/manufacturing/pages/ComingSoon"));
 export const PurchaseOrderDoc = lazyPage(() => import("../../modules/inventory/pages/PurchaseOrderDoc"));
@@ -250,10 +256,14 @@ export const StockItemPage = lazyPage(() => import("../../modules/inventory/page
 export const BatchTracePage = lazyPage(() => import("../../modules/inventory/pages/BatchTracePage"));
 export const QualityHolds = lazyPage(() => import("../../modules/inventory/pages/QualityHolds"));
 export const QualityHoldDoc = lazyPage(() => import("../../modules/inventory/pages/QualityHoldDoc"));
+// Stock held for jobs, line by line, with the last day of each hold (0369)
+export const CustomerPaper = lazyPage(() => import("../../modules/inventory/pages/CustomerPaper"));
+export const StockReservations = lazyPage(() => import("../../modules/inventory/pages/StockReservations"));
 export const StockLotRedirect = lazyPage(() => import("../../modules/inventory/pages/StockLotRedirect"));
 export const QualityCheck = lazyPage(() => import("../../modules/inventory/pages/QualityCheck"));
 export const QualityCheckDoc = lazyPage(() => import("../../modules/inventory/pages/QualityCheckDoc"));
 export const IssueMaterial = lazyPage(() => import("../../modules/inventory/pages/IssueMaterial"));
+export const QcInstruments = lazyPage(() => import("../../modules/master/pages/QcInstruments/QcInstruments"));
 export const QcCheckLists = lazyPage(() => import("../../modules/master/pages/QcCheckLists/QcCheckLists"));
 export const PackingSlips = lazyPage(() => import("../../modules/dispatch/pages/PackingSlips"));
 export const PackingSlipDoc = lazyPage(() => import("../../modules/dispatch/pages/PackingSlipDoc"));

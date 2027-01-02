@@ -16,6 +16,7 @@ import { conditionsOn, mongoIds, oldListQuery, oldPage } from '../../compat-shap
 import { dayOf, idIn, pageOf, read, refId, run } from '../shared';
 import { emptyPage, GRN_STATUS_IN, GRN_STATUS_OLD, mergedPo, oldGrnCounts, oldGrnMessage, oldGrnRow, platformStatuses, Po, postedMessage } from './old-receiving';
 import { ReceivingReader } from './receiving-reader';
+import { DeskReceivingService, MORE_THAN_ORDERED, PalletRow } from '../../../modules/inventory-desk/desk-receiving.service';
 import { FilesService } from '../../../integration/files/files.service';
 import { attachUploads } from '../../admin/compat-upload.controller';
 
@@ -28,8 +29,8 @@ const QC = 'grn_qc';
  */
 export const QC_OR_RECEIVER = [QC, CREATE];
 type Body = Record<string, unknown>;
-type OldLine = { poItemIndex?: unknown; poItemId?: unknown; receivedQty?: unknown; challanQty?: unknown; varianceReason?: { code?: string; text?: string } | null; batchNumber?: unknown; expiryDate?: unknown; storageLocation?: unknown; countedStockQty?: unknown };
-type OldQcLine = { itemIndex?: unknown; acceptedQty?: unknown; rejectedQty?: unknown; rejectionReasonCode?: unknown; rejectionReason?: unknown; qcRemarks?: unknown };
+type OldLine = { poItemIndex?: unknown; poItemId?: unknown; receivedQty?: unknown; challanQty?: unknown; varianceReason?: { code?: string; text?: string } | null; batchNumber?: unknown; expiryDate?: unknown; storageLocation?: unknown; countedStockQty?: unknown; inSheets?: unknown; challanSheets?: unknown; countedSheets?: unknown };
+type OldQcLine = { itemIndex?: unknown; acceptedQty?: unknown; rejectedQty?: unknown; rejectionReasonCode?: unknown; rejectionReason?: unknown; qcRemarks?: unknown; acceptedStockQty?: unknown; rejectedStockQty?: unknown };
 
 const num = (v: unknown) => (v === undefined || v === null || v === '' ? undefined : Number(v));
 const text = (v: unknown) => (typeof v === 'string' ? v : v === null ? null : undefined);
@@ -70,6 +71,7 @@ export class CompatGrnController {
     private readonly lists: ReceivingListsService,
     private readonly reader: ReceivingReader,
     private readonly files: FilesService,
+    private readonly desk: DeskReceivingService,
   ) {}
 
   /** The GRN and Quality Check lists' button counts: { total, byStatus, retestPending, sentToQc } */
@@ -134,7 +136,7 @@ export class CompatGrnController {
     return Promise.all(list.filter((x) => refId(x)).map((x) => idIn(ctx.tx, purchaseOrders, x, 'Purchase Order not found')));
   }
 
-  private async input(ctx: Ctx, body: Body, po: Po, firstId: string = po.id): Promise<GrnInput> {
+  private async input(ctx: Ctx, body: Body, po: Po, firstId: string = po.id, grnId?: string): Promise<GrnInput> {
     const out: GrnInput = { poId: firstId };
     // Beyond the over-receipt allowance: why (only with the right overDeliveryReceipt_allow; report 2026-12-01 item 20)
     if (has(body, 'overReceiptReason')) out.overReceiptReason = text(body.overReceiptReason);
@@ -152,17 +154,30 @@ export class CompatGrnController {
     const location = lineLocations[0] ?? refId(body.receivingWarehouse);
     if (location) out.storageLocationId = await idIn(ctx.tx, storageLocations, location, 'Storage location not found');
     if (lines) {
-      out.lines = lines.map((l, i) => {
+      const pallets: PalletRow[] = [];
+      const others: NonNullable<GrnInput['lines']> = [];
+      for (const [i, l] of lines.entries()) {
         const byId = refId(l?.poItemId);
         const pl = byId ? po.lines.find((x) => x.id === byId || x.id.replace(/-/g, '').startsWith(byId.toLowerCase())) : po.lines[Number(l?.poItemIndex ?? i)];
         if (!pl) throw new CompatError(400, `Line ${i + 1} is not a line of ${po.label}`);
-        return {
+        // Paper, counted pallet by pallet in sheets (owner 2027-01-01): the PO's Kg follows the sheets
+        if (l.inSheets === true) {
+          pallets.push({ poLineId: pl.id, challan: l.challanSheets, counted: l.countedSheets, batch: text(l.batchNumber) ?? null, expiryDate: dayOf(l.expiryDate) });
+          continue;
+        }
+        others.push({
           poLineId: pl.id, quantity: num(l.receivedQty) as number, challanQuantity: num(l.challanQty) ?? null, varianceReason: l.varianceReason?.code || null,
           varianceNote: l.varianceReason?.text || null, batch: text(l.batchNumber) ?? null, expiryDate: dayOf(l.expiryDate),
           // Paper bought by the Kg, its sheets counted (catch weight, owner 2026-11-03): optional, in the stock unit
           countedQuantity: num(l.countedStockQty) ?? null,
-        };
-      });
+        });
+      }
+      if (pallets.length) {
+        const made = await this.desk.palletLines(ctx, po.lines, pallets, grnId);
+        out.lines = [...made.lines, ...others];
+        out.pallets = true;
+        if (made.extra && !out.overReceiptReason?.trim()) out.overReceiptReason = MORE_THAN_ORDERED;
+      } else out.lines = others;
     }
     return out;
   }
@@ -193,7 +208,7 @@ export class CompatGrnController {
       const current = await this.grns.get(ctx, grnId);
       if (current.status === 'cancelled' && !Array.isArray(body?.items)) throw new CompatError(400, `${current.number} is cancelled: restoring a cancelled GRN is not on the platform (make a new GRN on the PO)`);
       const po = await this.posOf(ctx, [current.poId, ...current.poIds, ...await this.morePos(ctx, body)]);
-      const input = await this.input(ctx, body || {}, po, current.poId);
+      const input = await this.input(ctx, body || {}, po, current.poId, grnId);
       const units = await unitsOf(ctx);
       const done = await this.grns.update(ctx, grnId, input, who, overRights(who)).catch((e) => { throw reworded(e, poLinesContext(po, (input.lines ?? current.lines).map((l) => l.poLineId), units)); });
       await attachUploads(this.files, ctx, who, grnId, body?.attachments, body?.dcChallan);
@@ -253,9 +268,11 @@ export class CompatGrnController {
       const lines = given.map((g, i) => {
         const l = grn.lines[Number(g?.itemIndex ?? i)];
         if (!l) throw new CompatError(400, `Line ${Number(g?.itemIndex ?? i) + 1} is not a line of ${grn.number}`);
-        // As the inspector typed them, in the GRN's (the PO's) unit: the platform makes the stock figures from them
+        // As the inspector typed them, in the GRN's (the PO's) unit: the platform makes the stock figures from them. Paper
+        // is checked in sheets (owner 2027-01-01): those are the stock figures themselves
+        const inStock = num(g.acceptedStockQty) !== undefined || num(g.rejectedStockQty) !== undefined;
         return {
-          lineId: l.id, acceptedQuantity: num(g.acceptedQty), rejectedQuantity: num(g.rejectedQty), reason: text(g.rejectionReasonCode) ?? undefined,
+          lineId: l.id, ...(inStock ? { accepted: num(g.acceptedStockQty), rejected: num(g.rejectedStockQty) } : { acceptedQuantity: num(g.acceptedQty), rejectedQuantity: num(g.rejectedQty) }), reason: text(g.rejectionReasonCode) ?? undefined,
           note: text(g.rejectionReason) ?? undefined, remarks: text(g.qcRemarks) ?? undefined,
         };
       });
@@ -266,6 +283,7 @@ export class CompatGrnController {
       };
       const done = await this.grns.recordQc(ctx, who, grnId, { inspectedOn: dayOf(body?.qualityCheckDate), notes: text(body?.qualityCheckNotes) ?? null, lines })
         .catch((e) => { throw reworded(e, context); });
+      if (done.posted) await this.desk.arrived(ctx, grnId);
       // The inspection photos and reports uploaded with the result (the inspector's grn_qc may add a GRN's files)
       await attachUploads(this.files, ctx, who, grnId, body?.attachments);
       const { old, pr } = await this.reader.grn(ctx, grnId, done.grn);
@@ -283,6 +301,7 @@ export class CompatGrnController {
     return run(this.db, who, async (ctx) => {
       const grnId = await idIn(ctx.tx, grns, id, 'GRN not found');
       const done = await this.grns.post(ctx, who, grnId);
+      await this.desk.arrived(ctx, grnId);
       const { old, pr } = await this.reader.grn(ctx, grnId, done.grn);
       return oldOk(postedMessage(old, pr?.number ?? null), mongoIds({ ...old, purchaseReturn: old.purchaseReturn, replaced: [] }));
     });

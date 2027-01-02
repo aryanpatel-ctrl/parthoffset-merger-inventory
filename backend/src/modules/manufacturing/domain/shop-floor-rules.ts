@@ -50,6 +50,10 @@ export interface StartFacts {
   before: { seq: number; label: string; good: number; done: boolean; sorting?: number }[];
   /** When it may start: once those before are finished (owner 2026-12-24), or once they have good output (a setting) */
   nextStarts: 'finished' | 'output';
+  /** Its order on hold (owner 2027-01-01): what it says; what is running goes on, no operation starts */
+  held?: string | null;
+  /** What those before made that still dries, and what of it is still at a job worker (owner 2027-01-01) */
+  drying?: string[]; away?: { number: string; supplierName: string; left: number }[]; inUnit?: string;
   /** Its store-kept material lines (board): each issued or not yet */
   storeLines: { itemName: string; issuedQty: number }[];
   /** Its tools: those it needs, each ready or not, with what it says */
@@ -76,10 +80,13 @@ export const startWhy = (f: StartFacts): string[] => {
   if (f.started) { out.push(`${f.label} is started already`); return out; }
   if (!f.released) { out.push(`${f.label} is not released yet: release it on its card on the Shop Floor`); return out; }
   if (f.outside) { out.push(`${f.label} is placed at a job worker on its card: it runs there (Job Work), not on a machine here. To run it in house, take it back to scheduling and place it on a machine`); return out; }
+  if (f.held) out.push(f.held);
   for (const b of f.before) {
     if (f.nextStarts === 'finished' ? !b.done : !(b.good > 0)) out.push(f.nextStarts === 'finished' ? `Waiting for ${b.seq} ${b.label}: it starts once ${b.label} is finished` : `Waiting for ${b.seq} ${b.label}: no good output from it yet`);
     else if (b.sorting) out.push(`Waiting for ${b.seq} ${b.label}: ${b.sorting} Sorting pieces of this sales order are checked first`);
   }
+  for (const d of f.drying ?? []) out.push(d);
+  for (const a of f.away ?? []) out.push(`${a.left} ${f.inUnit ?? ''} are still at ${a.supplierName} (${a.number}): press Came here on it once they are here, or send them on from there as job work`);
   // Its own store material (the board of the first, the film of a lamination later on) is issued before it starts
   for (const l of f.storeLines) if (!(l.issuedQty > 0)) out.push(`"${l.itemName}" is not issued yet: ask the store (Send for material issue, on its Shop Floor card)`);
   for (const t of f.tools) if (!t.ready) out.push(`${t.label}: ${t.says}`);

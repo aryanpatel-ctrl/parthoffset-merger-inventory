@@ -1,3 +1,4 @@
+import { FilesService } from '../../../integration/files/files.service';
 import { Body, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
 import { assertCan, Principal } from '../../../core/authz/authz';
@@ -15,7 +16,7 @@ import { ShopFloorService } from '../../../modules/manufacturing/shop-floor.serv
 import { platformId } from '../../compat-ids';
 import { CompatController, oldOk } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
-import { docOfType, oldPaging, ownedDoc, readAs, runAs, textOf } from '../orders-shared';
+import { docOfType, oldPaging, ownedDoc, readInPlants, runAs, textOf } from '../orders-shared';
 import { listAsk } from '../production/list-ask';
 
 const READ = 'jobcardgenerate_read';
@@ -32,7 +33,7 @@ const idOr = async (tx: Parameters<typeof platformId>[0], table: Parameters<type
  */
 @CompatController('shop-floor')
 export class CompatShopFloorController {
-  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly floor: ShopFloorService, private readonly material: FloorMaterialService,
+  constructor(private readonly db: DbService, private readonly docs: DocumentService, private readonly files: FilesService, private readonly floor: ShopFloorService, private readonly material: FloorMaterialService,
     private readonly flow: SheetFlowService, private readonly phone: OperatorLinkService, private readonly outbound: OutboundService) {}
 
   @Get()
@@ -40,13 +41,13 @@ export class CompatShopFloorController {
   async list(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
     const { page, limit } = oldPaging(query, 25);
     const { q, statuses } = listAsk(query, 'tab');
-    return oldOk('Shop Floor', mongoIds(await readAs(this.db, who, (ctx) => this.floor.list(ctx, { tab: statuses[0] ?? textOf(query.tab) ?? null, q, page, limit }))));
+    return oldOk('Shop Floor', mongoIds(await readInPlants(this.db, who, READ, (ctx) => this.floor.list(ctx, { tab: statuses[0] ?? textOf(query.tab) ?? null, q, page, limit }))));
   }
 
   @Get('counts')
   @RequirePermission(READ)
   async counts(@Auth() who: Principal) {
-    return oldOk('Shop Floor counts', await readAs(this.db, who, (ctx) => this.floor.counts(ctx)));
+    return oldOk('Shop Floor counts', await readInPlants(this.db, who, READ, (ctx) => this.floor.counts(ctx)));
   }
 
   /** The Shop Floor's work orders (one row each, its operations counted by where they stand): ?tab= ready / waiting / running / done, ?q= */
@@ -55,20 +56,20 @@ export class CompatShopFloorController {
   async orders(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
     const { page, limit } = oldPaging(query, 25);
     const { q, statuses } = listAsk(query, 'tab');
-    return oldOk('Shop Floor', mongoIds(await readAs(this.db, who, (ctx) => this.floor.orders(ctx, { tab: statuses[0] ?? textOf(query.tab) ?? null, q, page, limit }))));
+    return oldOk('Shop Floor', mongoIds(await readInPlants(this.db, who, READ, (ctx) => this.floor.orders(ctx, { tab: statuses[0] ?? textOf(query.tab) ?? null, q, page, limit }))));
   }
 
   @Get('work-orders/counts')
   @RequirePermission(READ)
   async orderCounts(@Auth() who: Principal) {
-    return oldOk('Shop Floor counts', await readAs(this.db, who, (ctx) => this.floor.orderCounts(ctx)));
+    return oldOk('Shop Floor counts', await readInPlants(this.db, who, READ, (ctx) => this.floor.orderCounts(ctx)));
   }
 
   /** One work order's operations as a board: cards in Waiting / Ready / Running / Done */
   @Get('board/:id')
   @RequirePermission(READ)
   async board(@Auth() who: Principal, @Param('id') id: string) {
-    return oldOk('Shop Floor board', mongoIds(await readAs(this.db, who, async (ctx) => {
+    return oldOk('Shop Floor board', mongoIds(await readInPlants(this.db, who, READ, async (ctx) => {
       const woId = await docOfType(ctx, id, WORK_ORDER, NOT_FOUND);
       const out = await this.floor.board(ctx, woId);
       // Who each operation was given to on the phone (owner 2026-12-26), before it starts
@@ -83,7 +84,7 @@ export class CompatShopFloorController {
   async qcQueue(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
     const { page, limit } = oldPaging(query, 25);
     const { q, statuses } = listAsk(query, 'tab');
-    return oldOk('In-process QC', mongoIds(await readAs(this.db, who, (ctx) => this.floor.qcQueue(ctx, { tab: statuses[0] ?? textOf(query.tab) ?? null, q, page, limit }))));
+    return oldOk('In-process QC', mongoIds(await readInPlants(this.db, who, READ, (ctx) => this.floor.qcQueue(ctx, { tab: statuses[0] ?? textOf(query.tab) ?? null, q, page, limit }))));
   }
 
   /** An employee's own link, wherever their job stands (Master › Employees): copied, or stopped for a lost phone */
@@ -113,14 +114,14 @@ export class CompatShopFloorController {
   @Get(':id/:seq')
   @RequirePermission(READ)
   async console(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string) {
-    return oldOk('Operation', mongoIds(await readAs(this.db, who, async (ctx) => this.floor.console(ctx, await docOfType(ctx, id, WORK_ORDER, NOT_FOUND), Number(seq)))));
+    return oldOk('Operation', mongoIds(await readInPlants(this.db, who, READ, async (ctx) => this.floor.console(ctx, await docOfType(ctx, id, WORK_ORDER, NOT_FOUND), Number(seq)))));
   }
 
   /** The operator's phone (owner 2026-12-26): who has it, their link, what they told */
   @Get(':id/:seq/operator')
   @RequirePermission(READ)
   async operator(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string) {
-    return oldOk('Operator', mongoIds(await readAs(this.db, who, async (ctx) => this.phone.panel(ctx, await docOfType(ctx, id, WORK_ORDER, NOT_FOUND), Number(seq)))));
+    return oldOk('Operator', mongoIds(await readInPlants(this.db, who, READ, async (ctx) => this.phone.panel(ctx, await docOfType(ctx, id, WORK_ORDER, NOT_FOUND), Number(seq)))));
   }
 
   /** Send to operator { personId, resend? }: the job shows on their link; the link goes on WhatsApp the first time */
@@ -194,6 +195,7 @@ export class CompatShopFloorController {
       wayReason: body?.wayReason,
       machineId: await idOr(ctx.tx, machines, body?.machineId, 'Machine not found'),
       operatorId: await idOr(ctx.tx, floorPeople, body?.operatorId, 'Operator not found'),
+      helperIds: (await Promise.all((Array.isArray(body?.helperIds) ? body.helperIds as unknown[] : []).map((h) => idOr(ctx.tx, floorPeople, h, 'Helper not found')))).filter((h): h is string => !!h),
       shiftId: await idOr(ctx.tx, shifts, body?.shiftId, 'Shift not found'),
       firstSheet: firstSheetOf(body) ? {
         inspectorId: await idOr(ctx.tx, floorPeople, firstSheetOf(body)?.inspectorId, 'Inspector not found'),
@@ -214,7 +216,7 @@ export class CompatShopFloorController {
   @HttpCode(200)
   @RequirePermission(FLOOR)
   async use(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string, @Body() body: Body) {
-    return oldOk('Sheets used', mongoIds(await this.step(who, id, seq, (ctx, woId, n) => this.flow.use(ctx, woId, n, { category: body?.category, quantity: body?.quantity, fromSeq: body?.fromSeq }))));
+    return oldOk('Sheets used', mongoIds(await this.step(who, id, seq, (ctx, woId, n) => this.flow.use(ctx, woId, n, { category: body?.category, quantity: body?.quantity, fromSeq: body?.fromSeq, fromWoId: body?.fromWoId }))));
   }
 
   @Post(':id/:seq/make-ready/uses/:useId/remove')
@@ -264,7 +266,7 @@ export class CompatShopFloorController {
       for (const m of Array.isArray(body?.materials) ? body.materials as { mrLineId?: unknown; quantity?: unknown }[] : []) materials.push({ mrLineId: await platformId(ctx.tx, mrLines, String(m?.mrLineId ?? ''), 'Material line not found'), quantity: m?.quantity });
       const orders = [];
       for (const o of Array.isArray(body?.orders) ? body.orders as { orderId?: unknown; good?: unknown; sorting?: unknown; waste?: unknown }[] : []) orders.push({ ...o, orderId: await platformId(ctx.tx, ordersReceived, String(o?.orderId ?? ''), 'Sales order not found') });
-      return this.flow.count(ctx, woId, n, { scanId: body?.scanId, good: body?.good, sorting: body?.sorting, scrap: body?.scrap, waste: body?.waste, note: body?.note, materials, orders });
+      return this.flow.count(ctx, woId, n, { scanId: body?.scanId, good: body?.good, sorting: body?.sorting, scrap: body?.scrap, reusable: body?.reusable, finalScrap: body?.finalScrap, reusableReason: body?.reusableReason, scrapReason: body?.scrapReason, waste: body?.waste, note: body?.note, materials, orders });
     });
     return oldOk(`${out.op.label} counted${out.run?.status === 'done' ? ' and finished' : ': QC checks it next'}`, mongoIds(out));
   }
@@ -285,6 +287,15 @@ export class CompatShopFloorController {
   async pause(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string, @Body() body: Body) {
     const out = await runAs(this.db, who, async (ctx) => this.floor.pause(ctx, await ownedDoc(this.docs, ctx, who, id, WORK_ORDER, FLOOR, NOT_FOUND), Number(seq), { reason: body?.reason, note: body?.note }));
     return oldOk(`${out.op.label} paused`, mongoIds(out));
+  }
+
+  /** Stopped because its order is on hold (owner 2027-01-02) { note? } */
+  @Post(':id/:seq/hold-stopped')
+  @HttpCode(200)
+  @RequirePermission(FLOOR)
+  async holdStopped(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string, @Body() body: Body) {
+    const out = await runAs(this.db, who, async (ctx) => this.floor.holdStopped(ctx, await ownedDoc(this.docs, ctx, who, id, WORK_ORDER, FLOOR, NOT_FOUND), Number(seq), { note: body?.note }));
+    return oldOk(`${out.op.label} stopped`, mongoIds(out));
   }
 
   @Post(':id/:seq/resume')
@@ -406,6 +417,20 @@ export class CompatShopFloorController {
     return oldOk(`${out.op.label} finished`, mongoIds(out));
   }
 
+  /** The photos sent with a QC record (JPEG data addresses), kept on the work order: their file ids */
+  private async photos(ctx: Parameters<Parameters<typeof runAs>[2]>[0], woId: string, given: unknown): Promise<string[]> {
+    const list = Array.isArray(given) ? given : [];
+    if (list.length > 4) throw new DomainError('At most 4 photos on one QC record', 422);
+    const pages = list.map((value, i) => {
+      const m = typeof value === 'string' ? /^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/.exec(value) : null;
+      const content = m ? Buffer.from(m[1], 'base64') : null;
+      if (!content || content.length < 4 || content[0] !== 0xff || content[1] !== 0xd8) throw new DomainError(`Photo ${i + 1} could not be read: take it again`, 422);
+      if (content.length > 1_500_000) throw new DomainError(`Photo ${i + 1} is too large`, 422);
+      return { fileName: `qc-photo-${i + 1}.jpg`, ext: '.jpg', content };
+    });
+    return (await this.files.keepFromLink(ctx, woId, pages)).map((f) => f.id);
+  }
+
   /**
    * A QC record { kind: first_sheet | lot | recheck, entryNo? (a lot's), from? (a recheck's: held | rework), quantity?,
    * inspectorId, points: [{ parameter, value }], accepted?, held?, rework?, rejected?, sortingRejected? (a lot's Sorting),
@@ -415,12 +440,17 @@ export class CompatShopFloorController {
   @HttpCode(200)
   @RequirePermission(QC_RIGHT)
   async inspect(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string, @Body() body: Body) {
-    const out = await runAs(this.db, who, async (ctx) => this.floor.inspect(ctx, await ownedDoc(this.docs, ctx, who, id, WORK_ORDER, QC_RIGHT, NOT_FOUND), Number(seq), {
+    const out = await runAs(this.db, who, async (ctx) => {
+      const woId = await ownedDoc(this.docs, ctx, who, id, WORK_ORDER, QC_RIGHT, NOT_FOUND);
+      return this.floor.inspect(ctx, woId, Number(seq), {
+      // Its evidence (0368): up to 4 photos (JPEG, made small on the screen), kept as files of the work order
+      photoFileIds: await this.photos(ctx, woId, body?.photos),
       kind: body?.kind, entryNo: body?.entryNo, from: body?.from, quantity: body?.quantity,
       inspectorId: await idOr(ctx.tx, floorPeople, body?.inspectorId, 'Inspector not found'),
       points: Array.isArray(body?.points) ? body.points as { parameter?: unknown; value?: unknown }[] : [],
-      accepted: body?.accepted, held: body?.held, rework: body?.rework, rejected: body?.rejected, holdReason: body?.holdReason, note: body?.note, sortingRejected: body?.sortingRejected, cause: body?.cause,
-    }));
+      accepted: body?.accepted, held: body?.held, rework: body?.rework, rejected: body?.rejected, holdReason: body?.holdReason, note: body?.note, sortingRejected: body?.sortingRejected, sortingFinal: body?.sortingFinal, scrapFinal: body?.scrapFinal, cause: body?.cause,
+      });
+    });
     const what = out.inspected.kind === 'first_sheet' ? 'First sheet' : out.inspected.kind === 'lot' ? 'Lot' : 'Recheck';
     return oldOk(`${what} QC saved: ${out.inspected.words || out.inspected.result}`, mongoIds(out));
   }
@@ -434,8 +464,8 @@ export class CompatShopFloorController {
   @RequirePermission(QC_RIGHT)
   async decide(@Auth() who: Principal, @Param('id') id: string, @Param('seq') seq: string, @Body() body: Body) {
     const out = await runAs(this.db, who, async (ctx) => this.floor.decide(ctx, await ownedDoc(this.docs, ctx, who, id, WORK_ORDER, QC_RIGHT, NOT_FOUND), Number(seq), {
-      entryNo: body?.entryNo, quantity: body?.quantity, sorted: body?.sorted, useAsIs: body?.useAsIs, rework: body?.rework, scrap: body?.scrap,
-      cause: body?.cause, concession: body?.concession, note: body?.note,
+      entryNo: body?.entryNo, quantity: body?.quantity, sorted: body?.sorted, useAsIs: body?.useAsIs, rework: body?.rework, scrap: body?.scrap, scrapFinal: body?.scrapFinal,
+      cause: body?.cause, concession: body?.concession, customerBy: body?.customerBy, customerOn: body?.customerOn, note: body?.note,
     }));
     return oldOk(`Rejected decided: ${out.decided.words}`, mongoIds(out));
   }

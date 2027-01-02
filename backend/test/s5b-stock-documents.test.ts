@@ -50,7 +50,7 @@ describe('stock transfers', () => {
     expect(made.body.data).toMatchObject({ status: 'draft', fromLocationId: s.t.store, toLocationId: b.id });
     const id = made.body.data.id;
     expect((await http().post(`${T}/${id}/submit`).set(as('ravi'))).status).toBe(201);
-    expect(await lots()).toEqual([['Main store', 'K1', 'unrestricted', 400, 4000], ['Press side', 'K1', 'unrestricted', 200, 2000]]);
+    expect(await lots()).toEqual([['Main store', 'K1', 'unrestricted', 400, 4000], ['Press side', 'K1-A', 'unrestricted', 200, 2000]]); // the part has its own number (gap 3)
     const over = await http().post(T).set(as('ravi')).send({ purpose: 'transfer', toLocationId: b.id, lines: [{ itemId: s.t.paper, storageLocationId: s.t.store, batch: 'K1', quantity: 500 }] });
     expect(over.body.message).toBe('"Art Card - 300 GSM - ITC": only 400 Sheets are in Main store (batch K1).');
     expect((await http().patch(`${T}/${id}`).set(as('ravi')).send({ reason: 'x' })).body.message).toMatch(/is submitted; only a draft can be edited/);
@@ -66,7 +66,7 @@ describe('stock transfers', () => {
     await opening('K1', 100);
     const floor = await s.inT((ctx) => app.get(OrgService).createStorageLocation(ctx, { plantId: s.t.ahd, code: 'FLOOR', name: 'Production Floor', kind: 'production' }));
     const T = '/admin/stock-transfers';
-    const move = (fromLoc: string, toLoc: string) => http().post(T).set(as('ravi')).send({ purpose: 'transfer', toLocationId: toLoc, lines: [{ itemId: s.t.paper, storageLocationId: fromLoc, batch: 'K1', quantity: 40 }] });
+    const move = (fromLoc: string, toLoc: string, batch = 'K1') => http().post(T).set(as('ravi')).send({ purpose: 'transfer', toLocationId: toLoc, lines: [{ itemId: s.t.paper, storageLocationId: fromLoc, batch, quantity: 40 }] });
     const refused = await move(s.t.store, floor.id);
     expect([refused.status, refused.body.message]).toEqual([422, '"Art Card - 300 GSM - ITC" is Store Inventory: it stays in the store until it is issued to its job. Only Floor Inventory items go to Production Floor.']);
     await s.inT((ctx) => app.get(ItemsService).update(ctx, s.t.paper, { stockSection: 'floor' }));
@@ -74,7 +74,7 @@ describe('stock transfers', () => {
     expect(made.status).toBe(201);
     expect((await http().post(`${T}/${made.body.data.id}/submit`).set(as('ravi'))).status).toBe(201);
     await s.inT((ctx) => app.get(ItemsService).update(ctx, s.t.paper, { stockSection: 'store' }));
-    const back = await move(floor.id, s.t.store);
+    const back = await move(floor.id, s.t.store, 'K1-A');
     expect(back.status).toBe(201);
     expect((await http().post(`${T}/${back.body.data.id}/submit`).set(as('ravi'))).status).toBe(201);
   });

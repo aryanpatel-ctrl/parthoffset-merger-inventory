@@ -14,11 +14,15 @@ export const DN = 'DN';
 export const CHARGES_LINE = 'Freight and charges on rejected goods';
 /** The words of its unloading line (the current app's "Unloading / handling on rejected goods"; not on the PO) */
 export const HANDLING_LINE = 'Unloading / handling on rejected goods';
+/** The words of the supplier's discount on damaged goods kept (owner 2027-01-01) */
+export const DISCOUNT_LINE = 'discount on damaged goods kept';
 /** Setting: the GST % of that line (the current app's debit_note_recovered_charges_gst_percent; 0 = not creditable) */
 export const CHARGES_GST = 'debit_note.charges_gst_percent';
 
 /** A goods line: `quantity` in `uom` (the PO's unit) at `unitValue` per that unit; `quantityStock` what it closes short in stock units */
 export interface DebitLine { returnLineId: string; poLineId: string; itemId: string; quantity: number; quantityStock: number; uom: string; unitValue: number; gstPercent: number }
+/** Damaged goods kept (stock units) and what the supplier takes off for them, before GST */
+export interface DiscountLine { returnLineId: string; poLineId: string; itemId: string; quantity: number; uom: string; amount: number; gstPercent: number }
 /**
  * The PO's freight and other charges on the debited goods: on the debit note as its own line at `amount`, or left out
  * with why. `proposed`: the share worked out from the PO (the amount when not said); `reason`: why `amount` differs
@@ -43,8 +47,10 @@ export class DebitNoteService {
   constructor(private readonly docs: DocumentService, private readonly audit: AuditService) {}
 
   /** Called by the purchase return (its decision), in its transaction */
-  async raise(ctx: Ctx, input: { returnId: string; companyId: string; plantId: string; poId: string; supplierId: string; isInterState: boolean; lines: DebitLine[]; charges?: DebitCharges | null; handling?: DebitHandling | null }) {
-    if (!input.lines.length) throw new DomainError('A debit note needs at least one line', 422);
+  async raise(ctx: Ctx, input: { returnId: string; companyId: string; plantId: string; poId: string; supplierId: string; isInterState: boolean; lines: DebitLine[]; discounts?: DiscountLine[]; charges?: DebitCharges | null; handling?: DebitHandling | null }) {
+    const discounts = input.discounts ?? [];
+    const isDiscount = discounts.length > 0;
+    if (!input.lines.length && !isDiscount) throw new DomainError('A debit note needs at least one line', 422);
     const c = input.charges ?? null;
     const proposed = c ? round2(c.proposed ?? c.amount) : null;
     // Left out (with why): the amount it would have been, the proposal
@@ -54,6 +60,7 @@ export class DebitNoteService {
     const extra = [...(charged ? [{ ...charged, description: CHARGES_LINE }] : []), ...(handling ? [{ ...handling, description: HANDLING_LINE }] : [])];
     const money = priceTaxableLines([
       ...input.lines.map((l) => ({ amount: round2(l.quantity * l.unitValue), gstPercent: l.gstPercent })),
+      ...discounts.map((l) => ({ amount: round2(l.amount), gstPercent: l.gstPercent })),
       ...extra.map((x) => ({ amount: x.amount, gstPercent: x.gstPercent })),
     ], { isInterState: input.isInterState });
     const [s] = await ctx.tx.select().from(suppliers).where(eq(suppliers.id, input.supplierId));
@@ -65,7 +72,7 @@ export class DebitNoteService {
       igstAmount: String(money.igstAmount), totalAmount: String(money.totalAmount),
       supplierSnapshot: { name: s.name, code: s.code, gstin: s.gstin, stateCode: s.stateCode, address: s.address, city: s.city, pincode: s.pincode, email: s.email, phone: s.phone },
       chargesLeftOutReason: leftOut?.reason ?? null, chargesLeftOutAmount: leftOut ? String(leftOut.amount) : null,
-      chargesProposed: proposed === null ? null : String(proposed), chargesReason: c?.reason ?? null,
+      chargesProposed: proposed === null ? null : String(proposed), chargesReason: c?.reason ?? null, isDiscount,
       createdBy: ctx.userId,
     });
     const priced = (i: number) => ({
@@ -73,7 +80,7 @@ export class DebitNoteService {
       sgstAmount: String(money.lines[i].sgstAmount), igstAmount: String(money.lines[i].igstAmount), amount: String(round2(money.lines[i].amount + money.lines[i].gstAmount)),
     });
     // Its goods lines' HSN codes: their PO lines' (as the PO went out), else the items' (a debit note line is written once)
-    const goodsIds = input.lines.map((l) => l.poLineId);
+    const goodsIds = [...input.lines, ...discounts].map((l) => l.poLineId);
     const hsnRows = goodsIds.length ? (await ctx.tx.execute<{ id: string; hsn: string | null }>(sql`
       select p.id, coalesce(p.hsn_code, i.hsn_code) as hsn from po_lines p join items i on i.id = p.item_id where p.id in ${goodsIds}`)).rows : [];
     const hsnOf = new Map(hsnRows.map((r) => [r.id, r.hsn]));
@@ -82,9 +89,14 @@ export class DebitNoteService {
         tenantId: ctx.tenantId, debitNoteId: id, lineNo: i + 1, kind: 'goods', returnLineId: l.returnLineId, poLineId: l.poLineId, itemId: l.itemId, hsnCode: hsnOf.get(l.poLineId) ?? null,
         quantity: String(l.quantity), quantityStock: String(l.quantityStock), uom: l.uom, unitValue: String(l.unitValue), ...priced(i),
       })),
+      // What was taken off for the goods kept: the rate is the discount per unit; nothing closes short on the PO
+      ...discounts.map((l, i) => ({
+        tenantId: ctx.tenantId, debitNoteId: id, lineNo: input.lines.length + 1 + i, kind: 'discount', description: DISCOUNT_LINE, returnLineId: l.returnLineId, poLineId: l.poLineId, itemId: l.itemId,
+        hsnCode: hsnOf.get(l.poLineId) ?? null, quantity: String(l.quantity), quantityStock: '0', uom: l.uom, unitValue: String(Math.round((l.amount / l.quantity) * 1e6) / 1e6), ...priced(input.lines.length + i),
+      })),
       ...extra.map((x, i) => ({
-        tenantId: ctx.tenantId, debitNoteId: id, lineNo: input.lines.length + 1 + i, kind: 'charges', description: x.description, quantity: '1', uom: null,
-        unitValue: String(x.amount), ...priced(input.lines.length + i),
+        tenantId: ctx.tenantId, debitNoteId: id, lineNo: input.lines.length + discounts.length + 1 + i, kind: 'charges', description: x.description, quantity: '1', uom: null,
+        unitValue: String(x.amount), ...priced(input.lines.length + discounts.length + i),
       })),
     ]);
     // Left out, or charged at another amount than the proposal, by whoever raised it: the reason and the amounts, in
@@ -98,6 +110,13 @@ export class DebitNoteService {
       await this.audit.record(ctx, { docType: DN, docId: id, action: 'update', changes: [{ field: 'unloading / handling on rejected goods', from: null, to: handling.amount }] });
     }
     return { id, number: registered.label };
+  }
+
+  /** The discounts on damaged goods kept of a return: each its own debit note */
+  async discountsOf(ctx: Ctx, returnId: string) {
+    const res = await ctx.tx.execute<{ id: string; number: string; status: string; total: string }>(sql`
+      select dn.id, d.number, d.status, dn.total_amount as total from debit_notes dn join documents d on d.id = dn.id where dn.return_id = ${returnId} and dn.is_discount order by dn.created_at`);
+    return res.rows.map((r) => ({ id: r.id, number: r.number, status: r.status, totalAmount: Number(r.total) }));
   }
 
   /** Recorded settled (the supplier's credit note or payment): once, for the whole amount */
@@ -132,7 +151,7 @@ export class DebitNoteService {
   /** Cancelled after a dispute (the caller reopens its return: PurchaseReturnService.cancelDebitNote) */
   async cancel(ctx: Ctx, dnId: string, reason: string) {
     const dn = await this.get(ctx, dnId);
-    if (dn.status !== 'disputed') throw new DomainError(`Cannot cancel debit note in '${dn.status}' status. Only a disputed debit note can be cancelled (its return then waits for the supplier's decision again).`, 409);
+    if (dn.status !== 'disputed') throw new DomainError(`Cannot cancel debit note in '${dn.status}' status. Only a disputed debit note can be cancelled${dn.isDiscount ? '.' : ' (its return then waits for the supplier\'s decision again).'}`, 409);
     await this.docs.transition(ctx, { id: dnId, action: 'cancel', reason });
     await ctx.tx.update(debitNotes).set({ cancelledAt: new Date() }).where(eq(debitNotes.id, dnId));
     return this.get(ctx, dnId);
@@ -158,16 +177,16 @@ export class DebitNoteService {
     const rows = await ctx.tx.select({ l: debitNoteLines, itemName: items.name }).from(debitNoteLines).leftJoin(items, eq(items.id, debitNoteLines.itemId))
       .where(eq(debitNoteLines.debitNoteId, dnId)).orderBy(asc(debitNoteLines.lineNo));
     const lines = rows.map(({ l, itemName }) => ({
-      id: l.id, lineNo: l.lineNo, kind: l.kind as 'goods' | 'charges', returnLineId: l.returnLineId, poLineId: l.poLineId, itemId: l.itemId, itemName: l.description ?? itemName ?? '',
+      id: l.id, lineNo: l.lineNo, kind: l.kind as 'goods' | 'charges' | 'discount', returnLineId: l.returnLineId, poLineId: l.poLineId, itemId: l.itemId, itemName: l.kind === 'discount' ? `${itemName}: ${l.description}` : l.description ?? itemName ?? '',
       quantity: Number(l.quantity), quantityStock: l.quantityStock === null ? Number(l.quantity) : Number(l.quantityStock), uom: l.uom, unitValue: Number(l.unitValue), taxableAmount: Number(l.taxableAmount), gstPercent: Number(l.gstPercent), cgstAmount: Number(l.cgstAmount),
       sgstAmount: Number(l.sgstAmount), igstAmount: Number(l.igstAmount), amount: Number(l.amount), hsnCode: l.hsnCode,
     }));
     return {
-      id: h.id, number: doc.label, status: doc.status, companyId: h.companyId, plantId: h.plantId, returnId: h.returnId, poId: h.poId, supplierId: h.supplierId,
+      id: h.id, number: doc.label, status: doc.status, companyId: h.companyId, plantId: h.plantId, returnId: h.returnId, poId: h.poId, supplierId: h.supplierId, isDiscount: h.isDiscount,
       isInterState: h.isInterState, taxableAmount: Number(h.taxableAmount), cgstAmount: Number(h.cgstAmount), sgstAmount: Number(h.sgstAmount), igstAmount: Number(h.igstAmount),
       totalAmount: Number(h.totalAmount),
       // The taxable amount's two parts: the goods, and the PO's freight and other charges on them (their own line)
-      goodsAmount: round2(lines.filter((l) => l.kind === 'goods').reduce((t, l) => t + l.taxableAmount, 0)),
+      goodsAmount: round2(lines.filter((l) => l.kind !== 'charges').reduce((t, l) => t + l.taxableAmount, 0)),
       chargesAmount: round2(lines.filter((l) => l.kind === 'charges').reduce((t, l) => t + l.taxableAmount, 0)),
       chargesLeftOut: h.chargesLeftOutReason ? { reason: h.chargesLeftOutReason, amount: Number(h.chargesLeftOutAmount) } : null,
       // Its charge lines: the freight and charges (the proposal worked out from the PO, what was charged, why it
@@ -194,7 +213,7 @@ export class DebitNoteService {
     const res = await ctx.tx.execute<{ supplier_id: string }>(sql`
       select distinct dn.supplier_id from debit_note_lines dl join debit_notes dn on dn.id = dl.debit_note_id join po_lines pl on pl.id = dl.po_line_id
         join documents d on d.id = dn.id
-      where pl.mr_line_id in ${mrLineIds} and d.status <> 'cancelled'`);
+      where pl.mr_line_id in ${mrLineIds} and d.status <> 'cancelled' and not dn.is_discount`);
     return new Set(res.rows.map((r) => r.supplier_id));
   }
 }

@@ -36,6 +36,7 @@ afterAll(async () => { await app?.close(); });
 const STOCK_ONLY = 'nothing is made from it but its own stock posting, which its cancel reverses';
 const CANCEL_WITHOUT_GUARD: Record<string, string> = {
   ADJ: STOCK_ONLY, STE: STOCK_ONLY, TRF: STOCK_ONLY, MI: STOCK_ONLY, DN: STOCK_ONLY,
+  CP: STOCK_ONLY,
   AUD: 'a stock audit has nothing made from it',
   FGM: STOCK_ONLY,
   GRN: 'its own check (GrnService.cancelPosted): refused while its goods are issued, used or held or its return was dealt with; its draft return is cancelled with it',
@@ -56,7 +57,7 @@ const NO_PAGE: Record<string, string> = {
 };
 
 /** The types of inventory and manufacturing (their links open a page of the two modules) */
-const OURS = ['MR', 'PRQ', 'RFQ', 'QR', 'QT', 'PO', 'GATE', 'GRN', 'MI', 'ADJ', 'STE', 'TRF', 'PR', 'DN', 'QH', 'MATDOC'];
+const OURS = ['MR', 'PRQ', 'RFQ', 'QR', 'QT', 'PO', 'GATE', 'GRN', 'MI', 'ADJ', 'STE', 'TRF', 'PR', 'DN', 'QH', 'CP', 'MATDOC'];
 
 const reach = (t: DocumentType, from: string[]): Set<string> => {
   const seen = new Set(from);

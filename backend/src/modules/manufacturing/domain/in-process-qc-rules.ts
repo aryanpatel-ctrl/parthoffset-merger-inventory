@@ -16,7 +16,15 @@ export type RecheckFrom = (typeof RECHECK_FROM)[number];
 export type QcResult = 'approved' | 'rejected';
 
 /** One check point of the template as QC is asked it */
-export interface TemplatePoint { parameter: string; numeric: boolean; min: number | null; max: number | null; expected: string | null; unit: string | null }
+export interface TemplatePoint { parameter: string; numeric: boolean; min: number | null; max: number | null; expected: string | null; unit: string | null;
+  /** 0368: the target aimed at, the instrument it is read with, how many samples are read (1 when not said) */
+  target?: number | null; instrument?: string | null; instrumentId?: string | null; samples?: number }
+
+/** The readings given for a measured point: a number, several in a list, or typed with commas or spaces between */
+export const readingsOf = (raw: unknown): number[] => {
+  const parts = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(/[\s,;]+/) : [raw];
+  return parts.filter((x) => x !== undefined && x !== null && String(x).trim() !== '').map((x) => Number(x));
+};
 
 /** What a Pass / Fail point takes: pass or fail (any case) */
 const passWord = (v: unknown): boolean | null => {
@@ -35,10 +43,13 @@ export const markPoints = (points: TemplatePoint[], given: { parameter?: unknown
   for (const p of points) {
     const raw = byName.get(p.parameter.trim().toLowerCase());
     if (p.numeric) {
-      const n = raw === undefined || raw === null || raw === '' ? NaN : Number(raw);
-      if (!Number.isFinite(n)) { missing.push(p.parameter); continue; }
-      const pass = (p.min === null || n >= p.min) && (p.max === null || n <= p.max);
-      marks.push({ ...p, value: String(n), pass });
+      // Every sample asked is read (0368); each reading within the limits, or the point fails
+      const readings = readingsOf(raw);
+      const samples = Math.max(1, p.samples ?? 1);
+      if (readings.length !== samples || readings.some((n) => !Number.isFinite(n))) { missing.push(samples > 1 ? `${p.parameter} (${samples} readings)` : p.parameter); continue; }
+      const pass = readings.every((n) => (p.min === null || n >= p.min) && (p.max === null || n <= p.max));
+      const average = Math.round((readings.reduce((t, n) => t + n, 0) / readings.length) * 10000) / 10000;
+      marks.push({ ...p, value: readings.join(', '), pass, ...(samples > 1 || p.target != null || p.instrument ? { readings, average } : {}) });
     } else {
       const pass = passWord(raw);
       if (pass === null) { missing.push(p.parameter); continue; }

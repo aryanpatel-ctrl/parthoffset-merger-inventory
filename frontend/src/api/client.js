@@ -17,6 +17,9 @@ const defaultOptions = {
  * Get the current access token from localStorage
  * Token is read fresh on each request to avoid stale token issues
  */
+/** The key of this computer once it is registered as a scanner */
+export const SCANNER_KEY = 'scanner-key';
+
 const getToken = () => {
   return localStorage.getItem(STORAGE_KEYS.ACCESS_TOKEN);
 };
@@ -40,6 +43,9 @@ const buildHeaders = (customHeaders = {}) => {
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   }
+  // A registered scanner says which one it is (Stock Transfer, Scan records, Scanners)
+  const scanner = localStorage.getItem(SCANNER_KEY);
+  if (scanner) headers['X-Scanner'] = scanner;
 
   return headers;
 };
@@ -149,6 +155,34 @@ const rememberVersion = (endpoint, options, answer) => {
 };
 
 /**
+ * One save is done once (owner 2027-01-01): each save goes with a key. When no answer came (the connection dropped, the
+ * server was restarting) the same save sent again goes with the same key, and the server gives the first answer instead
+ * of making a second one. Kept for the tab for ten minutes; an answered save forgets its key
+ */
+const UNANSWERED = "api:unanswered";
+const UNANSWERED_MS = 10 * 60_000;
+const readUnanswered = () => {
+  try { return Object.fromEntries(Object.entries(JSON.parse(sessionStorage.getItem(UNANSWERED) || "{}")).filter(([, v]) => Date.now() - v.at < UNANSWERED_MS)); } catch { return {}; }
+};
+const keepUnanswered = (id, key) => {
+  try {
+    const all = readUnanswered();
+    if (!key && !all[id]) return;
+    if (key) all[id] = { key, at: Date.now() }; else delete all[id];
+    sessionStorage.setItem(UNANSWERED, JSON.stringify(all));
+  } catch { /* no session storage: the save still goes, without its memory */ }
+};
+/** A save in a few letters: its address and what is sent (two 32-bit hashes; the server compares the whole save) */
+const nameOfSave = (text) => {
+  let a = 5381; let b = 52711;
+  for (let i = 0; i < text.length; i += 1) { const c = text.charCodeAt(i); a = (a * 33) ^ c; b = (b * 31) ^ c; a |= 0; b |= 0; }
+  return `${(a >>> 0).toString(36)}-${(b >>> 0).toString(36)}-${text.length}`;
+};
+export const newSaveKey = () => (globalThis.crypto?.randomUUID ? globalThis.crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`);
+/** No answer came: the save may have been done or not */
+export const isUnanswered = (error) => !error?.status || [502, 503, 504].includes(error.status);
+
+/**
  * Make an API request
  * @param {string} endpoint - API endpoint (without base URL), e.g. "/supplier". An absolute http(s) URL is used as-is.
  * @param {Object} options - Fetch options. `options.signal` (AbortSignal) is passed to fetch, so a
@@ -166,9 +200,14 @@ const request = async (endpoint, options = {}, retryCount = 0) => {
   // A file upload (FormData): the browser sets the multipart Content-Type with its boundary; the JSON default must go
   if (typeof FormData !== 'undefined' && options.body instanceof FormData) delete config.headers['Content-Type'];
 
+  const isSave = (options.method || 'GET').toUpperCase() !== 'GET' && !(typeof FormData !== 'undefined' && options.body instanceof FormData);
+  const saveId = isSave && !config.headers['Idempotency-Key'] ? nameOfSave(`${options.method} ${endpoint} ${sent.body ?? ''}`) : null;
+  if (saveId) config.headers['Idempotency-Key'] = readUnanswered()[saveId]?.key ?? newSaveKey();
+
   try {
     const response = await fetch(url, config);
     const answer = await handleResponse(response);
+    if (saveId) keepUnanswered(saveId, null);
     rememberVersion(endpoint, options, answer);
     // Something changed: the lists, their counts and the home page read again when next shown (queryClient listens)
     if ((options.method || 'GET').toUpperCase() !== 'GET' && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('api:changed', { detail: { endpoint } }));
@@ -176,6 +215,7 @@ const request = async (endpoint, options = {}, retryCount = 0) => {
   } catch (error) {
     // A cancelled request (page left, newer query) is not an API failure: pass it on untouched
     if (error?.name === 'AbortError') throw error;
+    if (saveId) keepUnanswered(saveId, isUnanswered(error) ? config.headers['Idempotency-Key'] : null);
     // A GET that failed on the network or with a server error is tried once more after a short pause (TEAM).
     // 4xx answers (not found, no permission, version conflict, ...) would come back the same: not retried.
     const isGet = !options.method || options.method.toUpperCase() === 'GET';

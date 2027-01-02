@@ -106,7 +106,7 @@ export default function LowStockList({ onBack }) {
                     {!!r.openReorderMrs?.length && <Text fontSize="10px" color="gray.600">{`Asked on ${r.openReorderMrs.map((m) => m.number).join(", ")}`}</Text>}
                   </Td>
                   <Td px={2} fontSize="xs" whiteSpace="nowrap">{qty(p.freeNow, r.unit)}</Td>
-                  <Td px={2} fontSize="xs" whiteSpace="nowrap">{qty(coming, r.unit)}</Td>
+                  <Td px={2} fontSize="xs" whiteSpace="nowrap">{qty(coming, r.unit)}{p.late > 0 && <Text fontSize="10px" color="red.600" data-testid="low-late">{`Late ${qty(p.late, r.unit)} on ${(p.docs?.late || []).map((d) => d.number).join(", ")}`}</Text>}</Td>
                   <Td px={2} fontSize="xs" whiteSpace="nowrap">{qty(p.wantedByApproved, r.unit)}</Td>
                   <Td px={2} fontSize="xs" whiteSpace="nowrap" color={(p.projected || 0) < 0 ? "red.600" : undefined}>{qty(p.projected, r.unit)}</Td>
                   <Td px={2} fontSize="xs" whiteSpace="nowrap">{r.fromJobs ? "—" : qty(r.reorderLevel, r.unit)}</Td>

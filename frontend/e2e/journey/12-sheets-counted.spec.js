@@ -1,13 +1,13 @@
 /**
  * Paper bought by the Kg, its sheets counted at receipt (owner 2026-11-03; SAP / D365: catch weight): the GRN form's
- * Sheets counted box (paper lines bought in another unit only) shows what the weight gives; the GRN page shows expected
- * and counted; stock takes the count at the weight's value once QC is done.
+ * Sheets counted box is all the store fills (owner 2027-01-01: no Kg after the PO); the GRN page shows the sheets; stock
+ * takes the count at the weight's value once QC is done.
  */
 import { test, expect, approvedMr, day, ddmmyyyy, idOf, sentPo } from "./support";
 
 test.use({ actionTimeout: 15_000 });
 
-test("Sheets counted: the form shows the sheets the weight gives and the difference; the GRN page shows expected and counted", async ({ team, admin, seed }) => {
+test("Sheets counted: a paper bought by the Kg is received by its sheets only, on the form and on the GRN page", async ({ team, admin, seed }) => {
   const paper = await admin.post("/paper", { paperType: ((t) => t?._id ?? t?.id)(await admin.post("/paper-type", { name: "PT Count", status: 1 })), quality: "Count Board", gsm: 300, mill: "ITC", sizeWidth: "23", sizeLength: "36", hsnCode: "4810", status: "1" });
   const supplier = idOf(await admin.post("/supplier", { supplierName: "Weight Paper Mart", itemTypes: ["paper"], gstRegistrationType: "unregistered", status: 1 }));
   // 100 kg of 23 × 36 in, 300 GSM = 624 sheets by the PO's conversion (6.24 a kg)
@@ -15,20 +15,23 @@ test("Sheets counted: the form shows the sheets the weight gives and the differe
   const store = await team.page("storekeeper");
   const storeApi = await team.api("storekeeper");
 
-  await test.step("Form: the paper line in Kg has a Sheets counted box; 620 typed → expected 624 (-4, -0.6%)", async () => {
+  await test.step("Form: the paper bought in Kg asks only its sheets; nothing is worked out from the weight (owner 2027-01-01)", async () => {
     await store.goto(`/admin/inventory/grn/create?poId=${po.poId}`);
     const box = store.getByRole("spinbutton", { name: /^Sheets counted/ });
     await expect(box).toBeVisible();
-    await expect(store.getByText("expected 624", { exact: true })).toBeVisible();
     await box.fill("620");
-    await expect(store.getByText("expected 624 (-4, -0.6%)")).toBeVisible();
+    await expect(store.getByText(/expected 624/i)).toHaveCount(0);
+    await expect(store.getByRole("row").filter({ has: box })).not.toContainText(/\bKg\b/);
   });
 
-  await test.step("Saved with the count: the GRN page says expected 624 Sheets, counted 620", async () => {
+  await test.step("Saved with the count: the GRN page says 620 Sheets, no Kg and no difference", async () => {
     const grn = await storeApi.post("/inventory/grn", { purchaseOrder: po.poId, receiptDate: day(0), items: [{ poItemIndex: 0, receivedQty: 100, countedStockQty: 620, storageLocation: seed.bin.id }] });
-    expect(grn.items[0]).toMatchObject({ expectedStockQty: 624, countedStockQty: 620, countDifference: -4 });
+    expect(grn.items[0]).toMatchObject({ countedStockQty: 620 });
     await store.goto(`/admin/inventory/grn/${idOf(grn)}`);
-    await expect(store.getByText(/Expected 624 Sheets · counted 620 Sheets \(-4\)/)).toBeVisible();
+    const line = store.getByRole("row").filter({ hasText: paper.name }).first();
+    await expect(line).toContainText("620");
+    await expect(line).not.toContainText(/\bKg\b/);
+    await expect(store.getByText(/Expected 624/)).toHaveCount(0);
   });
 });
 

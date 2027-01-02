@@ -202,7 +202,27 @@ export class ProcurementQuantitiesService {
       from po_lines l join purchase_orders p on p.id = l.po_id join documents d on d.id = p.id
       where p.company_id = ${companyId} and l.item_id in ${itemIds} and d.status in ${OPEN_PO} and l.status not in ('cancelled', 'closed_short')
       group by l.item_id, d.id, d.number order by d.number nulls last, d.id`);
-    return res.rows.map((r) => ({ itemId: r.item_id, docId: r.doc_id, number: r.number ?? 'Draft PO', q: Number(r.q), expectedOn: r.expected_on }));
+    const late = new Map<string, number>();
+    for (const l of (await this.lateLines(ctx, sql`p.company_id = ${companyId}`, itemIds)).values()) late.set(`${l.itemId}|${l.poId}`, (late.get(`${l.itemId}|${l.poId}`) ?? 0) + l.late);
+    return res.rows.map((r) => {
+      const over = Math.round((late.get(`${r.item_id}|${r.doc_id}`) ?? 0) * 1000) / 1000;
+      return { itemId: r.item_id, docId: r.doc_id, number: r.number ?? 'Draft PO', q: Math.round((Number(r.q) - over) * 1000) / 1000, late: over, expectedOn: r.expected_on };
+    });
+  }
+
+  /**
+   * Open PO lines past their delivery date, by line, with what of each is late: still open and not here (a GRN not posted
+   * yet, or the PO at the gate, is material that came). Nothing may count on it until the PO has a new delivery date
+   */
+  private async lateLines(ctx: Ctx, where: SQL, itemIds: string[]) {
+    const rows = (await ctx.tx.execute<{ id: string; po_id: string; item_id: string; open: string }>(sql`
+      select l.id, l.po_id, l.item_id, l.quantity_stock - l.received_stock - l.closed_short_stock as open
+      from po_lines l join purchase_orders p on p.id = l.po_id join documents d on d.id = p.id join companies c on c.id = p.company_id
+      where ${where} and l.item_id in ${itemIds} and d.status in ${OPEN_PO} and l.status not in ('cancelled', 'closed_short')
+        and l.quantity_stock - l.received_stock - l.closed_short_stock > 0
+        and coalesce(l.delivery_date, p.delivery_date) < (now() at time zone c.time_zone)::date`)).rows;
+    const here = await this.receipts.arrivedOn(ctx, [...new Set(rows.map((r) => r.po_id))]);
+    return new Map(rows.map((r) => [r.id, { poId: r.po_id, itemId: r.item_id, late: here.atGate.has(r.po_id) ? 0 : Math.max(0, Number(r.open) - (here.lines.get(r.id) ?? 0)) }]));
   }
 
   /** Per item, what the company's open RFQs ask, by RFQ: [{ itemId, docId, number, q }] */
@@ -229,21 +249,16 @@ export class ProcurementQuantitiesService {
   async spareSupply(ctx: Ctx, plantId: string, itemIds: string[]) {
     if (!itemIds.length) return [];
     const spare = sql`(ml.id is null or m.mr_type = 'advance' or (m.mr_type = 'reorder' and ml.parent_line_id is null))`;
-    const res = await ctx.tx.execute<{ item_id: string; doc_id: string; number: string | null; q: string }>(sql`
-      select l.item_id, d.id as doc_id, d.number, sum(greatest(0, l.quantity_stock - l.received_stock - l.closed_short_stock)) as q
+    // Per PO line: what is open less what an urgent job took of it (owner 2026-11-23); a late line only what of it is here
+    const late = await this.lateLines(ctx, sql`p.plant_id = ${plantId}`, itemIds);
+    const onPos = (await ctx.tx.execute<{ id: string; item_id: string; doc_id: string; number: string | null; open: string; taken: string }>(sql`
+      select l.id, l.item_id, d.id as doc_id, d.number, greatest(0, l.quantity_stock - l.received_stock - l.closed_short_stock) as open,
+        coalesce((select sum(mv.quantity) from supply_moves mv where mv.po_line_id = l.id and mv.undone_at is null), 0) - greatest(0, l.received_stock) as taken
       from po_lines l join purchase_orders p on p.id = l.po_id join documents d on d.id = p.id
       left join mr_lines ml on ml.id = l.mr_line_id left join material_requisitions m on m.id = ml.mr_id
-      where p.plant_id = ${plantId} and l.item_id in ${itemIds} and d.status in ${OPEN_PO} and l.status not in ('cancelled', 'closed_short') and ${spare}
-      group by l.item_id, d.id, d.number
-      union all
-      -- Taken for an urgent job (owner 2026-11-23): no longer spare
-      select l.item_id, d.id as doc_id, d.number, -sum(greatest(0, m.quantity - greatest(0, l.received_stock))) as q
-      from supply_moves m join po_lines l on l.id = m.po_line_id join purchase_orders p on p.id = l.po_id join documents d on d.id = p.id
-      left join mr_lines ml on ml.id = l.mr_line_id left join material_requisitions m2 on m2.id = ml.mr_id
-      where m.undone_at is null and p.plant_id = ${plantId} and l.item_id in ${itemIds} and d.status in ${OPEN_PO} and l.status not in ('cancelled', 'closed_short')
-        and (ml.id is null or m2.mr_type = 'advance' or (m2.mr_type = 'reorder' and ml.parent_line_id is null))
-      group by l.item_id, d.id, d.number
-      union all
+      where p.plant_id = ${plantId} and l.item_id in ${itemIds} and d.status in ${OPEN_PO} and l.status not in ('cancelled', 'closed_short') and ${spare}`)).rows
+      .map((r) => ({ item_id: r.item_id, doc_id: r.doc_id, number: r.number, q: Math.max(0, Number(r.open) - (late.get(r.id)?.late ?? 0) - Math.max(0, Number(r.taken))) }));
+    const res = await ctx.tx.execute<{ item_id: string; doc_id: string; number: string | null; q: string }>(sql`
       select l.item_id, d.id as doc_id, d.number, sum(l.quantity) as q
       from rfq_lines l join rfqs r on r.id = l.rfq_id join documents d on d.id = r.id
       left join mr_lines ml on ml.id = l.mr_line_id left join material_requisitions m on m.id = ml.mr_id
@@ -255,9 +270,9 @@ export class ProcurementQuantitiesService {
       left join mr_lines ml on ml.id = l.mr_line_id left join material_requisitions m on m.id = ml.mr_id
       where r.plant_id = ${plantId} and l.item_id in ${itemIds} and d.status = 'closed' and rd.status in ('pending', 'sent_for_po') and ${spare}
       group by l.item_id, d.id, d.number having sum(greatest(0, a.quantity - ${awardOrderedSql('a')})) > 0`);
-    // One figure per item and document (a move's minus folds into its PO's spare)
+    // One figure per item and document
     const sum = new Map<string, { itemId: string; docId: string; number: string; q: number }>();
-    for (const r of res.rows) {
+    for (const r of [...onPos, ...res.rows]) {
       const key = `${r.item_id}|${r.doc_id}`;
       const had = sum.get(key) ?? { itemId: r.item_id, docId: r.doc_id, number: r.number ?? 'Draft PO', q: 0 };
       had.q += Number(r.q);

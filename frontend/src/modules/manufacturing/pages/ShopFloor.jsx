@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { Helmet } from "react-helmet";
+import { ExpectedText } from "../components/Expected";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Box, Link, Tag, Text } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import ListingLayout from "../../../Admin/layouts/ListingLayout";
 import RowOpen from "../components/RowOpen";
+import CustomButton from "../../../shared/components/forms/CustomButton";
 import { formatDate } from "../../../shared/doc/format.js";
 import { StatusTabs } from "../../../shared/list/StatusParts";
 import { FLOOR_TABS, PRIORITY_WORDS } from "../woWords";
@@ -53,10 +55,16 @@ export default function ShopFloor() {
           { name: "Placed", value: "placed", render: (r) => <span data-testid="sb-row-placed">{`${r.placed} of ${r.operations}`}</span> },
           { name: "Ends", value: "ends", render: (r) => (r.ends ? <Text as="span" color={r.dueDate && r.ends > String(r.dueDate).slice(0, 10) ? "red.600" : "green.700"}>{formatDate(r.ends)}</Text> : "-") },
           { name: "Operations done", value: "done", render: (r) => `${r.done} of ${r.operations}` },
+          { name: "Will give (pcs)", value: "forecast", sortValue: null, render: (r) => <ExpectedText forecast={r.forecast} /> },
           { name: "Now", value: "tab", render: (r) => <Tag size="sm" variant="solid" bg={FLOOR_TABS[r.tab]?.color} color="white" whiteSpace="nowrap" data-state={r.tab}>{FLOOR_TABS[r.tab]?.label || r.tab}</Tag> },
           { name: "Operations now", value: "now", render: (r) => <Text as="span" display="inline-block" minW="160px" maxW="320px" whiteSpace="normal">{r.now}</Text> },
         ]}
-        extraButtons={<StatusTabs tabs={tabs} tab={tab} onTab={setTab} testId="shop-floor-tabs" />}
+        extraButtons={(
+          <>
+            <StatusTabs tabs={tabs} tab={tab} onTab={setTab} testId="shop-floor-tabs" />
+            <CustomButton onClick={() => navigate("/admin/manufacturing/shop-floor/machines")} style={{ height: "1.5rem", fontSize: "0.75rem" }} data-testid="shop-floor-machines">By machine</CustomButton>
+          </>
+        )}
         createPermission={false}
         updatePermission={false}
         deletePermission={false}

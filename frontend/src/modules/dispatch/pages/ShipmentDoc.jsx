@@ -11,6 +11,7 @@ import DocTimeline from "../../../shared/doc/DocTimeline";
 import { useDocAction, useFlowDoc } from "../../../shared/doc/useFlowDoc";
 import { formatDate, formatMoney, formatNumber } from "../../../shared/doc/format.js";
 import { ErpCard, ErpFields, ErpGrid, ErpHeadline, ErpPageHead, ErpSection, ErpSidebar, IndicatorPill } from "../../../shared/erp";
+import { dayIn } from "../../../utils/companyTime";
 
 const idOf = (v) => (v && typeof v === "object" ? v._id ?? v.id : v) || "";
 const str = (v) => (v === null || v === undefined ? "" : String(v));
@@ -27,7 +28,7 @@ const formOf = (s) => ({
   parcels: (s.parcels || []).map((p) => ({ length: str(p.length), width: str(p.width), height: str(p.height), weight: str(p.weight), count: str(p.count) })),
   dispatchIds: (s.dispatches || []).map((d) => idOf(d._id ?? d.id)),
 });
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => dayIn();
 const EMPTY = { ...formOf({ pickupFromType: "Company", deliveryToType: "Customer", pickupFrom: "09:00", pickupTo: "17:00", shipmentType: "Goods", pickupType: "Pickup", pickupDate: today(), valueOfGoods: "" }) };
 
 /**

@@ -45,6 +45,8 @@ test("PO page → GRN form → QC → post: the screens and the ledger agree", a
   await page.goto(`/admin/inventory/purchase-order/${poId}`);
   await page.getByRole("button", { name: "New GRN" }).click();
   await expect(page).toHaveURL(new RegExp(`/inventory/grn/${draftId}$`), { timeout: 15_000 });
+  // The GRN's own page is open (the PO page has an Edit too)
+  await expect(pill).toHaveText("Draft");
   // Edit: the form on the draft, the received quantity, batch and bin set, saved; then Send to QC on its page
   await page.getByRole("button", { name: "Edit", exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/inventory/grn/edit/${draftId}$`));

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Helmet } from "react-helmet";
-import { Box, Checkbox, FormControl, HStack, Link, SimpleGrid, Skeleton, Table, Tag, Tbody, Td, Text, Th, Thead, Tooltip, Tr } from "@chakra-ui/react";
+import { Box, Checkbox, FormControl, HStack, Link, Select, SimpleGrid, Skeleton, Table, Tag, Tbody, Td, Text, Th, Thead, Tooltip, Tr } from "@chakra-ui/react";
 import apiClient from "../../../api/client";
 import FormLayout from "../../../Admin/layouts/FormLayout";
 import SectionLayout from "../../../Admin/layouts/SectionLayout";
@@ -11,12 +11,14 @@ import CustomInput from "../../../shared/components/forms/CustomInput";
 import CustomButton from "../../../shared/components/forms/CustomButton";
 import { ReasonDialog } from "../../../shared/doc";
 import { formatDate } from "../../../shared/doc/format.js";
+import { printPaper } from "../../../shared/scan/printPaper";
 import { useDocAction } from "../../../shared/doc/useFlowDoc";
 import { usePermission } from "../../../hooks/usePermission";
-import { JWO_TABS, jwoColour } from "../woWords";
+import { holdWords, JWO_TABS, jwoColour } from "../woWords";
 import JobWorkGoesWith from "../components/JobWorkGoesWith";
 import { OperationDetails } from "../components/JobDetails";
 import StatusFlowStepper from "../../inventory/components/StatusFlowStepper";
+import { dayIn } from "../../../utils/companyTime";
 
 /** Owner 2026-12-25: Draft (Send for challan) → Challan (at the job worker) → Inward Receipt (good back, waste worked out, QC) → Closed */
 const JWO_STEPS = [
@@ -54,7 +56,12 @@ export default function JobWorkDoc() {
   const [rcv, setRcv] = useState({ good: "", more: false });
   const [goesDirty, setGoesDirty] = useState(false);
 
-  const load = useCallback(() => apiClient.get(`/job-work/${id}`).then((res) => { setJ(res.data); setEdit(null); }).catch(() => setJ(false)), [id]);
+  // Opened by its challan's or a receipt's id (a link, a scan): the address becomes the order's own
+  const load = useCallback(() => apiClient.get(`/job-work/${id}`).then((res) => {
+    const own = res.data?._id ?? res.data?.id;
+    if (own && own !== id) { navigate(`/admin/manufacturing/job-work/view/${own}`, { replace: true }); return; }
+    setJ(res.data); setEdit(null);
+  }).catch(() => setJ(false)), [id, navigate]);
   useEffect(() => { load(); }, [load]);
   if (j === false) return <Text p={4} fontSize="sm">This job work order could not be read.</Text>;
   if (!j) return <Skeleton h="200px" m={4} />;
@@ -63,7 +70,7 @@ export default function JobWorkDoc() {
   const noRight = may ? "" : "You do not have the right to work on job work orders (workOrder_jobwork)";
   const op = j.op;
   const draft = j.status === "draft";
-  const v = edit || { quantity: String(j.quantity), expectedReturn: j.expectedReturn || "", vehicle: j.vehicle || "", transporter: j.transporter || "", ewayBill: j.ewayBill || "" };
+  const v = edit || { quantity: String(j.quantity), expectedReturn: j.expectedReturn || "", vehicle: j.vehicle || "", transporter: j.transporter || "", ewayBill: j.ewayBill || "", fromJwoId: j.goodsFrom ? idOf(j.goodsFrom) : "" };
   const set = (k) => (e) => setEdit({ ...v, [k]: e.target.value });
   const doPost = async (path, body, ok, fail) => {
     const res = await act(() => apiClient.post(`/job-work/${id}/${path}`, body || {}), ok, fail);
@@ -71,7 +78,7 @@ export default function JobWorkDoc() {
     return res;
   };
   const save = async () => {
-    const res = await act(() => apiClient.put(`/job-work/${id}`, { quantity: Number(v.quantity), expectedReturn: v.expectedReturn, vehicle: v.vehicle || null, transporter: v.transporter || null, ewayBill: v.ewayBill || null }), "Saved", "Not saved");
+    const res = await act(() => apiClient.put(`/job-work/${id}`, { quantity: Number(v.quantity), expectedReturn: v.expectedReturn, vehicle: v.vehicle || null, transporter: v.transporter || null, ewayBill: v.ewayBill || null, ...((j.away || []).length || j.goodsFrom ? { fromJwoId: v.fromJwoId || null } : {}) }), "Saved", "Not saved");
     if (res?.data) { setJ(res.data); setEdit(null); }
   };
   const sendWhy = noRight || (edit ? "Save the changes first" : goesDirty ? "Save what goes with it first" : j.sendWhy || "");
@@ -84,7 +91,29 @@ export default function JobWorkDoc() {
   const rcvSorting = j.takesSorting ? Number(rcv.sorting) || 0 : 0;
   const rcvKept = rcvGood + rcvSorting;
   const rcvWaste = rcv.more ? 0 : outMakes - rcvKept;
+  // Reusable waste sent for its setting and still there
+  const wasteOut = j.status === "sent" ? (j.goesWith?.reusable || []).reduce((t, r) => t + (r.left || 0), 0) : 0;
   const cancelled = j.status === "cancelled";
+  // The papers of the two documents under the order (0367): the challan that travels with the goods, and each receipt
+  const paperFacts = [["Job Work Order", j.number], ["Job worker", `${j.supplierName || "-"}${j.supplierCode ? ` (${j.supplierCode})` : ""}`], ["Work Order", j.wo.number], ["Product", j.wo.productName], ["Work to do", `${op.seq} ${op.label}`]];
+  const printChallan = () => act(() => printPaper({
+    heading: "Job Work Challan", number: j.challan.number,
+    facts: [["Date", formatDate(j.challan.challanDate)], ...paperFacts, ["Goods collected from", j.goodsFrom ? [j.goodsFrom.supplierName, j.goodsFrom.address].filter(Boolean).join(", ") : null], ["Expected back", formatDate(j.expectedReturn)], ["Vehicle", j.challan.vehicle], ["Transporter", j.challan.transporter], ["E-way bill", j.challan.ewayBill]],
+    tables: [
+      { title: "Goods sent for job work", head: ["What", "Quantity"], rows: [[`${j.wo.productName || "The job"}: ${op.label} to do`, `${n(j.challan.quantity)} ${j.challan.unit}`]] },
+      { title: `Reusable waste for the setting (${op.inUnit}; unused ones come back)`, head: ["From", "Quantity"], rows: (j.goesWith?.reusable || []).map((r) => [r.label, n(r.quantity)]) },
+      { title: "Material sent with it", head: ["Material", "Quantity"], rows: (j.goesWith?.materials || []).map((m) => [m.itemName, `${n(m.quantity)} ${m.uom}`]) },
+      { title: "Tools sent with it (to come back)", head: ["Tool", "Code"], rows: (j.goesWith?.tools || []).map((t) => [t.label, t.toolCode || "-"]) },
+      { title: "Other things sent with it", head: ["What", "Quantity", "Comes back"], rows: (j.goesWith?.others || []).map((o) => [o.description, `${n(o.quantity)} ${o.unit || ""}`, o.mustReturn ? "Yes" : "No"]) },
+    ],
+    note: j.note, signs: ["Prepared by", "Driver / carrier", "Received by (job worker)"],
+  }), null, "Not printed");
+  const printReceipt = (r) => act(() => printPaper({
+    heading: "Job Work Receipt", number: r.number,
+    facts: [["Date", formatDate(r.receiptDate)], ...paperFacts, ["Against our challan", j.challan?.number], ["Job worker's challan", r.vendorChallanNo ? `${r.vendorChallanNo}${r.vendorChallanDate ? ` of ${formatDate(r.vendorChallanDate)}` : ""}` : null], ["Vehicle", r.vehicle]],
+    tables: [{ title: "Received back", head: ["Good", ...(j.takesSorting ? ["Sorting"] : []), "Waste", "Why waste", `Accounts for (${op.inUnit})`], rows: [[`${n(r.good)} ${op.outUnit}`, ...(j.takesSorting ? [`${n(r.sorting)} ${op.outUnit}`] : []), `${n(r.waste)} ${op.outUnit}`, r.wasteReason || "-", n(r.input)]] }],
+    note: r.note, signs: ["Received by", "Checked by (QC)"],
+  }), null, "Not printed");
 
   return (
     <Box data-testid="job-work-doc">
@@ -111,6 +140,15 @@ export default function JobWorkDoc() {
             <FormControl><CustomFormLabel>Product</CustomFormLabel><CustomInput value={j.wo.productName || "-"} isReadOnly /></FormControl>
             <FormControl><CustomFormLabel>From</CustomFormLabel>
               {j.downtime ? <Link fontSize="0.8rem" color="blue.500" onClick={() => navigate(`/admin/manufacturing/downtime/view/${idOf(j.downtime)}`)}>{`Machine down: ${j.downtime.number}`}</Link> : <CustomInput value="The plan (placed at the job worker)" isReadOnly />}</FormControl>
+            {/* Straight from the job worker before (owner 2027-01-01): chosen on the draft while some is there */}
+            {draft && may && ((j.away || []).length > 0 || j.goodsFrom) ? (
+              <FormControl><CustomFormLabel>Goods go from</CustomFormLabel>
+                <Select size="sm" fontSize="0.8rem" value={v.fromJwoId} onChange={set("fromJwoId")} aria-label="Goods go from" data-testid="jwo-from">
+                  <option value="">Our factory</option>
+                  {(j.away || []).map((a) => <option key={a.jwoId} value={a.jwoId}>{`${a.supplierName}: ${n(a.left)} there (${a.number})`}</option>)}
+                </Select></FormControl>
+            ) : j.goodsFrom && <FormControl><CustomFormLabel>Goods go from</CustomFormLabel><Link fontSize="0.8rem" color="blue.500" onClick={() => navigate(`/admin/manufacturing/job-work/view/${idOf(j.goodsFrom)}`)} data-testid="jwo-from-at">{`${j.goodsFrom.supplierName} (${j.goodsFrom.number})`}</Link></FormControl>}
+            {j.stillThere > 0 && <FormControl><CustomFormLabel>{`Finished, still there (${op.outUnit})`}</CustomFormLabel><CustomInput value={n(j.stillThere)} isReadOnly data-testid="jwo-still-there" /></FormControl>}
             <FormControl><CustomFormLabel>Job worker</CustomFormLabel><CustomInput value={`${j.supplierName || "-"}${j.supplierCode ? ` (${j.supplierCode})` : ""}`} isReadOnly /></FormControl>
             <FormControl><CustomFormLabel>{`Quantity (${op.inUnit})`}</CustomFormLabel><CustomInput type="number" value={v.quantity} onChange={set("quantity")} isReadOnly={!draft || !may} data-testid="jwo-quantity" /></FormControl>
             <FormControl><CustomFormLabel>Expected back</CustomFormLabel>
@@ -121,6 +159,8 @@ export default function JobWorkDoc() {
             <FormControl><CustomFormLabel>{`Back good / ${j.takesSorting ? "sorting / " : ""}waste (${op.outUnit})`}</CustomFormLabel><CustomInput value={`${n(j.received.good)} / ${j.takesSorting ? `${n(j.received.sorting)} / ` : ""}${n(j.received.waste)}`} isReadOnly data-testid="jwo-received" /></FormControl>
             <FormControl><CustomFormLabel>{`Still outside (${op.inUnit})`}</CustomFormLabel><CustomInput value={j.status === "sent" ? n(j.outside) : "-"} isReadOnly data-testid="jwo-outside" /></FormControl>
             <FormControl><CustomFormLabel>Sent</CustomFormLabel><CustomInput value={j.sentAt ? when(j.sentAt) : "-"} isReadOnly /></FormControl>
+            {j.challan && <FormControl><CustomFormLabel>Challan</CustomFormLabel><CustomInput value={`${j.challan.number} · ${formatDate(j.challan.challanDate)}`} isReadOnly data-testid="jwo-challan" /></FormControl>}
+            {j.hold && <FormControl gridColumn={{ lg: "span 3" }}><CustomFormLabel>On hold</CustomFormLabel><CustomInput value={holdWords(j.hold)} title={holdWords(j.hold)} isReadOnly color="red.600" data-testid="jwo-hold" /></FormControl>}
             {j.changeReason && <FormControl gridColumn={{ lg: "span 2" }}><CustomFormLabel>Why this job worker</CustomFormLabel><CustomInput value={j.changeReason} isReadOnly /></FormControl>}
             {j.note && <FormControl gridColumn={{ lg: "span 2" }}><CustomFormLabel>Note</CustomFormLabel><CustomInput value={j.note} isReadOnly /></FormControl>}
             {j.closeNote && <FormControl gridColumn={{ lg: "span 2" }}><CustomFormLabel>Closed</CustomFormLabel><CustomInput value={j.closeNote} isReadOnly /></FormControl>}
@@ -134,14 +174,15 @@ export default function JobWorkDoc() {
         <Text fontSize="sm" fontWeight="bold" mt={4} mb={1}>Received</Text>
         <Box overflowX="auto">
           <Table size="sm" data-testid="jwo-receipts" style={{ width: "100%", minWidth: "max-content" }}>
-            <Thead><Tr><Th {...th}>Entry</Th><Th {...th}>When</Th><Th {...th}>Good</Th>{j.takesSorting && <Th {...th}>Sorting</Th>}<Th {...th}>Waste</Th><Th {...th}>Why waste</Th><Th {...th}>{`Input (${op.inUnit})`}</Th><Th {...th}>QC</Th><Th {...th}>Note</Th></Tr></Thead>
+            <Thead><Tr><Th {...th}>Receipt</Th><Th {...th}>When</Th><Th {...th}>Job worker&apos;s challan</Th><Th {...th}>Good</Th>{j.takesSorting && <Th {...th}>Sorting</Th>}<Th {...th}>Waste</Th><Th {...th}>Why waste</Th><Th {...th}>{`Input (${op.inUnit})`}</Th><Th {...th}>QC</Th><Th {...th}>Note</Th><Th {...th}></Th></Tr></Thead>
             <Tbody>
               {j.receipts.map((r) => (
                 <Tr key={r.entryNo} color={r.cancelledAt ? "gray.400" : undefined}>
-                  <Td {...td}>{r.entryNo}</Td><Td {...td}>{when(r.createdAt)}</Td><Td {...td}>{n(r.good)}</Td>{j.takesSorting && <Td {...td}>{n(r.sorting)}</Td>}<Td {...td}>{n(r.waste)}</Td><Td {...td}>{r.wasteReason || "-"}</Td>
+                  <Td {...td} data-testid="jwo-receipt-number">{r.number || r.entryNo}</Td><Td {...td}>{when(r.createdAt)}</Td><Td {...td}>{r.vendorChallanNo ? `${r.vendorChallanNo}${r.vendorChallanDate ? ` · ${formatDate(r.vendorChallanDate)}` : ""}` : "-"}{r.vehicle ? ` · ${r.vehicle}` : ""}</Td><Td {...td}>{n(r.good)}</Td>{j.takesSorting && <Td {...td}>{n(r.sorting)}</Td>}<Td {...td}>{n(r.waste)}</Td><Td {...td}>{r.wasteReason || "-"}</Td>
                   <Td {...td}>{n(r.input)}</Td>
                   <Td {...td}>{r.cancelledAt ? "-" : r.qc ? <Link color="blue.500" onClick={() => navigate(`/admin/manufacturing/shop-floor/${idOf(j.wo)}/${op.seq}`)}>{r.qc.word}</Link> : "-"}</Td>
-                  <Td {...td}>{r.cancelledAt ? `Cancelled: ${r.cancelReason}` : r.note || "-"}</Td>
+                  <Td {...td}>{r.cancelledAt ? `Cancelled: ${r.cancelReason}` : [r.stays ? "Stays there for the next job worker" : null, r.note].filter(Boolean).join(" · ") || "-"}</Td>
+                  <Td {...td}>{r.number && !r.cancelledAt && <CustomButton designType={3} onClick={() => printReceipt(r)} isLoading={busy} style={btn} data-testid="jwo-receipt-print">Print</CustomButton>}</Td>
                 </Tr>
               ))}
             </Tbody>
@@ -157,6 +198,12 @@ export default function JobWorkDoc() {
             <CustomButton onClick={() => doPost("send", {}, "Sent to the job worker on its challan", "Not sent")} isLoading={busy} isDisabled={!!sendWhy} style={btn} data-testid="jwo-send">Send for challan</CustomButton>
           </Tooltip>
         )}
+        {/* Its order is on hold: our team rings them, then says here who stopped it (owner 2027-01-02) */}
+        {j.hold?.needsStop && (
+          <Tooltip label={noRight} isDisabled={!noRight} shouldWrapChildren hasArrow>
+            <CustomButton onClick={() => { setRcv({ toldTo: "" }); setAsk("stopped"); }} isDisabled={!!noRight} style={btn} data-testid="jwo-hold-stopped">Job worker stopped</CustomButton>
+          </Tooltip>
+        )}
         {j.status === "sent" && (
           <Tooltip label={receiveWhy} isDisabled={!receiveWhy} shouldWrapChildren hasArrow>
             <CustomButton onClick={() => { setRcv({ good: "", more: false }); setAsk("receive"); }} isDisabled={!!receiveWhy} style={btn} data-testid="jwo-receive">Inward receipt</CustomButton>
@@ -167,22 +214,39 @@ export default function JobWorkDoc() {
             <CustomButton designType={3} onClick={() => setAsk("close")} isDisabled={!!closeWhy} style={btn} data-testid="jwo-close">Close</CustomButton>
           </Tooltip>
         )}
+        {j.stillThere > 0 && may && <CustomButton designType={3} onClick={() => { setRcv({ came: String(j.stillThere) }); setAsk("came"); }} style={btn} data-testid="jwo-came-here">Came here</CustomButton>}
+        {/* Closed: its operation is next (Finish there, or another order for what is left) */}
+        {j.status === "closed" && j.wo && <CustomButton onClick={() => navigate(`/admin/manufacturing/shop-floor/${idOf(j.wo)}/${op.seq}`)} style={btn} data-testid="jwo-open-operation">Open operation</CustomButton>}
+        {j.challan && <CustomButton designType={3} onClick={printChallan} isLoading={busy} style={btn} data-testid="jwo-challan-print">Print challan</CustomButton>}
         {draft && may && <CustomButton designType={3} onClick={() => setAsk("cancel")} style={btn} data-testid="jwo-cancel">Cancel</CustomButton>}
         <CustomButton designType={3} onClick={() => navigate("/admin/manufacturing/job-work")} style={btn}>Close page</CustomButton>
       </ButtonsLayout>
 
       <ReasonDialog
+        isOpen={ask === "stopped"}
+        title={`${j.supplierName} has stopped ${op.label}?`}
+        placeholder="Note (optional)"
+        confirmLabel="Stopped"
+        colorScheme="blue"
+        minLength={0}
+        validate={() => ((rcv.toldTo || "").trim().length < 2 ? "Give the name of who said it is stopped" : "")}
+        onClose={() => setAsk(null)}
+        onConfirm={async (note) => { const res = await apiClient.post(`/job-work/${id}/hold-stopped`, { toldTo: rcv.toldTo.trim(), note: note || null }); setAsk(null); if (res?.data) setJ(res.data); }}
+      >
+        <FormControl isRequired mb={2}><CustomFormLabel>Who there said it</CustomFormLabel><CustomInput value={rcv.toldTo || ""} maxLength={120} onChange={(e) => setRcv({ toldTo: e.target.value })} data-testid="jwo-told-to" /></FormControl>
+      </ReasonDialog>
+      <ReasonDialog
         isOpen={ask === "receive"}
         title={`Inward receipt from ${j.supplierName}`}
         prompt={`${n(j.outside)} ${op.inUnit} are at the job worker. Only the good goes to QC${j.takesSorting ? "; the sorting goes on to the next process beside it" : ", then to the next process"}.`}
-        placeholder="Note (optional; the challan number of the job worker)"
+        placeholder="Note (optional)"
         confirmLabel="Receive"
         colorScheme="blue"
         minLength={0}
-        validate={() => (rcv.good === "" || rcvGood < 0 || rcvSorting < 0 || (rcv.more && !rcvKept) ? `How many good ${op.outUnit} came back?` : rcvKept > outMakes ? `At most ${n(outMakes)} ${op.outUnit} can come back` : "")}
+        validate={() => (rcv.good === "" || rcvGood < 0 || rcvSorting < 0 || (rcv.more && !rcvKept) ? `How many good ${op.outUnit} came back?` : rcvKept > outMakes ? `At most ${n(outMakes)} ${op.outUnit} can come back` : Number(rcv.reusable) > wasteOut || Number(rcv.reusable) < 0 ? `At most ${n(wasteOut)} reusable waste ${op.inUnit} can come back` : "")}
         onClose={() => setAsk(null)}
         onConfirm={async (note) => {
-          const res = await apiClient.post(`/job-work/${id}/receive`, { good: rcvGood, ...(j.takesSorting ? { sorting: rcvSorting } : {}), ...(rcv.more ? { waste: 0 } : { back: j.outside }), note: note || null });
+          const res = await apiClient.post(`/job-work/${id}/receive`, { vendorChallanNo: rcv.vendorChallanNo || null, vendorChallanDate: rcv.vendorChallanDate || null, vehicle: rcv.vehicle || null, good: rcvGood, ...(rcv.stays ? { stays: true } : {}), ...(j.takesSorting ? { sorting: rcvSorting } : {}), ...(rcv.more ? { waste: 0 } : { back: j.outside }), ...(Number(rcv.reusable) > 0 ? { reusableBack: Number(rcv.reusable) } : {}), note: note || null });
           setAsk(null);
           if (res?.data) setJ(res.data);
         }}
@@ -192,7 +256,31 @@ export default function JobWorkDoc() {
           {j.takesSorting && <FormControl><CustomFormLabel>{`Sorting (${op.outUnit})`}</CustomFormLabel><CustomInput type="number" value={rcv.sorting ?? ""} onChange={(e) => setRcv((x) => ({ ...x, sorting: e.target.value }))} data-testid="jwo-sorting" /></FormControl>}
           <FormControl><CustomFormLabel>{`Waste (${op.outUnit})`}</CustomFormLabel><CustomInput value={rcv.good !== "" && rcvWaste >= 0 ? n(rcvWaste) : "-"} isReadOnly data-testid="jwo-waste" /></FormControl>
         </SimpleGrid>
+        {wasteOut > 0 && <FormControl mb={2}><CustomFormLabel>{`Reusable waste back unused (of ${n(wasteOut)} ${op.inUnit} sent for its Make Ready)`}</CustomFormLabel><CustomInput type="number" min={0} max={wasteOut} value={rcv.reusable ?? ""} placeholder="0" onChange={(e) => setRcv((x) => ({ ...x, reusable: e.target.value }))} data-testid="jwo-reusable-back" /></FormControl>}
+        <SimpleGrid columns={3} spacing={2} mb={2}>
+          <FormControl><CustomFormLabel>Job worker&apos;s challan no.</CustomFormLabel><CustomInput value={rcv.vendorChallanNo ?? ""} maxLength={60} onChange={(e) => setRcv((x) => ({ ...x, vendorChallanNo: e.target.value }))} data-testid="jwo-vendor-challan" /></FormControl>
+          <FormControl><CustomFormLabel>Its date</CustomFormLabel><CustomInput type="date" value={rcv.vendorChallanDate ?? ""} min={j.challan?.challanDate} max={dayIn()} onChange={(e) => setRcv((x) => ({ ...x, vendorChallanDate: e.target.value }))} data-testid="jwo-vendor-date" /></FormControl>
+          <FormControl><CustomFormLabel>Vehicle</CustomFormLabel><CustomInput value={rcv.vehicle ?? ""} maxLength={60} onChange={(e) => setRcv((x) => ({ ...x, vehicle: e.target.value }))} data-testid="jwo-vendor-vehicle" /></FormControl>
+        </SimpleGrid>
         <Checkbox size="sm" isChecked={rcv.more} onChange={(e) => setRcv((x) => ({ ...x, more: e.target.checked }))} mb={2} data-testid="jwo-more">More is still to come back</Checkbox>
+        <Box mb={2}>
+          <Tooltip label={j.staysWhy || ""} isDisabled={!j.staysWhy} shouldWrapChildren hasArrow>
+            <Checkbox size="sm" isChecked={!!rcv.stays} isDisabled={!!j.staysWhy} onChange={(e) => setRcv((x) => ({ ...x, stays: e.target.checked }))} data-testid="jwo-stays">Stays there: goes straight to the next job worker</Checkbox>
+          </Tooltip>
+        </Box>
+      </ReasonDialog>
+      <ReasonDialog
+        isOpen={ask === "came"}
+        title={`Came here from ${j.supplierName}`}
+        hideReason
+        minLength={0}
+        confirmLabel="Came here"
+        colorScheme="blue"
+        validate={() => (Number.isInteger(Number(rcv.came)) && Number(rcv.came) > 0 && Number(rcv.came) <= j.stillThere ? "" : `1 to ${n(j.stillThere)}`)}
+        onClose={() => setAsk(null)}
+        onConfirm={async () => { const res = await apiClient.post(`/job-work/${id}/came-here`, { quantity: Number(rcv.came) }); setAsk(null); if (res?.data) setJ(res.data); }}
+      >
+        <FormControl mb={2}><CustomFormLabel>{`How many (${op.outUnit})`}</CustomFormLabel><CustomInput type="number" value={rcv.came ?? ""} onChange={(e) => setRcv((x) => ({ ...x, came: e.target.value }))} data-testid="jwo-came-qty" /></FormControl>
       </ReasonDialog>
       <ReasonDialog
         isOpen={ask === "close"}

@@ -15,7 +15,7 @@ test("Extend expiry, a refusal in words, a failed retest blocks the batch, a pas
   const lotNow = async () => ((await api.get(`/inventory/stock/items/other/${itemId}`))?.lots || []).find((l) => l.batchNumber === "RG-1" && l.quantity > 0);
   await page.goto(`/admin/inventory/stock/item/other/${itemId}`);
   await expect(page.getByRole("heading", { name: item })).toBeVisible({ timeout: 15_000 });
-  const row = () => page.getByRole("row").filter({ hasText: "RG-1" });
+  const row = () => page.getByRole("row").filter({ hasText: "RG-1" }).filter({ has: page.getByRole("button", { name: "Retest" }) }); // the lot's row, not its place's
   const dialog = page.getByRole("dialog");
 
   // Extend expiry: an earlier date is refused by the server, in its words; a later one is saved

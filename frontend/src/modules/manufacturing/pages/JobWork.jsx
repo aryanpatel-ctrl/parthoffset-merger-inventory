@@ -44,6 +44,7 @@ export default function JobWork() {
         jobSheetStyle
         columns={[
           { name: "Job Work Order", value: "number", render: (r) => <Link color="blue.500" fontWeight="semibold" onClick={() => navigate(`/admin/manufacturing/job-work/view/${r._id ?? r.id}`)}>{r.number || "Draft"}</Link> },
+          { name: "Challan", value: "challanNumber", sortValue: null, render: (r) => r.challanNumber || "-" },
           { name: "Work Order", value: "woNumber", render: (r) => <Link color="blue.500" onClick={() => navigate(`/admin/work-order/view/${r.woId}`)}>{r.woNumber}</Link> },
           { name: "Product", value: "productName", render: (r) => r.productName || "-" },
           { name: "Step", value: "seq", render: (r) => `${r.seq} ${r.operation}` },

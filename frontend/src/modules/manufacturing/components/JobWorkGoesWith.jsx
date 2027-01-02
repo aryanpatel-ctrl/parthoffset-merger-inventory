@@ -19,6 +19,7 @@ const formOf = (g) => ({
   materials: g.materials.map((m) => ({ mrLineId: m.mrLineId, send: !!m.send, quantity: m.send && m.quantity !== m.share ? String(m.quantity) : "", reason: m.reason || "" })),
   tools: g.tools.filter((t) => t.toolId).map((t) => ({ toolId: t.toolId, send: !!t.send, reason: t.reason || "" })),
   others: g.others.map((o) => ({ description: o.description, quantity: String(o.quantity), unit: o.unit, mustReturn: !!o.mustReturn, note: o.note || "" })),
+  reusable: (g.reusable || []).map((r) => ({ woId: r.woId, seq: r.seq, quantity: r.quantity ? String(r.quantity) : "" })),
 });
 
 /** A line's problem (from the last save), on hover of a small mark; never a warning box */
@@ -61,6 +62,7 @@ export default function JobWorkGoesWith({ j, id, may, onChange, onDirty }) {
         materials: form.materials.map((m) => ({ mrLineId: m.mrLineId, send: m.send, quantity: m.send && m.quantity !== "" ? Number(m.quantity) : null, reason: m.reason || null })),
         tools: form.tools.map((t) => ({ toolId: t.toolId, send: t.send, reason: t.send ? null : t.reason || null })),
         others: form.others.map((o) => ({ description: o.description, quantity: o.quantity === "" ? null : Number(o.quantity), unit: o.unit, mustReturn: o.mustReturn, note: o.note || null })),
+        reusable: form.reusable.map((r) => ({ woId: r.woId, seq: r.seq, quantity: Number(r.quantity) || 0 })),
       }), "What goes with it is saved", "Not saved");
     if (res?.data) onChange(res.data);
   };
@@ -99,6 +101,27 @@ export default function JobWorkGoesWith({ j, id, may, onChange, onDirty }) {
                   <Td {...td}>{n(j.sheets.quantity)} {j.sheets.unit}</Td>
                   {!draft && <><Td {...td}>{n(j.sheets.received)} {j.sheets.unit}</Td><Td {...td}>{n(j.sheets.outside)} {j.sheets.unit}</Td></>}
                 </Tr>
+              </Tbody>
+            </Table>
+          </Box>
+        </>
+      )}
+
+      {/* Reusable waste for the job worker's setting (owner 2027-01-01): of this job's processes, then of other jobs on the same sheet and board */}
+      {(g.reusable || []).length > 0 && (
+        <>
+          <Text fontSize="xs" fontWeight="600" mb={1}>{`Reusable waste for its Make Ready (${j.op?.inUnit || ""})`}</Text>
+          <Box overflowX="auto" mb={3}>
+            <Table size="sm" data-testid="jwo-reusable" style={{ width: "100%", minWidth: "max-content" }}>
+              <Thead><Tr><Th {...th}>Process</Th><Th {...th}>From</Th>{draft ? <><Th {...th}>There now</Th><Th {...th}>Sends</Th></> : <><Th {...th}>Sent</Th><Th {...th}>Back unused</Th><Th {...th}>{j.status === "closed" ? "Used there" : "At the job worker"}</Th></>}</Tr></Thead>
+              <Tbody>
+                {g.reusable.map((r, i) => (
+                  <Tr key={`${r.woId}:${r.seq}`} data-testid="jwo-reusable-line">
+                    <Td {...td}>{r.label}</Td><Td {...td}>{r.own ? "This job" : "Another job, same sheet and board"}</Td>
+                    {draft ? <><Td {...td}>{n(r.there)}</Td><Td {...td}><CustomInput {...cell} type="number" min={0} max={r.there} w="90px" value={form.reusable[i]?.quantity ?? ""} placeholder="0" isReadOnly={ro} onChange={(e) => edit("reusable", i, "quantity", e.target.value)} aria-label={`${r.label} reusable waste`} data-testid="jwo-reusable-qty" /></Td></>
+                      : <><Td {...td}>{n(r.quantity)}</Td><Td {...td}>{n(r.back)}</Td><Td {...td}>{n(r.left)}</Td></>}
+                  </Tr>
+                ))}
               </Tbody>
             </Table>
           </Box>

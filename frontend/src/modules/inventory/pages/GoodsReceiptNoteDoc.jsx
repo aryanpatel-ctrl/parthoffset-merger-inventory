@@ -16,6 +16,10 @@ import { grnPageStepsOf } from "../utils/stepView.js";
 import { DOCSTATUS, docstatusOf, amendedFromOf, docUrlOf, viewUrlOf } from "../utils/docLifecycle";
 import { stockItemDocs } from "../utils/stockMovement";
 import { useAmend } from "../utils/useAmend";
+import PalletRacks from "../pallets/PalletRacks";
+import { Act } from "../pallets/parts";
+import { printPallets } from "../pallets/labels";
+import { acceptedSheets, isPaperLine, sheetRate } from "../pallets/sheets";
 import useInventoryEnums from "../hooks/useInventoryEnums";
 import { vendorStockLabel } from "../../../shared/vendorStock";
 import DocTimeline from "../../../shared/doc/DocTimeline";
@@ -32,10 +36,19 @@ const idOf = (v) => (v && typeof v === "object" ? v._id : v) || null;
 const near = (a, b) => Math.abs((Number(a) || 0) - (Number(b) || 0)) < 1e-6;
 const transactionsOf = (grn) => grn?.inventoryTransactions || [];
 
+/** What QC took and refused of a paper, in sheets (null: not checked yet) */
+const SHEETS_OF = {
+  acceptedQty: (l) => (l.acceptedStockQty === null || l.acceptedStockQty === undefined ? null : acceptedSheets(l)),
+  rejectedQty: (l) => l.rejectedStockQty ?? null,
+};
 /** Sum of a line quantity over the GRN, per unit: "600 Kg, 20 Reams" */
 const sumByUnit = (items, key) => {
   const units = {};
-  (items || []).forEach((l) => { units[l.unit || ""] = (units[l.unit || ""] || 0) + (Number(l[key]) || 0); });
+  (items || []).forEach((l) => {
+    const sheets = isPaperLine(l) && SHEETS_OF[key](l) !== null;
+    const unit = (sheets ? l.stockUom : l.unit) || "";
+    units[unit] = (units[unit] || 0) + (Number(sheets ? SHEETS_OF[key](l) : l[key]) || 0);
+  });
   const list = Object.entries(units).filter(([, q]) => q > 0);
   return { total: list.reduce((t, [, q]) => t + q, 0), text: list.map(([u, q]) => formatQty(q, u)).join(", ") };
 };
@@ -203,14 +216,17 @@ export default function GoodsReceiptNoteDoc() {
   const anyBatch = items.some((l) => l.batchNumber || l.expiryDate);
   const anyLocation = items.some((l) => l.storageLocation || l.locationName);
   const anyRejected = items.some((l) => (l.rejectedQty || 0) > 0);
+  // Paper is said in sheets (owner 2027-01-01), a line a pallet; its Kg only small beside the order
+  const palletWords = (l) => (isPaperLine(l) && l.pallet ? <Text fontSize="xs" color="fg.subtle">Pallet {l.pallet}</Text> : null);
+  const qtyOf = (l) => (isPaperLine(l) ? formatQty(l.countedSheets, l.stockUom) : formatQty(l.receivedQty, l.unit));
   // Challan quantity and the variance reason, under the received quantity when they differ
-  const challanNote = (l) => (l.challanQty !== null && l.challanQty !== undefined && !near(l.challanQty, l.receivedQty) ? (
+  const challanNote = (l) => (isPaperLine(l) ? (l.challanSheets ? <Text fontSize="xs" color="fg.subtle">Challan {formatQty(l.challanSheets, l.stockUom)}{l.pallets > 1 ? ` on ${l.pallets} pallets` : ""}</Text> : null) : l.challanQty !== null && l.challanQty !== undefined && !near(l.challanQty, l.receivedQty) ? (
     <Text fontSize="xs" color="fg.subtle">
       Challan {formatQty(l.challanQty, l.unit)}{l.varianceReason?.code ? ` · ${labelOf("varianceReasons", l.varianceReason.code)}` : ""}{l.varianceReason?.text ? ` (${l.varianceReason.text})` : ""}
     </Text>
   ) : null);
   // Paper bought by the Kg with its sheets counted (catch weight): what the weight gives, the count, the difference
-  const countNote = (l) => (l.countedStockQty !== null && l.countedStockQty !== undefined ? (
+  const countNote = (l) => (!isPaperLine(l) && l.countedStockQty !== null && l.countedStockQty !== undefined ? (
     <Text fontSize="xs" color="fg.subtle">
       Expected {formatQty(l.expectedStockQty, l.stockUom)} · counted {formatQty(l.countedStockQty, l.stockUom)}
       {l.countDifference ? ` (${l.countDifference > 0 ? "+" : ""}${formatQty(l.countDifference, "")})` : ""}
@@ -227,22 +243,25 @@ export default function GoodsReceiptNoteDoc() {
     { key: "item", label: "Item", render: (l) => (
       <Box>
         <Text fontSize="sm" color="fg.default">{l.itemName}</Text>
+        {palletWords(l)}
         {(l.specification || l.hsnCode || l.itemType) && (
           <Text fontSize="xs" color="fg.subtle">{[labelOf("itemTypes", l.itemType), l.specification, l.hsnCode ? `HSN ${l.hsnCode}` : ""].filter(Boolean).join(" · ")}</Text>
         )}
       </Box>
     ) },
-    { key: "orderedQty", label: "Ordered (at receipt)", align: "right", render: (l) => formatQty(l.orderedQty, l.unit) },
+    { key: "orderedQty", label: "Ordered (at receipt)", align: "right", render: (l) => (isPaperLine(l) && l.orderedStockQty ? (
+      formatQty(l.orderedStockQty, l.stockUom)
+    ) : formatQty(l.orderedQty, l.unit)) },
     { key: "receivedQty", label: "Received", align: "right", render: (l) => (
       <Box>
-        <Text fontSize="sm">{formatQty(l.receivedQty, l.unit)}</Text>
+        <Text fontSize="sm">{qtyOf(l)}</Text>
         {challanNote(l)}
         {countNote(l)}
       </Box>
     ) },
     batchColumn,
     { key: "location", label: "Location", hidden: !anyLocation, render: binOf },
-    { key: "rate", label: "Rate", align: "right", render: (l) => formatRate(l.rate) },
+    { key: "rate", label: "Rate", align: "right", render: (l) => formatRate(sheetRate(l)) },
     { key: "amount", label: "Amount", align: "right", render: (l) => money(l.amount) },
   ];
 
@@ -251,7 +270,7 @@ export default function GoodsReceiptNoteDoc() {
     itemColumns[0],
     { key: "sentQty", label: "Sent for inspection", align: "right", render: (l) => (
       <Box>
-        <Text fontSize="sm">{formatQty(l.receivedQty, l.unit)}</Text>
+        <Text fontSize="sm">{qtyOf(l)}</Text>
         {challanNote(l)}
         {countNote(l)}
       </Box>
@@ -269,6 +288,10 @@ export default function GoodsReceiptNoteDoc() {
 
   const remarks = remarksOf(grn);
   // Step 1: the receipt as recorded (a draft is changed with Edit; after sending it stays as it was created)
+  const labels = items.filter((l) => l.pallet).map((l) => ({ batch: l.pallet, item: { name: l.itemName, uom: l.stockUom }, quantity: l.countedSheets, from: `${grn.grnNumber}, ${supplierName}` }));
+  const labelsButton = labels.length > 0 && status !== "draft" && status !== "cancelled" && status !== "posted" && (
+    <Flex justify="flex-end" mt={2}><Act plain testId="grn-labels" onClick={() => printPallets(grn.grnNumber, labels).catch(toastError("Not printed"))}>Print pallet labels</Act></Flex>
+  );
   const receiptBody = grn && (
     <>
       <FieldSection>
@@ -313,7 +336,9 @@ export default function GoodsReceiptNoteDoc() {
       </FieldSection>
       <FieldSection label={`Items sent for inspection (${items.length})`} id="grn-qc-items">
         <ItemsGrid mode="read" columns={sentColumns} rows={items} emptyText="No lines" renderBelow={(l, i) => afterQcRowOf(grn, i)} />
+        {labelsButton}
       </FieldSection>
+      {status === "posted" && <PalletRacks grn={id} from={`${grn.grnNumber}, ${supplierName}`} />}
       <AfterQcSection grn={grn} id="grn-after-qc" />
       {/* Posted: what the accepted goods are worth in stock (the PO rate plus their share of the PO's freight /
           charges, from the stock ledger) and each item's movements */}

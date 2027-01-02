@@ -264,4 +264,15 @@ describe('through the API', () => {
     const read = await http().get(`/admin/stock-adjustments/${id}`).set('Authorization', `Bearer ${s.t.users.ravi.token}`);
     expect([read.status, read.body.message]).toEqual([403, 'You do not have the right to do this (stockAdjustment_read)']);
   });
+
+  test('the item box offers the whole item master, also what never was in stock, and says the size', async () => {
+    const made = (await owner.query(`insert into items (tenant_id, code, name, item_type, stock_uom, attributes)
+      values ($1, 'NEVER-1', 'FBB - 350 GSM', 'paper', 'Sheets', '{"widthIn": 23, "lengthIn": 15, "mill": "IPT"}') returning id`, [s.t.tenantId])).rows[0];
+    const ask = async (search: string) => (await http().get('/compat/admin/inventory/stock/all-items').query({ search }).set('Authorization', `Bearer ${s.t.users.asha.token}`)).body.data;
+    for (const words of ['350 23x15', 'never-1', 'ipt fbb 23 x 15']) {
+      expect(await ask(words), words).toEqual([expect.objectContaining({ code: 'NEVER-1', said: 'FBB - 350 GSM - 23 × 15 in - IPT' })]);
+    }
+    expect(await ask('350 40x60')).toEqual([]);
+    expect(made.id).toBeTruthy();
+  });
 });

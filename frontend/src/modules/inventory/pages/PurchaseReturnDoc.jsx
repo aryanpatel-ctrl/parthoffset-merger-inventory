@@ -21,6 +21,8 @@ import useStepView from "../hooks/useStepView";
 import { getStepForStatus, reachedStepOf, displayStepsFor } from "../utils/stepView.js";
 import { viewUrlOf } from "../utils/docLifecycle";
 import { priceTaxableLines, round2 } from "../utils/gstEngine";
+import SmallerSizeDialog from "../pallets/SmallerSizeDialog";
+import SupplierComplaints from "../components/SupplierComplaints";
 import useInventoryEnums from "../hooks/useInventoryEnums";
 import { companyTimeZone } from "../../../utils/companyTime";
 
@@ -202,7 +204,9 @@ export default function PurchaseReturnDoc() {
   const [reasonDialog, setReasonDialog] = useState(null); // "cancel" | "switch" | "dispute"
   const [disposition, setDisposition] = useState("");
   const [disputeAction, setDisputeAction] = useState("");
+  const [smallerOpen, setSmallerOpen] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
+  const [complaint, setComplaint] = useState(null);
 
   const errorText = (error) => getErrorMessage(error, "Something went wrong");
   const run = async (key, fn) => {
@@ -313,6 +317,10 @@ export default function PurchaseReturnDoc() {
   const canReview = ["draft", "submitted", "sent_to_vendor", "acknowledged"].includes(status) && !pr?.dispatchDate && can.resolve
     && items.some((i) => (i.returnQty || 0) - (i.replacedQty || 0) > 0);
 
+  // Rejected paper cut to a smaller size (owner 2027-01-01): the sheets still here and not settled
+  const cuttable = canReview && can.update ? items.filter((i) => i.itemType === "paper" && !(i.replacedQty > 0) && (i.returnQty || 0) > 0)
+    .map((i) => ({ _id: i._id, label: `${i.itemName}, ${formatQty(i.returnQty, i.unit)}` })) : [];
+
   let primaryAction = null;
   let secondaryAction = null;
   const actionsMenu = [];
@@ -329,11 +337,13 @@ export default function PurchaseReturnDoc() {
     // Material review: keep (use as is) / retest / scrap part of the rejected goods, before the supplier decides and
     // before they leave; a retest only before the return is sent
     if (canReview) actionsMenu.unshift({ label: "Review rejected goods…", onClick: () => setReviewOpen(true) });
+    if (cuttable.length) actionsMenu.push({ label: "Use for a smaller size…", onClick: () => setSmallerOpen(true) });
     // A decision can also be recorded before sending (the supplier answered a phone call)
     if (isDraft && can.resolve && !retestOpen && !excessOnly) actionsMenu.push({ label: "Record supplier's decision…", onClick: openDecision });
     if (canDispatch && !dispatchIsPrimary) actionsMenu.push({ label: "Goods dispatched…", onClick: openGoods });
     if (status === "replacement_pending" && can.update && canEmail) actionsMenu.push({ label: busy === "remind" ? "Sending reminder…" : "Remind supplier", onClick: remind });
     if (status === "replacement_pending" && can.resolve && replacementMissing > 0) actionsMenu.push({ label: "Switch to debit note…", onClick: openSwitch, danger: true });
+    if (status !== "cancelled" && can.update) actionsMenu.push({ label: "Supplier complaint…", onClick: () => setComplaint({ returnId: pr._id, problem: items.map((i) => [i.itemName, i.rejectionReason || labelOf("rejectionReasons", i.rejectionReasonCode)].filter(Boolean).join(": ")).join("; ").slice(0, 1000) }) });
     if (canCancel) actionsMenu.push({ label: "Cancel…", onClick: openCancel, danger: true });
 
     if (status === "debit_note_raised" && dn) secondaryAction = { label: "Open debit note", onClick: () => navigate(viewUrlOf("debitNote", dn._id)) };
@@ -488,7 +498,7 @@ export default function PurchaseReturnDoc() {
             <Flex key={r._id || i} gap={3} py={1} borderBottom="1px solid" borderColor="border.subtle" wrap="wrap">
               <Text minW="150px" color="fg.subtle">{formatDateTime(r.at)}</Text>
               <Text flex="1" minW="200px">
-                <b>{REVIEW_ACTIONS[r.action] || r.action}</b>: {formatNumber(r.qty)} {r.unit} {r.itemName}{r.note ? ` · ${r.note}` : ""}
+                <b>{REVIEW_ACTIONS[r.action] || r.action}</b>: {formatNumber(r.qty)} {r.unit} {r.itemName}{r.discount > 0 ? ` · supplier discount ${money(r.discount)}` : ""}{r.note ? ` · ${r.note}` : ""}
               </Text>
               <Text color="fg.subtle">{nameOf(r.by)}</Text>
             </Flex>
@@ -508,6 +518,7 @@ export default function PurchaseReturnDoc() {
       <FieldSection label="Goods sent back" hidden={!pr.dispatchDate}>
         <FieldGrid mode="read" columns={dispatchColumns} />
       </FieldSection>
+      <SupplierComplaints returnId={pr._id} start={complaint} onClose={() => setComplaint(null)} may={can.update} />
       <FieldSection label="Supplier's dispute" hidden={!dispute}>
         <FieldGrid mode="read" columns={disputeColumns} />
       </FieldSection>
@@ -530,6 +541,7 @@ export default function PurchaseReturnDoc() {
       ] },
       { label: "Settlement", items: [
         { label: "Debit Note", count: idOf(pr.debitNote) ? 1 : 0, docs: idOf(pr.debitNote) ? [{ label: dn?.debitNoteNumber || "Open", to: viewUrlOf("debitNote", idOf(pr.debitNote)), status: labelOf("statuses.debitNote", dn?.debitNoteStatus) || undefined }] : [] },
+        ...((pr.discountNotes || []).length ? [{ label: "Discount (debit note)", count: pr.discountNotes.length, docs: pr.discountNotes.map((d) => ({ label: d.debitNoteNumber, to: viewUrlOf("debitNote", d._id), status: labelOf("statuses.debitNote", d.debitNoteStatus) || undefined })) }] : []),
         { label: "Replacement GRNs", count: resultGrns.length, docs: resultGrns.map((g) => ({ label: g.grnNumber || "GRN", to: viewUrlOf("grn", g._id) })) },
         { label: "Urgent Requisition", count: idOf(pr.urgentRequisition) ? 1 : 0, docs: idOf(pr.urgentRequisition) ? [{ label: mr?.requisitionNo || "Open", to: viewUrlOf("mr", idOf(pr.urgentRequisition)), status: labelOf("statuses.mr", mr?.mrStatus) || undefined }] : [] },
         { label: "Stock Adjustment", count: idOf(pr.stockAdjustment) ? 1 : 0, docs: idOf(pr.stockAdjustment) ? [{ label: pr.stockAdjustment?.adjustmentNumber || "Open", to: viewUrlOf("adjustment", idOf(pr.stockAdjustment)) }] : [] },
@@ -726,6 +738,7 @@ export default function PurchaseReturnDoc() {
       </Modal>
 
       {/* Cancel: what happens to the rejected goods, and why */}
+      {smallerOpen && <SmallerSizeDialog returnId={pr._id} lines={cuttable} onClose={() => setSmallerOpen(false)} />}
       <RejectedReviewDialog
         pr={pr}
         isOpen={reviewOpen}

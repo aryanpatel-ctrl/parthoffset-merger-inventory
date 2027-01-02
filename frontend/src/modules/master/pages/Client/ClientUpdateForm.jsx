@@ -965,6 +965,11 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
     }
   };
 
+  // Only "Waste sheets between jobs" changed on a saved client: it is saved alone, so a client whose email, contact or city
+  // was never filled in (most of the old app's) can be set without filling them now
+  const onlyWasteRule = !!id && !!initialClient && client.wasteOwnJobOnly !== initialClient.wasteOwnJobOnly
+    && isEqual({ ...client, wasteOwnJobOnly: null }, { ...initialClient, wasteOwnJobOnly: null });
+
   // Use centralized form submit hook
   const { submit } = useFormSubmit({
     createFn: clientService.create,
@@ -975,10 +980,12 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
     setSubmitting: setLoading,
     setErrors,
     validate: () => {
+      if (onlyWasteRule) return {};
       const valErrors = validate();
       return valErrors;
     },
     transformData: (data) => {
+      if (onlyWasteRule) return { wasteOwnJobOnly: !!data.wasteOwnJobOnly };
       const trim = (v) => (typeof v === "string" ? v.trim() : v);
       const payload = {
         ...data,
@@ -1068,7 +1075,7 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
   });
 
   const handleSubmit = async () => {
-    const hasDuplicateEmail = await checkDuplicateEmail(client.email);
+    const hasDuplicateEmail = !onlyWasteRule && await checkDuplicateEmail(client.email);
     if (hasDuplicateEmail) return;
 
     return submit(client);
@@ -1243,6 +1250,20 @@ export default function ClientUpdateForm({ id: propId, isReadOnly = false, onClo
                   {errors.creditLimit && (
                     <FormErrorMessage mt={0} fontSize="12px" lineHeight="short" color="red">{errors.creditLimit}</FormErrorMessage>
                   )}
+                </FormControl>
+                {/* Owner 2027-01-01: a customer (pharma) whose printed sheets never go into another job's setting, nor another's into its own */}
+                <FormControl>
+                  <CustomFormLabel mb={0} fontSize="0.7rem" fontWeight="bold">Waste sheets between jobs</CustomFormLabel>
+                  <CustomSelect
+                    aria-label="Waste sheets between jobs"
+                    value={client.wasteOwnJobOnly ? "no" : "yes"}
+                    isDisabled={isReadOnly}
+                    onChange={(e) => setField("wasteOwnJobOnly", e.target.value === "no")}
+                    style={{ height: "1.5rem", fontSize: "0.75rem" }}
+                  >
+                    <option value="yes">Allowed</option>
+                    <option value="no">Not allowed (its own job only)</option>
+                  </CustomSelect>
                 </FormControl>
                 {/* Its Payment Terms Template (ERPNext's Customer: Default Payment Terms Template) */}
                 <FormControl>

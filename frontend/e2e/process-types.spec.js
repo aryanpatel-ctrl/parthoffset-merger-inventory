@@ -98,3 +98,21 @@ test("Process Master (one page, owner 2026-11-19): a built-in process renamed an
   await page.getByTestId("process-tabs").getByRole("button", { name: /^Inactive/ }).click();
   await expect(page.getByRole("row", { name: new RegExp(name) })).toBeVisible({ timeout: 30_000 });
 });
+
+test("whose reusable waste a Make Ready may use (owner 2027-01-01): chosen under its tick on the Process Master, kept when saved", async ({ page }) => {
+  await page.goto("/admin/process-master");
+  await page.getByPlaceholder("Search", { exact: true }).fill("Die");
+  const row = page.getByTestId("process-die_cut");
+  const open = async () => { await row.getByRole("button", { name: /^Edit/ }).click({ timeout: 30_000 }); };
+  const form = page.getByTestId("process-form-die_cut");
+  const scope = form.getByTestId("process-reusable-scope");
+  const save = async () => { await form.getByRole("button", { name: "Save" }).click(); await expect(form).toBeHidden({ timeout: 30_000 }); };
+  await open();
+  await expect(scope).toHaveValue("product");
+  await scope.selectOption("job");
+  await save();
+  await open();
+  await expect(scope).toHaveValue("job");
+  await scope.selectOption("product");
+  await save();
+});

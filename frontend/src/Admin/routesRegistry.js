@@ -173,6 +173,7 @@ export const ROUTES = [
   { path: "/approval-rules", component: P.ApprovalRules, permission: "workflow_manage", title: "Approval Rules" },
   // QC check lists (a master since manufacturing was removed, 2026-12-24)
   { path: "/qc-check-lists", component: P.QcCheckLists, permission: "jobcardgenerate_read", title: "QC Templates" },
+  { path: "/qc-instruments", component: P.QcInstruments, permission: "jobcardgenerate_read", title: "QC Instruments" },
   // Manufacturing, built again step by step (owner 2026-12-24): step 1, the Job Plan from a completed Job Sheet
   { path: "/job-plan", component: P.JobPlans, permission: "jobcardgenerate_read", title: "Job Plans" },
   { path: "/job-plan/view/:id", component: P.JobPlanDoc, permission: "jobcardgenerate_read", title: "Job Plan", parent: "/job-plan" },
@@ -183,6 +184,7 @@ export const ROUTES = [
   { path: "/work-order/schedule-board/view/:id", component: redirectToDoc("/manufacturing/shop-floor"), permission: "jobcardgenerate_read" },
   { path: "/work-order/view/:id", component: P.WorkOrderDoc, permission: "jobcardgenerate_read", title: "Work Order", parent: "/work-order" },
   { path: "/manufacturing/shop-floor", component: P.ShopFloor, permission: "jobcardgenerate_read", title: "Shop Floor" },
+  { path: "/manufacturing/shop-floor/machines", component: P.MachineDay, permission: "jobcardgenerate_read", title: "Machines by day", parent: "/manufacturing/shop-floor" },
   { path: "/manufacturing/shop-floor/:id", component: P.ShopFloorBoard, permission: "jobcardgenerate_read", title: "Shop Floor", parent: "/manufacturing/shop-floor" },
   { path: "/manufacturing/shop-floor/:woId/:seq", component: P.ShopFloorOperation, permission: "jobcardgenerate_read", title: "Operation", parent: "/manufacturing/shop-floor" },
   { path: "/manufacturing/in-process-qc", component: P.InProcessQc, permission: "jobcardgenerate_read", title: "In-process QC" },
@@ -192,6 +194,11 @@ export const ROUTES = [
   { path: "/manufacturing/job-work/view/:id", component: P.JobWorkDoc, permission: "jobcardgenerate_read", title: "Job Work Order", parent: "/manufacturing/job-work" },
   { path: "/manufacturing/downtime", component: P.Downtime, permission: "jobcardgenerate_read", title: "Downtime" },
   { path: "/manufacturing/downtime/view/:id", component: P.DowntimeDoc, permission: "jobcardgenerate_read", title: "Machine Downtime", parent: "/manufacturing/downtime" },
+  { path: "/manufacturing/maintenance", component: P.Maintenance, permission: "jobcardgenerate_read", title: "Planned Maintenance" },
+  { path: "/manufacturing/wip", component: P.Wip, permission: "jobcardgenerate_read", title: "Work in Process" },
+  { path: "/manufacturing/scrap", component: P.ScrapYard, permission: "jobcardgenerate_read", title: "Scrap Yard" },
+  { path: "/manufacturing/reusable-waste", component: P.ReusableWaste, permission: "jobcardgenerate_read", title: "Reusable Waste" },
+  { path: "/manufacturing/capa", component: P.Capa, permission: "jobcardgenerate_read", title: "CAPA" },
   // The Manufacturing pages not built yet: one route each (not /manufacturing/:slug, which would catch Stock Balance)
   ...MANUFACTURING_STEPS.filter((s) => !s.built).map((s) => ({
     path: `/manufacturing/${s.slug}`, component: P.ManufacturingComingSoon, permission: "jobcardgenerate_read", title: s.name,
@@ -298,6 +305,9 @@ export const ROUTES = [
   { path: "/inventory/stock/item/:itemType/:ref", component: P.StockItemPage, permission: "inventoryStock_read", title: "Stock Item", module: STOCK, parent: "/manufacturing/tracking", docPage: true },
   // Batch trace: a batch both ways (came from / went to / now), the search, backward from a job (read only)
   { path: "/inventory/batch-trace", component: P.BatchTracePage, permission: "inventoryStock_read", title: "Batch Trace", module: STOCK },
+  // A customer's own paper, received with no PO (opened from the GRN list)
+  { path: "/inventory/customer-paper", component: P.CustomerPaper, permission: "grn_read", title: "Customer's Paper", module: STOCK, parent: "/inventory/grn" },
+  { path: "/inventory/stock-reservations", component: P.StockReservations, permission: "inventoryStock_read", title: "Stock Reservations", module: STOCK },
   { path: "/inventory/quality-hold", component: P.QualityHolds, permission: "inventoryStock_read", title: "Quality Holds", module: STOCK },
   { path: "/inventory/quality-hold/:id", component: P.QualityHoldDoc, permission: "inventoryStock_read", title: "Quality Hold", module: STOCK, parent: "/inventory/quality-hold", docPage: true },
   { path: "/inventory/stock/view/:id", component: P.StockLotRedirect, permission: "inventoryStock_read", title: "Stock Item", module: STOCK, parent: "/manufacturing/tracking" },

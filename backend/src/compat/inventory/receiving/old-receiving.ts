@@ -106,6 +106,8 @@ export const factorOf = (l: { quantity: number; receivedStock: number }) => (l.q
 export interface GrnExtras {
   po: Po;
   itemTypes: Map<string, string>;
+  /** What each paper was ordered as: its quality, GSM and size */
+  specs?: Map<string, string>;
   people: Map<string, PersonRef>;
   supplier: SupplierRef | null;
   location: { code: string | null };
@@ -128,7 +130,10 @@ export interface GrnExtras {
 const qcStatusOf = (accepted: number, rejected: number) => (rejected <= 0 ? 'passed' : accepted > 0 ? 'partial' : 'failed');
 
 /** The lines in the PO's unit with their QC result (accepted = received until the QC, as the current app) */
-const grnItems = (grn: Grn, x: GrnExtras) => grn.lines.map((l) => {
+/** What the challan says of a PO line's goods, in the stock unit (sheets), over all its pallets */
+const challanSheetsOf = (grn: Grn, poLineId: string) => grn.lines.filter((l) => l.poLineId === poLineId)
+  .reduce((t, l) => t + (l.challanQuantity === null || l.challanQuantity === l.quantity ? l.countedStock ?? l.receivedStock : Math.round(l.challanQuantity * factorOf(l))), 0);
+const grnItems = (grn: Grn, x: GrnExtras) => grn.lines.map((l, i) => {
   const f = factorOf(l);
   const pl = x.po.lines.find((p) => p.id === l.poLineId);
   const fpo = pl ? pl.factor : f;
@@ -140,12 +145,15 @@ const grnItems = (grn: Grn, x: GrnExtras) => grn.lines.map((l) => {
   const itemType = x.itemTypes.get(l.itemId) ?? 'other';
   return {
     _id: l.id, id: l.id, poItemIndex: pl ? x.po.lines.indexOf(pl) : null, poItemId: l.poLineId, itemType, item: l.itemId, itemModel: itemType === 'paper' ? 'Paper' : 'InkAndChemical',
-    itemCode: null, itemName: l.itemName, specification: null, hsnCode: pl?.hsnCode ?? null, unit: l.uom, stockUom: l.stockUom, conversionFactor: round6(f),
+    itemCode: null, itemName: l.itemName, specification: x.specs?.get(l.itemId) ?? null, hsnCode: pl?.hsnCode ?? null, unit: l.uom, stockUom: l.stockUom, conversionFactor: round6(f),
     orderedQty: pl?.quantity ?? null, previousReceivedQty: pl ? pl.receivedQty : 0, pendingQty: pl ? Math.max(0, roundTo3(pl.quantity - pl.receivedQty - pl.closedShortQty)) : 0,
     receivedQty: l.quantity, acceptedQty: accepted, rejectedQty: rejected, sampleDestroyedQty: 0, rate, amount: round2(accepted * rate),
     challanQty: l.challanQuantity, varianceReason: l.varianceReason ? { code: l.varianceReason, text: l.varianceNote } : null,
     // A delivery bought by weight and counted (catch weight): the stock units its weight gives and the count, if any
     expectedStockQty: l.receivedStock, countedStockQty: l.countedStock, countDifference: l.countedStock === null ? null : round6(l.countedStock - l.receivedStock),
+    // Paper in sheets, a line a pallet (owner 2027-01-01): what was counted, what the challan said, what QC took
+    pallet: l.batch, countedSheets: l.countedStock ?? l.receivedStock, challanSheets: grn.lines.findIndex((o) => o.poLineId === l.poLineId) === i ? challanSheetsOf(grn, l.poLineId) : null, pallets: grn.lines.filter((o) => o.poLineId === l.poLineId).length,
+    acceptedStockQty: l.qc ? l.qc.accepted : null, rejectedStockQty: l.qc ? l.qc.rejected : null, orderedStockQty: pl?.quantityStock ?? null,
     batchNumber: l.supplierBatch || null, expiryDate: l.expiryDate, storageLocation: { _id: grn.storageLocationId, fullName: grn.storageLocation, locationCode: x.location.code },
     // deliveredTo: the tooling vendor the goods went straight to, not our store
     locationName: grn.storageLocation, deliveredTo: l.deliveredTo, quarantineBatch: rejected > 0 ? `QC-${grn.number}` : null,
@@ -171,18 +179,26 @@ const stockValueOf = (grn: Grn, x: GrnExtras) => {
  * What happened to the rejected goods after QC (the current app's grnAfterQc.afterQcOf), from the return the QC made:
  * per line its parts (kept, retest, scrapped, to go back …) in the PO's unit, the story and one sentence for the notice
  */
-export const afterQcOf = (grn: Grn, x: GrnExtras, items: ReturnType<typeof grnItems>) => {
+export const afterQcOf = (grn: Grn, x: GrnExtras, all: ReturnType<typeof grnItems>) => {
+  // Paper bought by weight is told in the sheets counted (owner 2027-01-01), everything else in its PO's unit
+  const inSheets = (i: number) => all[i]?.itemType === 'paper' && all[i].unit !== grn.lines[i].stockUom;
+  const factorAt = (i: number) => (i < 0 || inSheets(i) ? 1 : factorOf(grn.lines[i]));
+  const items = all.map((l, i) => {
+    if (!inSheets(i)) return l;
+    const accepted = l.acceptedStockQty ?? 0;
+    return { ...l, unit: grn.lines[i].stockUom, receivedQty: l.countedSheets, acceptedQty: accepted > 0 ? accepted + l.countedSheets - l.expectedStockQty : 0, rejectedQty: l.rejectedStockQty ?? 0 };
+  });
   if (!items.some((l) => l.rejectedQty > 0) || !x.pr) return null;
   const pr = x.pr;
   const prStatus = oldPrStatus(pr.status, pr.decision, pr.closeReason);
   const lines = items.map((line, index) => {
     if (!(line.rejectedQty > 0)) return null;
     const gl = grn.lines[index];
-    const f = factorOf(gl);
+    const f = factorAt(index);
     const unit = line.unit;
     const mine = pr.lines.filter((p) => p.grnLineId === gl.id);
     // In the GRN line's unit (the PO line's: each return line keeps its decimals)
-    const sum = (k: 'kept' | 'retestPassed' | 'retestOpen' | 'scrapped' | 'toReturn' | 'replaced' | 'debited') => roundTo(mine.reduce((t, p) => t + (p.rejected > 0 ? (p[k] * p.rejectedQty) / p.rejected : p[k] / f), 0), mine[0]?.orderDecimals ?? 3);
+    const sum = (k: 'kept' | 'retestPassed' | 'retestOpen' | 'scrapped' | 'toReturn' | 'replaced' | 'debited') => roundTo(mine.reduce((t, p) => t + (p.rejected > 0 && !inSheets(index) ? (p[k] * p.rejectedQty) / p.rejected : p[k] / f), 0), mine[0]?.orderDecimals ?? 3);
     const passed = sum('retestPassed');
     const kept = sum('kept');
     const retest = sum('retestOpen');
@@ -216,8 +232,8 @@ export const afterQcOf = (grn: Grn, x: GrnExtras, items: ReturnType<typeof grnIt
   const inspector = x.people.get(grn.inspection?.inspectedBy ?? '')?.name ?? '';
   const qcText = items.map((l) => `${fmtQty(l.acceptedQty, l.unit)} accepted${l.rejectedQty > 0 ? `, ${fmtQty(l.rejectedQty, l.unit)} rejected${l.rejectionReasonCode ? ` (${l.rejectionReasonCode.replace(/_/g, ' ')})` : ''}` : ''} of ${l.itemName}`).join('; ');
   const rejectedText = pr.lines.map((p) => {
-    const gl = grn.lines.find((g) => g.id === p.grnLineId);
-    return `${fmtQty(round6(p.rejected / (gl ? factorOf(gl) : 1)), gl?.uom ?? p.uom)} ${p.itemName}`;
+    const at = grn.lines.findIndex((g) => g.id === p.grnLineId);
+    return `${fmtQty(round6(p.rejected / factorAt(at)), items[at]?.unit ?? p.uom)} ${p.itemName}`;
   }).join(', ');
   const events = [
     { at: iso(x.qcAt), by: inspector, text: `QC: ${qcText}`, doc: null },
@@ -229,9 +245,9 @@ export const afterQcOf = (grn: Grn, x: GrnExtras, items: ReturnType<typeof grnIt
       const m = /^line (\d+) retest$/.exec(String(c.field ?? ''));
       const pl = m ? pr.lines.find((l) => l.lineNo === Number(m[1])) : null;
       if (!pl) continue;
-      const gl = grn.lines.find((g) => g.id === pl.grnLineId);
-      const f = gl ? factorOf(gl) : 1;
-      const unit = gl?.uom ?? pl.uom;
+      const at = grn.lines.findIndex((g) => g.id === pl.grnLineId);
+      const f = factorAt(at);
+      const unit = items[at]?.unit ?? pl.uom;
       const by = x.people.get(String(h.userId ?? ''))?.name ?? '';
       if (Number(c.to?.passed) > 0) events.push({ at: iso(h.at), by, text: `Retest passed: ${fmtQty(round6(Number(c.to?.passed) / f), unit)} ${pl.itemName} moved from quarantine into stock`, doc: { id: L(pr.id), number: pr.number } });
       if (Number(c.to?.failed) > 0) events.push({ at: iso(h.at), by, text: `Retest failed: ${fmtQty(round6(Number(c.to?.failed) / f), unit)} ${pl.itemName} to be returned to the supplier`, doc: { id: L(pr.id), number: pr.number } });
@@ -364,6 +380,8 @@ export interface ReturnExtras {
   itemTypes: Map<string, string>;
   /** What a debit note raised now would carry for the PO's freight and charges (platform debitNoteCharges) */
   charges: { amount: number; gstPercent: number } | null;
+  /** The supplier's discounts on its goods kept, each a debit note */
+  discounts?: { id: string; number: string; status: string; totalAmount: number }[];
   /** Its history (the review and retest steps for reviewLog, S5b) */
   history?: HistoryRow[];
 }
@@ -384,16 +402,21 @@ export const reviewLogOf = (pr: Pr, grn: Grn | null, history: HistoryRow[], peop
       const f = factors.get(line.id) ?? { factor: 1, unit: line.uom };
       const steps: [string, number][] = m?.[2] ? [['retest_passed', c.to.passed], ['retest_failed', c.to.failed]] : [['accepted', c.to.keep], ['retest', c.to.retest], ['scrapped', c.to.scrap]];
       for (const [action, q] of steps) {
-        if (Number(q) > 0) out.push({ action, qty: round6(Number(q) / f.factor), unit: f.unit, itemName: line.itemName, itemIndex: line.lineNo - 1, note: h.reason ?? null, by, at: iso(h.at) });
+        if (Number(q) > 0) out.push({ action, qty: round6(Number(q) / f.factor), unit: f.unit, itemName: line.itemName, itemIndex: line.lineNo - 1, note: h.reason ?? null, discount: action === 'accepted' ? Number(c.to.discount) || null : null, by, at: iso(h.at) });
       }
     }
   }
   return out;
 };
 
-/** The return's lines in the GRN line's unit: factor and unit per return line */
-/** A return line's stock units per unit of its PO line: its own ratio (rejected sheets ÷ Kg rejected at QC), in the PO's unit */
+/** Bought in another unit than the sheets it is counted in: Kg is said on the RFQ and the PO only, everywhere else sheets (owner 2027-01-01) */
+export const countedInSheets = (stockUom: string, uom: string | null | undefined) => stockUom === 'Sheets' && uom !== 'Sheets';
+/**
+ * A return line's stock units per unit the screens say it in: sheets for paper, else its PO line's unit (its own ratio:
+ * rejected stock ÷ quantity rejected at QC)
+ */
 export const returnFactors = (pr: Pr, grn: Grn | null) => new Map(pr.lines.map((l) => {
+  if (countedInSheets(l.uom, l.orderUom)) return [l.id, { factor: 1, unit: l.uom, decimals: 6 }];
   const gl = grn?.lines.find((g) => g.id === l.grnLineId);
   const factor = l.rejectedQty > 0 ? l.rejected / l.rejectedQty : gl ? factorOf(gl) : 1;
   return [l.id, { factor, unit: l.orderUom ?? gl?.uom ?? l.uom, decimals: 6 }];
@@ -410,13 +433,16 @@ export const oldReturn = (pr: Pr, x: ReturnExtras): Row => {
   const who = (id: string | null | undefined) => (id ? x.people.get(id) ?? { _id: L(id), id: L(id), name: null, userName: null } : null);
   const items = pr.lines.map((l) => {
     const { factor: f, unit } = factors.get(l.id) as { factor: number; unit: string };
-    const q = (v: number) => (v === l.rejected ? l.rejectedQty : roundTo(v / f, l.orderDecimals));
-    const rate = l.orderUnitValue;
+    const sheets = countedInSheets(l.uom, l.orderUom);
+    const inOrderUnit = (v: number) => (v === l.rejected ? l.rejectedQty : roundTo((v * l.rejectedQty) / l.rejected, l.orderDecimals));
+    const q = (v: number) => (sheets ? round6(v) : v === l.rejected ? l.rejectedQty : roundTo(v / f, l.orderDecimals));
+    // The money stays the PO's (its rate on its unit); paper's rate is said per sheet
+    const rate = sheets && l.rejected > 0 ? round2((l.orderUnitValue * l.rejectedQty) / l.rejected) : l.orderUnitValue;
     const itemType = x.itemTypes.get(l.itemId) ?? 'other';
     return {
       _id: l.id, id: l.id, grnItemId: l.grnLineId, poItemId: l.poLineId, itemType, item: l.itemId, itemName: l.itemName, specification: null, hsnCode: l.hsnCode ?? null, unit,
       rejectedQty: q(l.rejected), returnQty: q(l.toReturn), keptQty: q(l.kept + l.retestPassed), retestQty: q(l.retestOpen), scrappedQty: q(l.scrapped), replacedQty: q(l.replaced),
-      shortClosedQty: q(l.debited + l.scrapClosed), returnedQty: q(l.returned), excessQty: 0, rate, amount: round2(q(l.toReturn) * rate), gstPercent: l.gstPercent,
+      shortClosedQty: q(l.debited + l.scrapClosed), returnedQty: q(l.returned), excessQty: 0, rate, amount: round2(sheets && l.rejected > 0 ? inOrderUnit(l.toReturn) * l.orderUnitValue : q(l.toReturn) * rate), gstPercent: l.gstPercent,
       rejectionReasonCode: l.rejectionReason, rejectionReason: null, quarantineBatch: l.blockedBatch, locationName: l.blockedLocation, remarks: null,
     };
   });
@@ -434,6 +460,7 @@ export const oldReturn = (pr: Pr, x: ReturnExtras): Row => {
     decisionHistory: [],
     replacement: replacing ? { expectedQty: round6(items.reduce((t, l) => t + l.returnQty, 0)), receivedQty: round6(items.reduce((t, l) => t + l.replacedQty, 0)), grns: [], reminderCount: 0, lastReminderAt: null, receivedAt: null } : null,
     debitNote: dn ? { _id: L(dn.id), debitNoteNumber: dn.number, debitNoteStatus: oldDnStatus(dn.status), totalAmount: dn.totalAmount, ...dnTotals(dn) } : null,
+    discountNotes: (x.discounts ?? []).map((d) => ({ _id: L(d.id), debitNoteNumber: d.number, debitNoteStatus: oldDnStatus(d.status), totalAmount: d.totalAmount })),
     urgentRequisition: x.reorderMr ? { _id: L(x.reorderMr.id), requisitionNo: x.reorderMr.number, mrStatus: x.reorderMr.status } : null,
     dispatchDate: pr.dispatchDate, dispatchChallanNo: pr.dispatchChallanNo, vehicleNumber: pr.dispatchVehicleNo, lrNumber: pr.dispatchLrNo, transporterName: null,
     // A return cancelled before it was sent: what happened to its goods (kept / scrapped, as its cancel note says)
@@ -463,17 +490,18 @@ export const oldDebitNote = (dn: Dn, x: { pr: Pr | null; grn: Grn | null; people
   const items = dn.lines.map((l) => {
     const fu = l.returnLineId ? factors.get(l.returnLineId) : null;
     // A goods line in the PO's unit as it is; an older one in stock units, by its return line's factor
-    const f = l.kind === 'goods' && fu && l.uom !== fu.unit ? fu.factor : 1;
+    const sheets = l.kind === 'goods' && fu?.unit === 'Sheets' && l.uom !== 'Sheets' && l.quantityStock > 0;
+    const f = sheets ? l.quantity / l.quantityStock : l.kind === 'goods' && fu && l.uom !== fu.unit ? fu.factor : 1;
     const quantity = round6(l.quantity / f);
     return {
-      _id: l.id, id: l.id, kind: l.kind, description: l.itemName, item: l.itemId, quantity, unit: l.kind === 'goods' ? fu?.unit ?? l.uom : 'Lot', rate: round4(l.unitValue * f),
+      _id: l.id, id: l.id, kind: l.kind, description: l.itemName, item: l.itemId, quantity, unit: l.kind === 'goods' ? fu?.unit ?? l.uom : l.kind === 'discount' ? l.uom : 'Lot', rate: sheets ? round2(l.unitValue * f) : round4(l.unitValue * f),
       amount: l.taxableAmount, gstPercent: l.gstPercent, cgstAmount: l.cgstAmount, sgstAmount: l.sgstAmount, igstAmount: l.igstAmount, totalAmount: l.amount, hsnCode: l.hsnCode ?? null,
     };
   });
   const status = oldDnStatus(dn.status);
   const settled = dn.status === 'settled';
   return {
-    _id: L(dn.id), id: L(dn.id), debitNoteNumber: dn.number, debitNoteStatus: status, docstatus: 1, debitNoteType: 'rejection', debitNoteDate: null,
+    _id: L(dn.id), id: L(dn.id), debitNoteNumber: dn.number, debitNoteStatus: status, docstatus: 1, debitNoteType: dn.isDiscount ? 'discount' : 'rejection', debitNoteDate: null,
     purchaseReturn: x.pr ? { _id: L(x.pr.id), returnNumber: x.pr.number, returnStatus: oldPrStatus(x.pr.status, x.pr.decision, (x.pr as { closeReason?: string | null }).closeReason) } : { _id: L(dn.returnId) },
     purchaseOrder: { _id: L(dn.poId), poNumber: x.pr?.poNumber ?? null }, grn: x.grn ? { _id: L(x.grn.id), grnNumber: x.grn.number } : null,
     supplier: { _id: L(dn.supplierId), supplierName: s.name ?? null, email: s.email ?? null, gstNo: s.gstin ?? null, phoneNo: s.phone ?? null },

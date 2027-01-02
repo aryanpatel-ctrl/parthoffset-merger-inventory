@@ -59,7 +59,7 @@ function TraceSearch() {
         <HStack maxW="640px">
           <InputGroup size="sm">
             <InputLeftElement pointerEvents="none"><FiSearch /></InputLeftElement>
-            <Input aria-label="Batch, supplier's batch, GRN or Job Sheet number" placeholder="Batch, supplier's batch, GRN or Job Sheet number" value={text} onChange={(e) => setText(e.target.value)} />
+            <Input aria-label="Batch, supplier's batch, GRN or Work Order number" placeholder="Batch, supplier's batch, GRN or Work Order number" value={text} onChange={(e) => setText(e.target.value)} />
           </InputGroup>
           <Button size="sm" type="submit" colorScheme="blue">Search</Button>
         </HStack>

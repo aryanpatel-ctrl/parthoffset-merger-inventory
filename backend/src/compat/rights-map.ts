@@ -75,6 +75,8 @@ export const RIGHT_PAIRS: RightPair[] = [
   { platform: 'stock_update', current: ['inventoryStock_update'], note: 'reorder levels' },
   { platform: 'orderreceivedreport_credit', current: ['orderreceivedreport_credit'], note: 'releasing an order over its client\'s credit limit (new: the current app had none)' },
   { platform: 'materialRequisition_update', current: ['materialRequisition_update', 'materialRequisition_cancel', 'materialRequisition_delete'], broadens: true, note: 'edit, submit, cancel and close MRs' },
+  { platform: 'materialRequisition_substitute', current: ['materialRequisition_substitute_signoff'], note: 'another paper\'s own sign-off (owner 2027-01-01)' },
+  { platform: 'materialRequisition_substitute_own', current: ['materialRequisition_substituteOwn'], note: 'own-work right' },
   { platform: 'materialRequisition_approve_own', current: ['materialRequisition_approveOwn'], note: 'own-work right' },
   { platform: 'rfq_read', current: ['vendorRFQ_read'], note: 'RFQs' },
   { platform: 'rfq_create', current: ['vendorRFQ_create', 'vendorRFQ_cancel', 'vendorRFQ_delete'], broadens: true, note: 'making and cancelling RFQs' },
@@ -115,7 +117,6 @@ export const UNMAPPED_CURRENT_KEYS: Record<string, string> = {
   vendorRFQ_approve: "the RFQ's own select / generate PO: the quotation review chooses (quotationReview_approve)",
   debitNote_create: 'no manual debit notes (owner rule)',
   salesOrderBooking_create: 'an SOB is made when its order is completed',
-  materialRequisition_substitute_signoff: 'no substitutes on the platform yet',
   notification_read: 'anyone signed in reads their notifications (SIGNED_IN_KEYS: every user holds it on the screens)',
   impersonationLog_read: 'question: impersonations are in the user\'s change log (audit_read)',
 };

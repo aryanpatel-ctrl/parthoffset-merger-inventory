@@ -20,7 +20,6 @@ import ButtonsLayout from "../../../../Admin/layouts/ButtonsLayout";
 import { useFormState } from "../../../../hooks/useFormState";
 import { usePermission } from "../../../../hooks/usePermission";
 import MasterPick from "../../components/MasterPick";
-import MachineWorkingHours from "./MachineWorkingHours";
 import { useFormData } from "../../../../hooks/useFormData";
 import { useFormSubmit } from "../../../../hooks/useFormSubmit";
 import { useFormValidation } from "../../../../hooks/useFormValidation";
@@ -245,6 +244,14 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
       ],
       // A press: the most colours it prints in one pass (owner 2026-12-12: a job's passes are planned from it)
       ...(isPrintingMachine ? { maxColours: [numberRule("Colours In One Pass", { min: 1, max: 12, unit: "colours", rangeMessage: "A whole number from 1 to 12" })] } : {}),
+      // The paper weight it takes: each optional, the lightest not above the heaviest
+      minGsm: [custom((value) => (String(value ?? "").trim() === "" || (Number(value) >= 1 && Number(value) <= 2000) ? null : "Lightest Paper is a whole number from 1 to 2,000."))],
+      maxGsm: [custom((value, data) => {
+        const text = String(value ?? "").trim();
+        if (text === "") return null;
+        if (!(Number(text) >= 1 && Number(text) <= 2000)) return "Heaviest Paper is a whole number from 1 to 2,000.";
+        return String(data?.minGsm ?? "").trim() !== "" && Number(data.minGsm) > Number(text) ? "Heaviest Paper can't be below Lightest Paper." : null;
+      })],
       // For Printing and Coating machines: plate size fields are required
       ...(isPrintingOrCoating ? {
         plateSizeLength: [numberRule("Plate Size length", { min: 0, minInclusive: false, max: MAX_PLATE_INCH, unit: "inches" })],
@@ -557,6 +564,22 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
               </FormControl>
             )}
 
+            {/* The paper weight it takes (machine capability): a job outside it is not placed on this machine */}
+            {[["minGsm", "Lightest Paper (GSM)", "200"], ["maxGsm", "Heaviest Paper (GSM)", "450"]].map(([field, label, hint]) => (
+              <FormControl key={field} isInvalid={mergedErrors[field]}>
+                <CustomFormLabel>{label}</CustomFormLabel>
+                <CustomInput
+                  placeholder={hint}
+                  aria-label={label}
+                  value={machine[field] ?? ""}
+                  isReadOnly={isReadOnly}
+                  onChange={(e) => handleChange(field, e.target.value.replace(/[^0-9]/g, "").slice(0, 4))}
+                  style={{ height: "1.5rem", fontSize: "0.75rem" }}
+                />
+                {mergedErrors[field] && <FormErrorMessage>{mergedErrors[field]}</FormErrorMessage>}
+              </FormControl>
+            ))}
+
             {/* Its operators: the employees who run it (set on Setup › Employees) */}
             {id && (
               <FormControl>
@@ -857,8 +880,6 @@ export default function MachineUpdateForm({ id: propId, isReadOnly = false, onCl
             )}
           </SimpleGrid>
         </SectionLayout>
-        {/* ERPNext's Workstation: its Working Hours table (saved on its own; a new machine has them once saved) */}
-        {id && <SectionLayout><MachineWorkingHours machineId={id} isReadOnly={isReadOnly} /></SectionLayout>}
         <ButtonsLayout>
           {!isReadOnly ? (
             <>

@@ -12,10 +12,10 @@ import { DomainError } from '../../core/domain-error';
 import { OrgService } from '../../core/org/org.service';
 import { SettingsService } from '../../core/settings/settings.service';
 import type { Ctx } from '../../db/db.service';
+import { inPlants } from '../../common/plant-scope';
 import {
-  companies, documents, items, stockMovements, jobWorkOrderChoices, jobWorkOrderItems, jobWorkOrderMaterials, jobWorkOrders, jobWorkOrderTools, machineDowntimes, machines, operationTypes, scheduleSlots, stockBalances, storageLocations, suppliers, tools, workOrderOutputMaterials,
-  workOrderOutputs, workOrderRuns, workOrders,
-} from '../../db/schema';
+  companies, documents, holdStops, items, stockMovements, jobWorkOrderChoices, jobWorkOrderItems, jobWorkOrderMaterials, jobWorkOrders, jobWorkOrderTools, machineDowntimes, machines, operationTypes, scheduleSlots, stockBalances, storageLocations, suppliers, tools, workOrderOutputMaterials,
+  workOrderOutputs, workOrderRuns, workOrders, jobWorkChallans, jobWorkReceipts } from '../../db/schema';
 import { MachinesService } from '../masters/machines.service';
 import { activeReasonsOf, reasonByCode } from '../masters/reason-views';
 import { ToolsService } from '../masters/tools.service';
@@ -23,6 +23,9 @@ import { MaterialIssueService } from '../stock/material-issue.service';
 import { MrService } from '../stock/mr.service';
 import { SOURCE_MR_LINE, StockLedgerService } from '../stock/stock-ledger.service';
 import { qcFinishWhy } from './domain/in-process-qc-rules';
+import { orderHeld } from './order-holds';
+import { holdNow, stopSince } from './hold-stops';
+import { atWorkersAfter, dryingBefore } from './between-steps';
 import { JobDetailsService } from './job-details.service';
 import {
   closeWhy, JWO_WORDS, JwoStatus, materialChoiceWhy, materialSendWhy, otherLineWhy, otherStillOut, outsideOf, qcFirstWhy, receiveWhy, sendWhy, toolChoiceWhy, WASTE_BY,
@@ -30,22 +33,27 @@ import {
 import { OPERATION_TOOLS } from './domain/schedule-rules';
 import { defaultUse, inputFor } from './domain/shop-floor-rules';
 import { InProcessQcService } from './in-process-qc.service';
-import { JOB_WORK, NEXT_STEP_STARTS, WORK_ORDER } from './manufacturing-types';
+import { JOB_WORK, NEXT_STEP_STARTS, WORK_ORDER, JOB_WORK_CHALLAN, JOB_WORK_RECEIPT } from './manufacturing-types';
+import { ReusableWasteService } from './reusable-waste.service';
 import { runKey } from './shop-floor-reads';
 import { ShopFloorService, plannedOf } from './shop-floor.service';
 
 export interface JobWorkInput {
   woId?: string; seq?: unknown; downtimeId?: string | null; machineId?: string | null; changeReason?: unknown; quantity?: unknown; expectedReturn?: unknown;
   wasteBy?: unknown; vehicle?: unknown; transporter?: unknown; ewayBill?: unknown; note?: unknown;
+  /** Its goods go from the job worker of this order (owner 2027-01-01); null: from us; not given: from there when nothing is here */
+  fromJwoId?: string | null;
 }
 /** What goes with a draft, as chosen on it (owner 2026-12-25); each part given replaces that part */
 export interface GoesWithInput {
   materials?: { mrLineId?: string; send?: unknown; quantity?: unknown; reason?: unknown }[];
   tools?: { toolId?: string; send?: unknown; reason?: unknown }[];
   others?: { description?: unknown; quantity?: unknown; unit?: unknown; mustReturn?: unknown; note?: unknown }[];
+  /** Reusable waste for the job worker's setting: of which work order and process, how many sheets */
+  reusable?: { woId?: string; seq?: unknown; quantity?: unknown }[];
 }
 /** A receipt: the good, and the sheets back (`back`, in the in unit: the waste is worked out) or the waste typed */
-export interface ReceiveInput { good?: unknown; sorting?: unknown; back?: unknown; waste?: unknown; wasteReason?: unknown; note?: unknown; materials?: { mrLineId?: string; quantity?: unknown }[] }
+export interface ReceiveInput { /** It stays at the job worker and goes straight to the next one (owner 2027-01-01) */ stays?: unknown; /** Of the reusable waste sent for its setting, how many sheets came back unused */ reusableBack?: unknown; /** The job worker's own challan: its number and date, and the vehicle it came by (on the receipt, 0367) */ vendorChallanNo?: unknown; vendorChallanDate?: unknown; vehicle?: unknown; good?: unknown; sorting?: unknown; back?: unknown; waste?: unknown; wasteReason?: unknown; note?: unknown; materials?: { mrLineId?: string; quantity?: unknown }[] }
 
 const backWords = (b: { good: number; sorting: number; waste: number }) => `${b.good} good, ${b.sorting ? `${b.sorting} sorting, ` : ''}${b.waste} waste`;
 
@@ -97,6 +105,7 @@ export class JobWorkService {
     private readonly issues: MaterialIssueService,
     private readonly details: JobDetailsService,
     private readonly machineMaster: MachinesService,
+    private readonly reusable: ReusableWasteService,
   ) {}
 
   /**
@@ -177,6 +186,12 @@ export class JobWorkService {
     const { machine, supplier } = await this.jobWorkerOf(ctx, input.machineId ?? planned, view.plantId, op.label);
     const changeReason = textOf(input.changeReason, 'The reason', 500);
     if (planned && machine.id !== planned && (changeReason?.length ?? 0) < MIN_REASON) throw new DomainError(`Say why another job worker than the card's (at least ${MIN_REASON} characters)`, 422);
+    // Goods that stayed at the job worker before go on from there (owner 2027-01-01): theirs by default when nothing of it is here
+    const away = await atWorkersAfter(ctx, view.id, op.after);
+    const awayAll = away.reduce((t, a) => t + a.left, 0);
+    const fromJwoId = input.fromJwoId === undefined ? (away.length && f.ready - awayAll <= 0 ? away[0].jwoId : null) : input.fromJwoId || null;
+    const from = fromJwoId ? away.find((a) => a.jwoId === fromJwoId) : null;
+    if (fromJwoId && !from) throw new DomainError('Nothing is left at that job worker to send on', 422);
     // A challan not sent yet speaks for its sheets already (2026-12-26: the button pressed twice made two for all of them)
     const drafts = (await ctx.tx.execute<{ number: string; quantity: string }>(sql`select d.number, j.quantity from job_work_orders j join documents d on d.id = j.id
       where j.wo_id = ${view.id} and j.seq = ${seq} and d.status = 'draft' order by d.number`)).rows;
@@ -186,7 +201,7 @@ export class JobWorkService {
     if (drafted && f.ready > 0 && (free <= 0 || (asked !== null && asked > free)) && !(asked !== null && asked > f.ready)) {
       throw new DomainError(`${drafts.map((d) => d.number).join(', ')} ${drafts.length === 1 ? 'is' : 'are'} not sent yet with ${drafted} ${op.inUnit}${free > 0 ? `: only ${free} more can go` : ''}. Send ${drafts.length === 1 ? 'it, or cancel it' : 'them, or cancel one'}`, 409);
     }
-    const quantity = asked ?? free;
+    const quantity = asked ?? (from ? Math.min(free, Math.floor(from.left)) : awayAll && free > awayAll ? free - awayAll : free);
     if (!Number.isInteger(quantity) || quantity <= 0) throw new DomainError(f.ready > 0 ? `How many ${op.inUnit} go? A whole number above 0 (${f.ready} still to run)` : `Nothing of ${op.label} is still to run (${f.outside} ${op.inUnit} at job workers)`, 422);
     if (quantity > f.ready) throw new DomainError(`Only ${f.ready} ${op.inUnit} of ${op.label} ${f.ready === 1 ? 'is' : 'are'} still to run${f.outside ? ` (${f.outside} at job workers)` : ''}: this sends ${quantity}`, 422);
     const today = await this.today(ctx, view.id);
@@ -199,7 +214,7 @@ export class JobWorkService {
     const doc = await this.docs.register(ctx, { id, docType: JOB_WORK, companyId: (await this.companyOf(ctx, view.id)), plantId: view.plantId, from: { id: view.id, relation: 'job_work' } });
     await ctx.tx.insert(jobWorkOrders).values({
       id, tenantId: ctx.tenantId, plantId: view.plantId, woId: view.id, seq, source, downtimeId, machineId: machine.id, supplierId: supplier.id,
-      changeReason: planned && machine.id !== planned ? changeReason : null, quantity: String(quantity), expectedReturn, wasteBy,
+      changeReason: planned && machine.id !== planned ? changeReason : null, quantity: String(quantity), expectedReturn, wasteBy, fromJwoId,
       vehicle: textOf(input.vehicle, 'The vehicle', 60), transporter: textOf(input.transporter, 'The transporter', 120), ewayBill: textOf(input.ewayBill, 'The e-way bill number', 30), note: textOf(input.note, 'The note', 500),
       createdBy: ctx.userId,
     });
@@ -244,6 +259,10 @@ export class JobWorkService {
       // What goes follows the new quantity (each line's share again); ticks and reasons stay
       if (q !== Number(j.quantity)) await ctx.tx.update(jobWorkOrderChoices).set({ quantity: null }).where(and(eq(jobWorkOrderChoices.jwoId, id), eq(jobWorkOrderChoices.kind, 'material')));
     }
+    if (input.fromJwoId !== undefined) {
+      if (input.fromJwoId && !(await atWorkersAfter(ctx, j.woId, f.op.after)).some((a) => a.jwoId === input.fromJwoId)) throw new DomainError('Nothing is left at that job worker to send on', 422);
+      set.fromJwoId = input.fromJwoId || null;
+    }
     if (input.expectedReturn !== undefined) {
       const d = String(input.expectedReturn ?? '');
       if (!DAY.test(d)) throw new DomainError('Give the expected return day', 422);
@@ -275,6 +294,7 @@ export class JobWorkService {
     if (why.length < MIN_REASON) throw new DomainError(`Say why it is cancelled (at least ${MIN_REASON} characters)`, 422);
     const doc = await this.docs.get(ctx, id);
     if (doc.status !== 'draft') throw new DomainError(doc.status === 'sent' ? `${doc.label} is at the job worker: receive what comes back and close it` : `${doc.label} is ${doc.status}`, 409);
+    await this.reusable.cancelWith(ctx, id, why);
     await this.docs.transition(ctx, { id, action: 'cancel', reason: why });
     return this.get(ctx, id);
   }
@@ -335,7 +355,29 @@ export class JobWorkService {
       const why = toolChoiceWhy({ label: t.label, send, reason: c?.reason ?? null }, MIN_REASON) ?? (send && !ready ? `${t.label}: ${says}` : null);
       return { toolId: t.toolId, toolCode: t.toolCode, kind: t.kind, label: t.label, condition: t.condition, says, ready, send, reason: c?.reason ?? null, takeOver: takeOver ? { jwoId: takeOver.jwoId, label } : null, withRun, why };
     });
-    return { materials, tools: toolLines, others: await this.othersOf(ctx, j.id) };
+    return { materials, tools: toolLines, others: await this.othersOf(ctx, j.id), reusable: await this.reusableFor(ctx, j, f) };
+  }
+
+  /**
+   * The reusable waste a draft may send for the job worker's setting (owner 2027-01-01): what a Make Ready of this
+   * operation would be offered, of its own job first, with what this order holds of it. Nothing unless its process is
+   * ticked for it (Master › Processes). Held from the day it is chosen, so no machine takes it meanwhile
+   */
+  private async reusableFor(ctx: Ctx, j: typeof jobWorkOrders.$inferSelect, f: Ready) {
+    const held = await this.reusable.withJobWork(ctx, j.id);
+    const offered = (await this.reusable.mayUse(ctx, f.op.operation)) && f.op.inUnit !== 'pcs' ? await this.floor.scrapBefore(ctx, f.view, f.op, f.qc) : [];
+    const holds = (woId: string, seq: number) => held.find((h) => h.woId === woId && h.seq === seq)?.out ?? 0;
+    const lines = offered.map((x) => ({ woId: x.woId ?? j.woId, seq: x.seq, own: !x.woId, label: x.label, there: x.there + holds(x.woId ?? j.woId, x.seq), quantity: holds(x.woId ?? j.woId, x.seq) }));
+    const names = await this.reusable.namesOf(ctx, held);
+    for (const h of held) if (!lines.some((l) => l.woId === h.woId && l.seq === h.seq)) lines.push({ woId: h.woId, seq: h.seq, own: h.woId === j.woId, label: names.get(`${h.woId}:${h.seq}`) ?? h.woNumber, there: h.out, quantity: h.out });
+    return lines.filter((l) => l.there > 0);
+  }
+
+  /** Once sent: what of each went, came back unused, and is at the job worker (used there, once it closes) */
+  private async reusableSent(ctx: Ctx, id: string, woId: string) {
+    const lots = await this.reusable.withJobWork(ctx, id);
+    const names = await this.reusable.namesOf(ctx, lots);
+    return lots.map((l) => ({ woId: l.woId, seq: l.seq, own: l.woId === woId, label: (names.get(`${l.woId}:${l.seq}`) ?? l.woNumber).replace(l.woId === woId ? `${l.woNumber} ` : '', ''), quantity: l.out, back: l.back, left: l.out - l.back }));
   }
 
   /** The other things on its challan, each with what of it must still come back */
@@ -440,6 +482,23 @@ export class JobWorkService {
         if (before !== after) changes.push({ field: 'goes with: other things', from: before || null, to: after || null });
       }
     }
+    if (Array.isArray(input.reusable) && !problems.length) {
+      await this.reusable.lock(ctx);
+      const lines = await this.reusableFor(ctx, j, f);
+      const wanted = input.reusable.map((g) => {
+        const l = lines.find((x) => (x.woId === g?.woId || x.woId.replace(/-/g, '').slice(0, 24) === g?.woId) && x.seq === Number(g?.seq));
+        const q = countOf(g?.quantity, 'The reusable waste that goes');
+        if (!l) throw new DomainError('That reusable waste is not there for this operation', 422);
+        if (q > l.there) throw new DomainError(`Only ${l.there} ${f.op.inUnit} of ${l.label} reusable waste ${l.there === 1 ? 'is' : 'are'} there (${q} given)`, 422);
+        return { ...l, want: q };
+      });
+      if (lines.some((l) => (wanted.find((w) => w.woId === l.woId && w.seq === l.seq)?.want ?? 0) !== l.quantity)) {
+        await this.reusable.cancelWith(ctx, id, 'Chosen again');
+        for (const w of wanted) if (w.want > 0) await this.reusable.sendWith(ctx, id, { woId: w.woId, seq: w.seq }, w.want, w.label);
+        const words = (of: { label: string; n: number }[]) => of.filter((x) => x.n > 0).map((x) => `${x.label} ${x.n}`).join(', ') || null;
+        changes.push({ field: 'goes with: reusable waste', from: words(lines.map((l) => ({ label: l.label, n: l.quantity }))), to: words(wanted.map((w) => ({ label: w.label, n: w.want }))) });
+      }
+    }
     if (problems.length) throw new DomainError(problems.join('; '), 422);
     if (changes.length) {
       await this.docs.touch(ctx, id);
@@ -526,6 +585,7 @@ export class JobWorkService {
     const [d] = j.downtimeId ? await ctx.tx.select({ status: documents.status }).from(documents).where(eq(documents.id, j.downtimeId)).limit(1) : [];
     const template = await this.qc.templateFor(ctx, j.woId, f.op.operation, f.view.operations.map((o) => o.operation));
     const goes = await this.chosen(ctx, j, f);
+    const before = f.op.after.map((b) => ({ seq: b, label: f.view.operations.find((o) => o.seq === b)?.label ?? String(b) }));
     return {
       f, goes,
       why: sendWhy({
@@ -536,9 +596,62 @@ export class JobWorkService {
         before: run ? [] : f.op.after.map((b) => ({ seq: b, label: f.view.operations.find((o) => o.seq === b)?.label ?? String(b), done: f.runs.get(runKey(j.woId, b))?.status === 'done', forward: f.qc.get(b)?.forward ?? 0 })),
         nextStarts, hasTemplate: !!template,
         // Its store material ticked to go is issued to the job first, what goes is there: on goesWith
-        goesWith: [...goes.materials, ...goes.tools].map((x) => x.why).filter((x): x is string => !!x),
+        // and its order is not on hold (owner 2027-01-01: no sheets go out either)
+        goesWith: [...(status === 'draft' ? [this.fromWhy(j, f, await atWorkersAfter(ctx, j.woId, f.op.after)), ...(run ? [] : await dryingBefore(ctx, j.woId, before, nextStarts))] : []), status === 'draft' ? (await orderHeld(ctx, j.woId, 'send it', f.op.orderId))?.message ?? null : null, ...[...goes.materials, ...goes.tools].map((x) => x.why)].filter((x): x is string => !!x),
       }),
     };
+  }
+
+  /** Whether its goods are where it says they go from: at the job worker before, or here; null: they are */
+  private fromWhy(j: typeof jobWorkOrders.$inferSelect, f: Ready, away: Awaited<ReturnType<typeof atWorkersAfter>>): string | null {
+    const quantity = Number(j.quantity);
+    if (j.fromJwoId) {
+      const from = away.find((a) => a.jwoId === j.fromJwoId);
+      return !from ? 'Nothing is left any more at the job worker its goods go from: choose where they go from' : quantity > from.left ? `Only ${from.left} ${f.op.inUnit} are at ${from.supplierName} (${from.number}): this sends ${quantity}` : null;
+    }
+    const left = roundTo(away.reduce((t, a) => t + a.left, 0), 3);
+    const here = roundTo(Math.max(0, f.ready - left), 3);
+    return left > 0 && quantity > here ? `${left} ${f.op.inUnit} are still at ${away.map((a) => `${a.supplierName} (${a.number})`).join(', ')}, ${here} are here: send those from there (Goods go from), or press Came here on that order` : null;
+  }
+
+  /** Its order on hold while sheets are at the job worker (owner 2027-01-02): since when, why, and who there stopped */
+  private async holdOf(ctx: Ctx, j: typeof jobWorkOrders.$inferSelect, orderId: string | null, outside: number) {
+    const hold = outside > 0 ? await holdNow(ctx, j.woId, orderId) : null;
+    if (!hold) return null;
+    const stopped = await stopSince(ctx, j.woId, j.seq, hold.since, j.id);
+    return { ...hold, stopped, needsStop: !stopped };
+  }
+
+  /** The job worker was told of the hold and has stopped { toldTo: who there, note? }; what is made may still come back */
+  async holdStopped(ctx: Ctx, id: string, input: { toldTo?: unknown; note?: unknown }) {
+    const j = await this.row(ctx, id);
+    await this.lock(ctx, j.woId);
+    const { hold, label } = await this.get(ctx, id);
+    if (!hold) throw new DomainError(`Nothing of an order on hold is at the job worker on ${label}`, 409);
+    const toldTo = textOf(input.toldTo, 'The name', 120);
+    if (!toldTo || toldTo.length < 2) throw new DomainError('Who at the job worker said it is stopped? Give their name', 422);
+    await ctx.tx.insert(holdStops).values({ tenantId: ctx.tenantId, woId: j.woId, seq: j.seq, jobWorkId: id, toldTo, note: textOf(input.note, 'The note', 500), stoppedAt: new Date(), createdBy: ctx.userId });
+    await this.audit.record(ctx, { docType: JOB_WORK, docId: id, action: 'update', changes: [{ field: 'stopped', from: null, to: toldTo }], reason: `${hold.orders.join(', ')} on hold: ${toldTo} stopped the work`.slice(0, 500) });
+    return this.get(ctx, id);
+  }
+
+  /**
+   * What stayed at the job worker was brought here instead (owner 2027-01-01): all of what is left there, or so many. The
+   * next process may start on it here
+   */
+  async cameHere(ctx: Ctx, id: string, input: { quantity?: unknown }) {
+    const j = await this.row(ctx, id);
+    await this.lock(ctx, j.woId);
+    const doc = await this.docs.get(ctx, id);
+    const there = (await atWorkersAfter(ctx, j.woId, [j.seq])).find((a) => a.jwoId === id);
+    if (!there) throw new DomainError(`Nothing of ${doc.label} is left at the job worker`, 409);
+    const q = input.quantity === undefined || input.quantity === null || input.quantity === '' ? there.left : Number(input.quantity);
+    if (!Number.isInteger(q) || q <= 0) throw new DomainError('How many came here? A whole number above 0', 422);
+    if (q > there.left) throw new DomainError(`Only ${there.left} are still at ${there.supplierName} (${q} given)`, 422);
+    await ctx.tx.update(jobWorkOrders).set({ cameHereQty: j.cameHereQty + q }).where(eq(jobWorkOrders.id, id));
+    await this.docs.touch(ctx, id);
+    await this.audit.record(ctx, { docType: JOB_WORK, docId: id, action: 'update', changes: [{ field: 'brought here', from: null, to: q }], reason: `${q} that stayed at ${there.supplierName} came here` });
+    return this.get(ctx, id);
   }
 
   /**
@@ -614,6 +727,11 @@ export class JobWorkService {
     }
     await ctx.tx.update(jobWorkOrders).set({ sentAt: new Date(), sentBy: ctx.userId, locationId: place.id, runId }).where(eq(jobWorkOrders.id, id));
     await this.docs.transition(ctx, { id, action: 'send', reason });
+    // Its challan, a document of its own (0367): what travels with the goods, numbered and printed
+    const challanId = randomUUID();
+    const challan = await this.docs.register(ctx, { id: challanId, docType: JOB_WORK_CHALLAN, companyId: await this.companyOf(ctx, j.woId), plantId: j.plantId, from: { id, relation: 'challan' }, reason });
+    await ctx.tx.insert(jobWorkChallans).values({ id: challanId, tenantId: ctx.tenantId, jwoId: id, challanDate: await this.today(ctx, j.woId), quantity: String(quantity), unit: op.inUnit, vehicle: j.vehicle, transporter: j.transporter, ewayBill: j.ewayBill, createdBy: ctx.userId });
+    await this.audit.record(ctx, { docType: JOB_WORK, docId: id, action: 'update', changes: [{ field: 'challan', from: null, to: challan.label }], reason });
     await this.audit.record(ctx, { docType: WORK_ORDER, docId: j.woId, action: 'update', changes: [{ field: `operation ${j.seq}`, from: run?.word ?? op.state, to: `${quantity} ${op.inUnit} at ${sup.name}` }], reason });
     return this.get(ctx, id);
   }
@@ -655,9 +773,20 @@ export class JobWorkService {
     const f = await this.floor.readyFor(ctx, j.woId, j.seq);
     const { view, op } = f;
     const good = countOf(input.good, `Good ${op.outUnit}`);
+    const today = await this.today(ctx, j.woId);
+    const vendorChallanNo = textOf(input.vendorChallanNo, "The job worker's challan number", 60);
+    const vendorChallanDate = typeof input.vendorChallanDate === 'string' && input.vendorChallanDate.trim() ? input.vendorChallanDate.trim() : null;
+    if (vendorChallanDate && (!/^\d{4}-\d{2}-\d{2}$/.test(vendorChallanDate) || Number.isNaN(Date.parse(vendorChallanDate)))) throw new DomainError("The job worker's challan date is not a date", 422);
+    if (vendorChallanDate && vendorChallanDate > today) throw new DomainError("The job worker's challan date is after today", 422);
+    if (vendorChallanDate && j.sentAt && vendorChallanDate < (await this.challanOf(ctx, id))?.challanDate!) throw new DomainError("The job worker's challan date is before our challan went", 422);
+    const vehicle = textOf(input.vehicle, 'The vehicle', 60);
     // Kept apart from the good, for the next step (owner 2026-12-30)
     const sorting = input.sorting === undefined || input.sorting === null || input.sorting === '' ? 0 : countOf(input.sorting, `Sorting ${op.outUnit}`);
     if (sorting > 0 && !f.sorting) throw new DomainError(`${op.label} gives no Sorting: only good and waste`, 422);
+    // It stays there and goes straight to the next job worker (owner 2027-01-01)
+    const stays = input.stays === true || input.stays === 'true';
+    const staysWhy = stays ? this.staysWhy(f) : null;
+    if (staysWhy) throw new DomainError(staysWhy, 422);
     const received = await this.receivedOf(ctx, id);
     const outside = outsideOf(Number(j.quantity), received.input);
     const statusWhy = receiveWhy({ status: doc.status, outside, inUnit: op.inUnit, uses: 0 });
@@ -676,6 +805,9 @@ export class JobWorkService {
       tenantId: ctx.tenantId, runId: run.id, woId: j.woId, seq: j.seq, entryNo, goodQty: good, sortingQty: sorting, wasteQty: waste, wasteReasonId, inputQty: String(uses), operatorId: null, shiftId: null,
       jobWorkId: id, note: textOf(input.note, 'The note', 500), createdBy: ctx.userId,
     }).returning({ id: workOrderOutputs.id });
+    // Of the reusable waste sent for its setting, what came back unused: it is there for the next Make Ready again
+    const unused = countOf(input.reusableBack, 'The reusable waste back unused');
+    if (unused > 0) await this.reusable.backFrom(ctx, id, unused, out.id);
     // The material it used, out of the job worker's place (its share by default, or as given)
     const given = new Map((Array.isArray(input.materials) ? input.materials : []).filter((m) => m?.mrLineId).map((m) => [String(m.mrLineId), m.quantity]));
     const lines = await this.materialLines(ctx, id);
@@ -683,7 +815,7 @@ export class JobWorkService {
     const reason = `${doc.label} receipt (${view.number} operation ${j.seq} ${op.label}, entry ${entryNo})`;
     for (const l of lines) {
       const mrLine = view.mr?.lines.find((x) => x.id === l.mrLineId);
-      const planned = mrLine ? (mrLine.stepSeqs.length > 1 ? plannedOf(view, mrLine, op.seq) : mrLine.quantity) : 0;
+      const planned = mrLine ? (mrLine.stepSeqs.length > 1 ? plannedOf(view, mrLine, op.seq) : roundTo(mrLine.planned + mrLine.extra, 3)) : 0;
       const raw = given.has(l.mrLineId) ? Number(given.get(l.mrLineId)) : defaultUse(planned, op.inQty, uses, 3, l.left);
       if (!Number.isFinite(raw) || raw < 0) throw new DomainError(`"${l.itemName}": the quantity used is 0 or more`, 422);
       const q = roundTo(raw, 3);
@@ -704,10 +836,23 @@ export class JobWorkService {
       const posted = await this.ledger.post(ctx, { reference: { docId: id }, idempotencyKey: `JWO:${id}:${entryNo}:${l.mrLineId}`, reason, lines: legs }, { fromDocument: true });
       await ctx.tx.insert(workOrderOutputMaterials).values({ tenantId: ctx.tenantId, outputId: out.id, mrLineId: l.mrLineId, itemId: l.itemId, source: 'vendor', quantity: String(q), uom: l.uom, materialDocId: posted.id });
     }
+    // The receipt, a document of its own (0367) on the entry it recorded
+    const receiptId = randomUUID();
+    const receipt = await this.docs.register(ctx, { id: receiptId, docType: JOB_WORK_RECEIPT, companyId: await this.companyOf(ctx, j.woId), plantId: j.plantId, from: { id, relation: 'receipt' }, reason });
+    await ctx.tx.insert(jobWorkReceipts).values({ id: receiptId, tenantId: ctx.tenantId, jwoId: id, outputId: out.id, receiptDate: today, vendorChallanNo, vendorChallanDate, vehicle, stays: stays && good + sorting > 0, createdBy: ctx.userId });
     await this.docs.touch(ctx, id);
     await this.audit.record(ctx, { docType: WORK_ORDER, docId: j.woId, action: 'update', changes: [{ field: `operation ${j.seq} entry ${entryNo}`, from: null, to: `${backWords({ good, sorting, waste })} ${op.outUnit} back from the job worker` }], reason });
-    await this.audit.record(ctx, { docType: JOB_WORK, docId: id, action: 'update', changes: [{ field: `receipt ${entryNo}`, from: null, to: `${backWords({ good, sorting, waste })} ${op.outUnit}` }], reason });
+    await this.audit.record(ctx, { docType: JOB_WORK, docId: id, action: 'update', changes: [{ field: `receipt ${entryNo}`, from: null, to: `${receipt.label}: ${backWords({ good, sorting, waste })} ${op.outUnit}` }], reason });
     return this.get(ctx, id);
+  }
+
+  /** Why what comes back can't stay at the job worker for the next one; null: it may */
+  private staysWhy(f: Ready): string | null {
+    const next = f.view.operations.filter((o) => o.after.includes(f.op.seq));
+    if (!next.length) return `${f.op.label} is the last process: what it made comes here`;
+    if (next.length > 1) return `${next.length} processes come after ${f.op.label}: what it made comes here first`;
+    const run = f.runs.get(runKey(f.view.id, next[0].seq));
+    return run && run.way !== 'job_work' ? `${next[0].label} runs in house: what it takes comes here` : null;
   }
 
   // ------------------------------------------------------------------ close
@@ -770,7 +915,23 @@ export class JobWorkService {
   // ------------------------------------------------------------------ read
 
   /** One job work order: the challan, what went and came back, what is outside, its receipts with QC, and each button's why */
-  async get(ctx: Ctx, id: string) {
+  /** Its challan (once sent) */
+  private async challanOf(ctx: Ctx, id: string) {
+    const [c] = await ctx.tx.select({ id: jobWorkChallans.id, number: documents.number, status: documents.status, challanDate: jobWorkChallans.challanDate, quantity: jobWorkChallans.quantity, unit: jobWorkChallans.unit, vehicle: jobWorkChallans.vehicle, transporter: jobWorkChallans.transporter, ewayBill: jobWorkChallans.ewayBill })
+      .from(jobWorkChallans).innerJoin(documents, eq(documents.id, jobWorkChallans.id)).where(eq(jobWorkChallans.jwoId, id)).limit(1);
+    return c ? { ...c, quantity: Number(c.quantity) } : null;
+  }
+
+  /** The Job Work Order of an id that is the order's, its challan's or one of its receipts' (a link or a scan of any of the three opens the order) */
+  async orderIdOf(ctx: Ctx, id: string): Promise<string> {
+    const [c] = await ctx.tx.select({ jwoId: jobWorkChallans.jwoId }).from(jobWorkChallans).where(eq(jobWorkChallans.id, id)).limit(1);
+    if (c) return c.jwoId;
+    const [r] = await ctx.tx.select({ jwoId: jobWorkReceipts.jwoId }).from(jobWorkReceipts).where(eq(jobWorkReceipts.id, id)).limit(1);
+    return r?.jwoId ?? id;
+  }
+
+  async get(ctx: Ctx, given: string) {
+    const id = await this.orderIdOf(ctx, given);
     const j = await this.row(ctx, id);
     const doc = await this.docs.get(ctx, id);
     const f = await this.floor.readyFor(ctx, j.woId, j.seq);
@@ -786,13 +947,21 @@ export class JobWorkService {
       id: workOrderOutputs.id, entryNo: workOrderOutputs.entryNo, good: workOrderOutputs.goodQty, sorting: workOrderOutputs.sortingQty, waste: workOrderOutputs.wasteQty, input: workOrderOutputs.inputQty, note: workOrderOutputs.note, createdAt: workOrderOutputs.createdAt,
       wasteReason: sql<string | null>`(select r.label from reasons r where r.id = ${qualified(workOrderOutputs.wasteReasonId)})`, cancelledAt: workOrderOutputs.cancelledAt, cancelReason: workOrderOutputs.cancelReason,
     }).from(workOrderOutputs).where(eq(workOrderOutputs.jobWorkId, id)).orderBy(asc(workOrderOutputs.entryNo));
+    const papers = receipts.length ? await ctx.tx.select({ id: jobWorkReceipts.id, outputId: jobWorkReceipts.outputId, number: documents.number, receiptDate: jobWorkReceipts.receiptDate, stays: jobWorkReceipts.stays, vendorChallanNo: jobWorkReceipts.vendorChallanNo, vendorChallanDate: jobWorkReceipts.vendorChallanDate, vehicle: jobWorkReceipts.vehicle })
+      .from(jobWorkReceipts).innerJoin(documents, eq(documents.id, jobWorkReceipts.id)).where(eq(jobWorkReceipts.jwoId, id)) : [];
     const qcOpen = await this.qcOpenOf(ctx, j, f);
     const today = await this.today(ctx, j.woId);
     const facts = doc.status === 'draft' ? await this.sendFacts(ctx, j, doc.status) : null;
     const send = facts?.why ?? [];
     const out = doc.status === 'sent' ? await this.stillOut(ctx, id, f) : {};
     const materials = await this.materialLines(ctx, id);
+    const away = doc.status === 'draft' ? await atWorkersAfter(ctx, j.woId, f.op.after) : [];
+    const [fromJwo] = j.fromJwoId ? (await ctx.tx.execute<{ id: string; number: string; supplier_name: string; address: string | null }>(sql`
+      select j.id, d.number, s.name as supplier_name, nullif(trim(s.address), '') as address from job_work_orders j join documents d on d.id = j.id join suppliers s on s.id = j.supplier_id where j.id = ${j.fromJwoId}`)).rows : [];
     return {
+      // Its goods go from the job worker before (none: from us), those it may be chosen from, and what of its own stayed there
+      goodsFrom: fromJwo ? { id: fromJwo.id, number: fromJwo.number, supplierName: fromJwo.supplier_name, address: fromJwo.address } : null,
+      away, staysWhy: this.staysWhy(f), stillThere: (await atWorkersAfter(ctx, j.woId, [j.seq])).find((a) => a.jwoId === id)?.left ?? 0,
       id, number: doc.number, label: doc.label, status: doc.status, statusWord: JWO_WORDS[doc.status as JwoStatus] ?? doc.status,
       wo: { id: f.view.id, number: f.view.number, status: f.view.status, productName: f.view.productName, clientName: f.view.clientName, dueDate: f.view.dueDate, priority: f.view.priority },
       op: { seq: j.seq, operation: f.op.operation, label: f.op.label, inQty: f.op.inQty, inUnit: f.op.inUnit, outQty: f.op.outQty, outUnit: f.op.outUnit, state: f.op.state },
@@ -814,11 +983,17 @@ export class JobWorkService {
       sheets: { quantity, unit: f.op.inUnit, from: f.op.after.map((b) => `${b} ${f.view.operations.find((x) => x.seq === b)?.label ?? ''}`.trim()), received: received.input, outside },
       // What goes with it (owner 2026-12-25): on a draft as chosen, each line's problem; once sent what went and came back
       goesWith: facts
-        ? { chosen: true, materials: facts.goes.materials.map(({ itemId: _i, placeId: _p, ...m }) => m), tools: facts.goes.tools, others: facts.goes.others }
-        : { chosen: false, materials, tools: await this.sentTools(ctx, id, f), others: await this.othersOf(ctx, id) },
-      receipts: receipts.map((r) => ({ ...r, input: Number(r.input), qc: lots.find((l) => l.outputId === r.id)?.standing ?? null })),
+        ? { chosen: true, materials: facts.goes.materials.map(({ itemId: _i, placeId: _p, ...m }) => m), tools: facts.goes.tools, others: facts.goes.others, reusable: facts.goes.reusable }
+        : { chosen: false, materials, tools: await this.sentTools(ctx, id, f), others: await this.othersOf(ctx, id), reusable: await this.reusableSent(ctx, id, j.woId) },
+      // Its challan (0367), and each receipt with its own number and the job worker's challan
+      challan: await this.challanOf(ctx, id),
+      receipts: receipts.map((r) => {
+        const p = papers.find((x) => x.outputId === r.id);
+        return { ...r, input: Number(r.input), qc: lots.find((l) => l.outputId === r.id)?.standing ?? null, receiptId: p?.id ?? null, number: p?.number ?? null, receiptDate: p?.receiptDate ?? null, stays: p?.stays ?? false, vendorChallanNo: p?.vendorChallanNo ?? null, vendorChallanDate: p?.vendorChallanDate ?? null, vehicle: p?.vehicle ?? null };
+      }),
       qcOpen,
       // Each button's why (its hover); null: it may
+      hold: await this.holdOf(ctx, j, f.op.orderId, outside),
       sendWhy: doc.status === 'draft' ? (send.length ? send.join('; ') : null) : 'It is sent already',
       receiveWhy: receiveWhy({ status: doc.status, outside, inUnit: f.op.inUnit, uses: 0 }),
       closeWhy: closeWhy({ status: doc.status, outside, inUnit: f.op.inUnit, qcOpen, ...out }),
@@ -832,7 +1007,7 @@ export class JobWorkService {
    * product, job worker; ?woId= one work order's. Newest first, those overdue at the top of sent
    */
   async list(ctx: Ctx, query: { tab?: string | null; q?: string | null; woId?: string | null; page?: number; limit?: number }) {
-    const rows = (await ctx.tx.execute<{ id: string; number: string | null; status: string; wo_id: string; wo_number: string | null; seq: number; operation: string; product_name: string | null; job_worker: string | null; supplier_name: string | null; quantity: string; expected_return: string; source: string; created_at: Date; received: string; good: number; sorting: number; waste: number; receipts: number; in_unit: string; out_unit: string }>(sql`
+    const rows = (await ctx.tx.execute<{ id: string; number: string | null; status: string; wo_id: string; wo_number: string | null; seq: number; operation: string; product_name: string | null; job_worker: string | null; supplier_name: string | null; quantity: string; expected_return: string; source: string; created_at: Date; received: string; good: number; sorting: number; waste: number; receipts: number; challan_number: string | null; receipt_numbers: string | null; in_unit: string; out_unit: string }>(sql`
       select j.id, d.number, d.status, j.wo_id, wd.number as wo_number, j.seq, op.operation, (select case when op.order_id is null and count(distinct jr.order_id) > 1 then count(distinct jr.order_id) || ' products' else max(p.name) end
           from job_sheet_rows jr join orders_received o on o.id = jr.order_id left join products p on p.id = o.product_id where jr.sheet_id = w.job_sheet_id and (op.order_id is null or jr.order_id = op.order_id)) as product_name, m.name as job_worker, s.name as supplier_name, j.quantity, j.expected_return::text, j.source, j.created_at,
         coalesce((select sum(o.input_qty) from work_order_outputs o where o.job_work_id = j.id and o.cancelled_at is null), 0) as received,
@@ -840,11 +1015,13 @@ export class JobWorkService {
         coalesce((select sum(o.sorting_qty) from work_order_outputs o where o.job_work_id = j.id and o.cancelled_at is null), 0)::int as sorting,
         coalesce((select sum(o.waste_qty) from work_order_outputs o where o.job_work_id = j.id and o.cancelled_at is null), 0)::int as waste,
         (select count(*) from work_order_outputs o where o.job_work_id = j.id and o.cancelled_at is null)::int as receipts,
-        op.in_unit, op.out_unit
+        op.in_unit, op.out_unit,
+        (select cd.number from job_work_challans c join documents cd on cd.id = c.id where c.jwo_id = j.id limit 1) as challan_number,
+        (select string_agg(rd.number, ' ') from job_work_receipts r join documents rd on rd.id = r.id where r.jwo_id = j.id) as receipt_numbers
       from job_work_orders j join documents d on d.id = j.id join documents wd on wd.id = j.wo_id join work_orders w on w.id = j.wo_id
       join work_order_operations op on op.wo_id = j.wo_id and op.seq = j.seq
       left join machines m on m.id = j.machine_id left join suppliers s on s.id = j.supplier_id
-      ${query.woId ? sql`where j.wo_id = ${query.woId}` : sql``}
+      where ${inPlants(ctx, sql`j.plant_id`)} ${query.woId ? sql`and j.wo_id = ${query.woId}` : sql``}
       order by j.created_at desc`)).rows;
     const today = localToday('Asia/Kolkata');
     const all = rows.map((r) => {
@@ -853,13 +1030,13 @@ export class JobWorkService {
         id: r.id, number: r.number, status: r.status, statusWord: JWO_WORDS[r.status as JwoStatus] ?? r.status, woId: r.wo_id, woNumber: this.docs.labelOf(WORK_ORDER, r.wo_number), seq: r.seq, operation: r.operation,
         productName: r.product_name, jobWorker: r.job_worker, supplierName: r.supplier_name, quantity: Number(r.quantity), inUnit: r.in_unit, outUnit: r.out_unit, good: r.good, sorting: r.sorting, waste: r.waste,
         outside, expectedReturn: r.expected_return, overdue: r.status === 'sent' && r.expected_return < today, source: r.source, createdAt: r.created_at,
-        tab: tabOf(r.status, r.receipts),
+        tab: tabOf(r.status, r.receipts), challanNumber: r.challan_number, receiptNumbers: r.receipt_numbers,
       };
     });
     const word = query.q?.trim().toLowerCase();
     // ?tab=sent: both Challan and Inward Receipt (what is at the job workers)
     const tab = query.tab === 'sent' ? 'sent' : TABS.find((t) => t === query.tab);
-    const filtered = all.filter((r) => (!tab || (tab === 'sent' ? r.status === 'sent' : r.tab === tab)) && (!word || [r.number, r.woNumber, r.productName, r.jobWorker, r.supplierName].some((x) => String(x ?? '').toLowerCase().includes(word))))
+    const filtered = all.filter((r) => (!tab || (tab === 'sent' ? r.status === 'sent' : r.tab === tab)) && (!word || [r.number, r.woNumber, r.productName, r.jobWorker, r.supplierName, r.challanNumber, r.receiptNumbers].some((x) => String(x ?? '').toLowerCase().includes(word))))
       .sort((a, b) => Number(b.overdue) - Number(a.overdue));
     const page = Math.max(1, query.page ?? 1);
     const limit = Math.min(100, Math.max(1, query.limit ?? 25));

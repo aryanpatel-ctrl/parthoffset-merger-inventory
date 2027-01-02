@@ -30,15 +30,16 @@ export const inBlocked = (l: ReturnLineState): number => Math.max(0, q(l.rejecte
 /** What the supplier still owes for a line (replacement or debit): still to go back − debited − replaced */
 export const owed = (l: ReturnLineState, replaced: number): number => Math.max(0, q(toReturn(l) - l.debited - replaced));
 
-export interface ReviewLineInput { lineId: string; keep?: number; retest?: number; scrap?: number }
-export interface ReviewPart { keep: number; retest: number; scrap: number }
+/** discount: what the supplier takes off for the goods kept (rupees before GST) */
+export interface ReviewLineInput { lineId: string; keep?: number; retest?: number; scrap?: number; discount?: number }
+export interface ReviewPart { keep: number; retest: number; scrap: number; discount: number }
 
 /**
  * A manager's review: per line how much is kept, sent to retest, scrapped (never more than is still undecided:
  * what is still to go back less what the supplier already replaced, which must go back)
  */
 export const checkReview = (
-  lines: { id: string; lineNo: number; decidable: number; uom: string; decimals: number }[],
+  lines: { id: string; lineNo: number; decidable: number; uom: string; decimals: number; unitValue?: number }[],
   input: ReviewLineInput[],
   { retestAllowed, retestRefusal }: { retestAllowed: boolean; retestRefusal: string },
 ): Map<string, ReviewPart> => {
@@ -49,7 +50,7 @@ export const checkReview = (
     if (!line) throw new DomainError('A review is for a line that is not on this return', 422);
     const at = `Line ${line.lineNo}`;
     if (out.has(line.id)) throw new DomainError(`${at} is given twice`, 422);
-    const part: ReviewPart = { keep: 0, retest: 0, scrap: 0 };
+    const part: ReviewPart = { keep: 0, retest: 0, scrap: 0, discount: 0 };
     for (const k of ['keep', 'retest', 'scrap'] as const) {
       const v = r[k];
       if (v === undefined || v === null) continue;
@@ -58,6 +59,12 @@ export const checkReview = (
       part[k] = v;
     }
     const total = q(part.keep + part.retest + part.scrap);
+    const off = r.discount ?? 0;
+    if (!(typeof off === 'number' && Number.isFinite(off) && off >= 0)) throw new DomainError(`${at}: the supplier's discount must be 0 or more`, 422);
+    part.discount = roundTo(off, 2);
+    if (part.discount > 0 && !(part.keep > 0)) throw new DomainError(`${at}: a discount is for goods kept: give the quantity to keep`, 422);
+    const worth = roundTo(part.keep * (line.unitValue ?? Infinity), 2);
+    if (part.discount > worth) throw new DomainError(`${at}: the discount can't be more than the goods kept are worth (${worth.toFixed(2)})`, 422);
     if (total === 0) continue;
     if (part.retest > 0 && !retestAllowed) throw new DomainError(retestRefusal, 409);
     if (total > line.decidable) throw new DomainError(`${at}: ${total} ${line.uom} is more than the ${line.decidable} ${line.uom} still to decide`, 422);

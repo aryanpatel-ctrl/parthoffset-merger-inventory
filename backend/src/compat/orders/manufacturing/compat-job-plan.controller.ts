@@ -17,7 +17,7 @@ import { JOB_TYPE_WORDS } from '../../../modules/manufacturing/domain/job-detail
 import { paperCutWords } from '../../../modules/manufacturing/domain/job-plan-rules';
 import { CompatController, oldOk } from '../../compat-http';
 import { mongoIds } from '../../compat-shapes';
-import { docOfType, oldPaging, ownedDoc, readAs, runAs, textOf } from '../orders-shared';
+import { docOfType, oldPaging, ownedDoc, readInPlants, runAs, textOf } from '../orders-shared';
 import { listAsk } from '../production/list-ask';
 import { jobHead, processColumns, processRows, sendPdf, sideRows } from './job-papers';
 
@@ -69,20 +69,20 @@ export class CompatJobPlanController {
   @RequirePermission(READ)
   async list(@Auth() who: Principal, @Query() query: Record<string, unknown>) {
     const { page, limit } = oldPaging(query, 25);
-    return oldOk('Job Plans', mongoIds(await readAs(this.db, who, (ctx) => this.plans.list(ctx, { ...this.reportAsk(query), page, limit }))));
+    return oldOk('Job Plans', mongoIds(await readInPlants(this.db, who, READ, (ctx) => this.plans.list(ctx, { ...this.reportAsk(query), page, limit }))));
   }
 
   @Get('counts')
   @RequirePermission(READ)
   async counts(@Auth() who: Principal) {
-    return oldOk('Job Plan counts', await readAs(this.db, who, (ctx) => this.plans.counts(ctx)));
+    return oldOk('Job Plan counts', await readInPlants(this.db, who, READ, (ctx) => this.plans.counts(ctx)));
   }
 
   /** The Job Plan report as Excel: every plan of the same search, status and dates */
   @Get('export')
   @RequirePermission(READ)
   async export(@Auth() who: Principal, @Query() query: Record<string, unknown>, @Res() res: Response) {
-    const rows = await readAs(this.db, who, (ctx) => this.plans.list(ctx, { ...this.reportAsk(query), page: 1, limit: XLSX_MAX_ROWS, maxLimit: XLSX_MAX_ROWS }));
+    const rows = await readInPlants(this.db, who, READ, (ctx) => this.plans.list(ctx, { ...this.reportAsk(query), page: 1, limit: XLSX_MAX_ROWS, maxLimit: XLSX_MAX_ROWS }));
     await sendXlsx(res, 'Job_Plan_Report.xlsx', REPORT_COLUMNS, rows.data, { sheetName: 'Job Plans' });
   }
 
@@ -90,27 +90,27 @@ export class CompatJobPlanController {
   @Get('by-job-sheet/:sheetId')
   @RequirePermission(READ)
   async ofJobSheet(@Auth() who: Principal, @Param('sheetId') sheetId: string) {
-    return oldOk('Job Plan of the Job Sheet', mongoIds(await readAs(this.db, who, async (ctx) => this.plans.liveOf(ctx, await docOfType(ctx, sheetId, JS, 'Job Sheet not found')))));
+    return oldOk('Job Plan of the Job Sheet', mongoIds(await readInPlants(this.db, who, READ, async (ctx) => this.plans.liveOf(ctx, await docOfType(ctx, sheetId, JS, 'Job Sheet not found')))));
   }
 
   @Get(':id')
   @RequirePermission(READ)
   async get(@Auth() who: Principal, @Param('id') id: string) {
-    return oldOk('Job Plan', mongoIds(await readAs(this.db, who, async (ctx) => this.view(ctx, await this.plans.get(ctx, await docOfType(ctx, id, JOB_PLAN, NOT_FOUND))))));
+    return oldOk('Job Plan', mongoIds(await readInPlants(this.db, who, READ, async (ctx) => this.view(ctx, await this.plans.get(ctx, await docOfType(ctx, id, JOB_PLAN, NOT_FOUND))))));
   }
 
   /** The whole job at a glance (the Job details popup): materials asked, issued and still to issue, every document, each step's share done */
   @Get(':id/whole')
   @RequirePermission(READ)
   async whole(@Auth() who: Principal, @Param('id') id: string) {
-    return oldOk('Job details', mongoIds(await readAs(this.db, who, async (ctx) => this.details.whole(ctx, await docOfType(ctx, id, JOB_PLAN, NOT_FOUND)))));
+    return oldOk('Job details', mongoIds(await readInPlants(this.db, who, READ, async (ctx) => this.details.whole(ctx, await docOfType(ctx, id, JOB_PLAN, NOT_FOUND)))));
   }
 
   /** Print: the approved plan as a PDF */
   @Get(':id/pdf')
   @RequirePermission(READ)
   async pdf(@Auth() who: Principal, @Param('id') id: string, @Res() res: Response) {
-    const file = await readAs(this.db, who, async (ctx) => {
+    const file = await readInPlants(this.db, who, READ, async (ctx) => {
       const plan = await this.plans.get(ctx, await docOfType(ctx, id, JOB_PLAN, NOT_FOUND));
       if (plan.status === 'draft') throw new DomainError(`${plan.number} is a draft: it is printed once it is approved`, 409);
       const d = await this.details.of(ctx, plan.jobSheetId);
@@ -133,7 +133,7 @@ export class CompatJobPlanController {
   @Get(':id/process-excel')
   @RequirePermission(READ)
   async processExcel(@Auth() who: Principal, @Param('id') id: string, @Res() res: Response) {
-    const { d, number } = await readAs(this.db, who, async (ctx) => {
+    const { d, number } = await readInPlants(this.db, who, READ, async (ctx) => {
       const plan = await this.plans.get(ctx, await docOfType(ctx, id, JOB_PLAN, NOT_FOUND));
       return { d: await this.details.of(ctx, plan.jobSheetId), number: plan.number };
     });

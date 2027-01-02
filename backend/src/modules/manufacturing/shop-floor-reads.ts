@@ -2,7 +2,7 @@ import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { roundTo } from '../../common/numbers';
 import type { Ctx } from '../../db/db.service';
 import { qualified } from '../../db/sql-helpers';
-import { floorPeople, machines, operatorReports, reasons, shifts, workOrderOutputs, workOrderRunPauses, workOrderRuns } from '../../db/schema';
+import { documents, floorPeople, jobWorkOrders, machines, operatorReports, reasons, shifts, workOrderOutputs, workOrderRunPauses, workOrderRuns } from '../../db/schema';
 import type { RunPhase } from '../../db/schema';
 import { makesPieces, Sheets, splitByUps } from './domain/sheet-flow-rules';
 import { PHASE_WORDS, RUN_WORDS, RunStatus } from './domain/shop-floor-rules';
@@ -11,6 +11,8 @@ import { PHASE_WORDS, RUN_WORDS, RunStatus } from './domain/shop-floor-rules';
 export interface RunSummary {
   id: string; woId: string; seq: number; status: RunStatus; word: string;
   machineId: string | null; machineName: string | null; operatorId: string | null; operatorName: string | null;
+  /** The helpers working with the operator */
+  helpers: { id: string; name: string }[];
   /** in_house, or job_work (at a job worker: no operator) */
   way: string; shiftId: string | null; shiftName: string | null;
   wayReason: string | null; startedAt: Date; finishedAt: Date | null;
@@ -56,6 +58,8 @@ export const forwardTo = (gives: GivesOn | undefined, from: { orderId: string | 
   return of(orderId) + (together > 0 ? splitByUps(orders, orders.map(() => 0), together)[orders.findIndex((o) => o.orderId === orderId)] ?? 0 : 0);
 };
 
+/** An operation whose job work orders are all closed: to finish */
+export const BACK_FROM_OUT = 'Back from the job worker';
 export const runKey = (woId: string, seq: number) => `${woId}|${seq}`;
 
 /**
@@ -75,13 +79,15 @@ export const runsOf = async (ctx: Ctx, woIds: string[]): Promise<Map<string, Run
   if (!woIds.length) return out;
   const rows = await ctx.tx.select({
     id: workOrderRuns.id, woId: workOrderRuns.woId, seq: workOrderRuns.seq, status: workOrderRuns.status, way: workOrderRuns.way, machineId: workOrderRuns.machineId, machineName: machines.name,
-    operatorId: workOrderRuns.operatorId, operatorName: floorPeople.name, shiftId: workOrderRuns.shiftId, shiftName: shifts.name, wayReason: workOrderRuns.wayReason,
+    operatorId: workOrderRuns.operatorId, operatorName: floorPeople.name, helperIds: workOrderRuns.helperIds, shiftId: workOrderRuns.shiftId, shiftName: shifts.name, wayReason: workOrderRuns.wayReason,
     startedAt: workOrderRuns.startedAt, finishedAt: workOrderRuns.finishedAt, shortNote: workOrderRuns.shortNote, countDue: workOrderRuns.countDue, operatorDoneAt: workOrderRuns.operatorDoneAt, phase: workOrderRuns.phase, toolsOkAt: workOrderRuns.toolsOkAt, scrapApart: workOrderRuns.scrapApart,
     shortReasonLabel: sql<string | null>`(select r.label from reasons r where r.id = ${qualified(workOrderRuns.shortReasonId)})`,
   }).from(workOrderRuns).leftJoin(floorPeople, eq(floorPeople.id, workOrderRuns.operatorId)).leftJoin(machines, eq(machines.id, workOrderRuns.machineId)).leftJoin(shifts, eq(shifts.id, workOrderRuns.shiftId))
     .where(inArray(workOrderRuns.woId, woIds)).orderBy(asc(workOrderRuns.seq));
   if (!rows.length) return out;
   const ids = rows.map((r) => r.id);
+  const helperIds = [...new Set(rows.flatMap((r) => r.helperIds))];
+  const helperNames = helperIds.length ? await ctx.tx.select({ id: floorPeople.id, name: floorPeople.name }).from(floorPeople).where(inArray(floorPeople.id, helperIds)) : [];
   const sums = await ctx.tx.select({
     runId: workOrderOutputs.runId, good: sql<number>`coalesce(sum(${workOrderOutputs.goodQty}), 0)::int`, waste: sql<number>`coalesce(sum(${workOrderOutputs.wasteQty}), 0)::int`,
     sorting: sql<number>`coalesce(sum(${workOrderOutputs.sortingQty}), 0)::int`, scrap: sql<number>`coalesce(sum(${workOrderOutputs.scrapQty}), 0)::int`,
@@ -89,14 +95,19 @@ export const runsOf = async (ctx: Ctx, woIds: string[]): Promise<Map<string, Run
   }).from(workOrderOutputs).where(and(inArray(workOrderOutputs.runId, ids), isNull(workOrderOutputs.cancelledAt))).groupBy(workOrderOutputs.runId);
   const pauses = await ctx.tx.select({ runId: workOrderRunPauses.runId, reasonLabel: reasons.label, note: workOrderRunPauses.note, since: workOrderRunPauses.pausedAt })
     .from(workOrderRunPauses).innerJoin(reasons, eq(reasons.id, workOrderRunPauses.reasonId)).where(and(inArray(workOrderRunPauses.runId, ids), isNull(workOrderRunPauses.resumedAt)));
+  // Every job work order of it closed: nothing of it is outside any more, it is only to finish
+  const outs = rows.filter((r) => r.way === 'job_work' && r.status !== 'done').map((r) => r.woId);
+  const back = new Set(outs.length ? (await ctx.tx.select({ woId: jobWorkOrders.woId, seq: jobWorkOrders.seq }).from(jobWorkOrders).innerJoin(documents, eq(documents.id, jobWorkOrders.id)).where(inArray(jobWorkOrders.woId, [...new Set(outs)]))
+    .groupBy(jobWorkOrders.woId, jobWorkOrders.seq).having(sql`bool_or(${documents.status} = 'closed') and not bool_or(${documents.status} in ('draft', 'sent'))`)).map((x) => runKey(x.woId, x.seq)) : []);
   for (const r of rows) {
     const s = sums.find((x) => x.runId === r.id);
     const p = pauses.find((x) => x.runId === r.id);
     const status = r.status as RunStatus;
     out.set(runKey(r.woId, r.seq), {
-      ...r, status, word: r.way === 'job_work' && status !== 'done' ? 'At the job worker' : r.operatorDoneAt && status !== 'done' ? WITH_QC : status === 'paused' && p ? `Paused: ${p.reasonLabel}`  : status === 'running' && r.phase ? PHASE_WORDS[r.phase] : RUN_WORDS[status],
+      ...r, status, word: r.way === 'job_work' && status !== 'done' ? (back.has(runKey(r.woId, r.seq)) ? BACK_FROM_OUT : 'At the job worker') : r.operatorDoneAt && status !== 'done' ? WITH_QC : status === 'paused' && p ? `Paused: ${p.reasonLabel}`  : status === 'running' && r.phase ? PHASE_WORDS[r.phase] : RUN_WORDS[status],
       good: s?.good ?? 0, sorting: s?.sorting ?? 0, scrap: s?.scrap ?? 0, waste: s?.waste ?? 0, input: roundTo(Number(s?.input ?? 0), 3), entries: s?.entries ?? 0,
       pause: p ? { reasonLabel: p.reasonLabel, note: p.note, since: p.since } : null,
+      helpers: r.helperIds.map((id) => ({ id, name: helperNames.find((h) => h.id === id)?.name ?? '' })),
     });
   }
   return out;

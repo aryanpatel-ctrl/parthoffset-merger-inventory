@@ -15,6 +15,8 @@ export interface Ctx {
   tx: Tx;
   tenantId: string;
   userId: string | null;
+  /** A read limited to these plants (common/plant-scope); not set: every plant */
+  plantIds?: readonly string[];
 }
 
 /** What one transaction keeps while it runs: state per key, and the work to do before it commits */

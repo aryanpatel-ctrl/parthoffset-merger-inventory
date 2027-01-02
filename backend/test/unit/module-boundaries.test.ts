@@ -104,6 +104,8 @@ describe('module boundaries', () => {
       'holiday-lists.ts': ['modules/masters'], 'item-masters.ts': ['modules/masters'], 'parties.ts': ['modules/masters'],
       'sales.ts': ['modules/sales'], 'artwork.ts': ['modules/artwork'], 'process-steps.ts': ['modules/process-steps'], 'production.ts': ['modules/production'], 'manufacturing.ts': ['modules/manufacturing'], 'qc-check-lists.ts': ['modules/masters'],
       'stock.ts': ['modules/stock'], 'stock-control.ts': ['modules/stock'], 'stock-documents.ts': ['modules/stock'], 'stock-requisitions.ts': ['modules/stock'],
+      // Racks, pallets and the customers' own paper (owner 2027-01-01); the saves' keys, refused scans and labels; floor maps
+      'inventory-desk.ts': ['modules/inventory-desk'], 'records.ts': ['core', 'modules/inventory-desk'],
       'purchasing.ts': ['modules/purchasing'], 'receiving.ts': ['modules/receiving'], 'dispatch.ts': ['modules/dispatch'],
       // The progress queue: filled by database triggers, drained by core/progress (report 2026-12-01 item 19)
       'progress.ts': ['core'],

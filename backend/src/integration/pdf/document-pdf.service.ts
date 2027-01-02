@@ -9,6 +9,7 @@ import { documents, items, mrLines, plants, quotes, reviewAwards, suppliers } fr
 import { DebitNoteService } from '../../modules/receiving/debit-note.service';
 import { paymentTermsLabelOf, transportModeLabelOf } from '../../modules/purchasing/terms-views';
 import { grnRejectReasons } from '../../modules/receiving/grn-reject-views';
+import { paperSpecs } from '../../modules/inventory-desk/item-views';
 import { PoService } from '../../modules/purchasing/po.service';
 import { PurchaseReturnService } from '../../modules/receiving/purchase-return.service';
 import { RfqService } from '../../modules/purchasing/rfq.service';
@@ -120,6 +121,7 @@ export class DocumentPdfService {
     const [plant] = await ctx.tx.select({ name: plants.name, address: plants.address }).from(plants).where(eq(plants.id, po.plantId)).limit(1);
     // Or straight to a tooling vendor (deliver-to.ts), at its address
     const vendor = (version ? head?.deliverTo : po.deliverTo) as { name: string; address: string | null; city: string | null; pincode: string | null; phone: string | null } | null | undefined;
+    const specs = await paperSpecs(ctx, live.map((l) => l.itemId));
     const content = await poPdf({
       deliverTo: vendor ? { name: vendor.name, address: [vendor.address?.replace(/\s*\n\s*/g, ', '), vendor.city, vendor.pincode, vendor.phone].filter(Boolean).join(', ') || null } : plant?.address ? { name: `${profile.letterhead.name} (${plant.name})`, address: plant.address.replace(/\s*\n\s*/g, ', ') } : null,
       company: profile.letterhead, logo: await this.profiles.logo(ctx, profile.logoFileId), timeZone: profile.timeZone,
@@ -137,7 +139,7 @@ export class DocumentPdfService {
         itemId: l.itemId, itemName: l.itemName, hsnCode: (l as { hsnCode?: string | null }).hsnCode || mrRows.find((m) => m.id === l.mrLineId)?.hsn || itemRows.find((i) => i.id === l.itemId)?.hsn || null,
         quantity: l.quantity, uom: l.uom, rate: l.rate, gstPercent: l.gstPercent, discountPercent: Number((l as { discountPercent?: number }).discountPercent ?? 0), taxableAmount: l.taxableAmount,
         stockUom: (l as { stockUom?: string }).stockUom, quantityStock: (l as { quantityStock?: number }).quantityStock,
-      }))).map(({ itemId: _i, discountPercent: _d, stockUom, quantityStock, ...l }) => ({ ...l, inStock: inStockOf(l.uom, stockUom, quantityStock) })),
+      }))).map(({ itemId, discountPercent: _d, stockUom, quantityStock, ...l }) => ({ ...l, specification: specs.get(itemId) || null, inStock: inStockOf(l.uom, stockUom, quantityStock) })),
       // What it was ordered at (the PO's own amounts, or the version's as sent); subtotal and discount follow from its lines
       subtotal: money.subtotal, discountAmount: money.discountAmount,
       taxableAmount: n(head?.taxableAmount, po.taxableAmount), cgstAmount: n(head?.cgstAmount, po.cgstAmount), sgstAmount: n(head?.sgstAmount, po.sgstAmount), igstAmount: n(head?.igstAmount, po.igstAmount),
@@ -159,12 +161,13 @@ export class DocumentPdfService {
       supplier = partyOf(m as unknown as Record<string, unknown>);
     }
     const profile = await this.profiles.of(ctx, rfq.companyId);
+    const specs = await paperSpecs(ctx, rfq.lines.map((l) => l.itemId));
     const content = await rfqPdf({
       company: profile.letterhead, logo: await this.profiles.logo(ctx, profile.logoFileId), timeZone: profile.timeZone,
       number: rfq.number, draft: rfq.status === 'draft', date: rfq.sentAt ?? doc.createdAt, supplier, quoteDeadline: rfq.quoteDeadline,
       paymentTermsLabel: await paymentTermsLabelOf(ctx, rfq.paymentTerms), deliveryTerms: rfq.deliveryTerms, validityDays: rfq.validityDays, remarks: rfq.remarks,
       // An item several MRs ask, once (owner 2026-11-26), as the supplier's page shows it
-      lines: rfqGroups(rfq.lines).map(({ first: l, askedQuantity, quantity }) => ({ itemName: l.itemName, specification: l.specification || null, quantity: askedQuantity, uom: l.askedUom, inStock: inStockOf(l.askedUom, l.uom, quantity) })),
+      lines: rfqGroups(rfq.lines).map(({ first: l, askedQuantity, quantity }) => ({ itemName: l.itemName, specification: l.specification || specs.get(l.itemId) || null, quantity: askedQuantity, uom: l.askedUom, inStock: inStockOf(l.askedUom, l.uom, quantity) })),
     });
     return { fileName: fileNameOf(rfq.number), content };
   }
@@ -181,12 +184,15 @@ export class DocumentPdfService {
       const code = returnLineId ? pr.lines.find((l) => l.id === returnLineId)?.rejectionReason ?? null : null;
       return (code && labels[code]) || code || '-';
     };
+    // Paper in the sheets that go back, its rate per sheet; the money is the PO's (owner 2027-01-01: Kg on the RFQ and the PO only)
+    const inSheets = (l: (typeof dn.lines)[number]) => (l.kind !== 'charges' && l.uom !== 'Sheets' && l.quantityStock > 0 && pr.lines.find((p) => p.id === l.returnLineId)?.uom === 'Sheets'
+      ? { quantity: l.quantityStock, uom: 'Sheets', unitValue: Math.round(((l.unitValue * l.quantity) / l.quantityStock) * 100) / 100 } : {});
     const content = await debitNotePdf({
       company: profile.letterhead, logo: await this.profiles.logo(ctx, profile.logoFileId), timeZone: profile.timeZone,
       number: dn.number, date: doc.createdAt, supplier: partyOf(dn.supplierSnapshot), poNumber: numbers.get(dn.poId) ?? null, returnNumber: numbers.get(dn.returnId) ?? null,
       settled: dn.status === 'settled', settlementReference: dn.settlementReference,
       lines: dn.lines.map((l) => ({
-        itemName: l.itemName, hsnCode: l.hsnCode ?? null, quantity: l.kind === 'charges' ? null : l.quantity, uom: l.uom, reason: reasonOf(l.returnLineId), unitValue: l.unitValue, taxableAmount: l.taxableAmount, gstPercent: l.gstPercent, amount: l.amount,
+        itemName: l.itemName, hsnCode: l.hsnCode ?? null, quantity: l.kind === 'charges' ? null : l.quantity, uom: l.uom, unitValue: l.unitValue, ...inSheets(l), reason: reasonOf(l.returnLineId), taxableAmount: l.taxableAmount, gstPercent: l.gstPercent, amount: l.amount,
       })),
       chargesAmount: dn.chargesAmount, taxableAmount: dn.taxableAmount, cgstAmount: dn.cgstAmount, sgstAmount: dn.sgstAmount, igstAmount: dn.igstAmount, isInterState: dn.isInterState, totalAmount: dn.totalAmount,
     });

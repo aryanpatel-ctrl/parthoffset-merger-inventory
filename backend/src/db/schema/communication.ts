@@ -135,7 +135,7 @@ export const sharedDocumentLinks = pgTable('shared_document_links', {
  */
 export const scheduledReminders = pgTable('scheduled_reminders', {
   tenantId: uuid('tenant_id').notNull().references(() => tenants.id),
-  // rfq_auto (the RFQ's one automatic reminder before its deadline) / po_hold / po_overdue / artwork
+  // rfq_auto (the RFQ's one automatic reminder before its deadline) / po_hold / po_overdue / artwork / approval (one that waits too long)
   kind: text('kind').notNull(),
   docId: uuid('doc_id').notNull(),
   cycle: text('cycle').notNull(),
@@ -144,5 +144,5 @@ export const scheduledReminders = pgTable('scheduled_reminders', {
   eventId: uuid('event_id'),
 }, (t) => [
   primaryKey({ columns: [t.tenantId, t.kind, t.docId, t.cycle, t.reminderNo] }),
-  check('scheduled_reminders_kind', sql`${t.kind} in ('rfq_auto', 'po_hold', 'po_overdue', 'artwork')`),
+  check('scheduled_reminders_kind', sql`${t.kind} in ('rfq_auto', 'po_hold', 'po_overdue', 'artwork', 'approval')`),
 ]);

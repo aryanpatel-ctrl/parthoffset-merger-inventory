@@ -6,6 +6,7 @@ import { CompatReceivingModule } from './receiving/compat-receiving.module';
 import { CompatRfqModule } from './rfq/compat-rfq.module';
 import { CompatWhatsAppModule } from './whatsapp/compat-whatsapp.module';
 import { CompatStockModule } from './stock/compat-stock.module';
+import { CompatInventoryDeskModule } from './desk/compat-inventory-desk.module';
 
 /**
  * Phase S2: the current screens' inventory paths (/compat/admin/inventory/…, and the masters the inventory forms read:
@@ -17,9 +18,10 @@ import { CompatStockModule } from './stock/compat-stock.module';
  *   po         purchase orders, supplier terms, document attachments (MR, RFQ, PO)
  *   receiving  gate entries, GRNs, QC, purchase returns, debit notes
  *   stock      stock, ledger, locations, adjustments, transfers, issues, low stock / reorder, inventory settings
+ *   desk       the five inventory pages (Material Needs, Buying, Receiving, Store Work, Stock)
  *   masters    suppliers, paper, ink & chemicals, vendors (the platform's one item master and supplier master)
  */
 @Module({
-  imports: [CompatMrModule, CompatRfqModule, CompatWhatsAppModule, CompatPoModule, CompatReceivingModule, CompatStockModule, CompatMastersModule],
+  imports: [CompatMrModule, CompatRfqModule, CompatWhatsAppModule, CompatPoModule, CompatReceivingModule, CompatStockModule, CompatMastersModule, CompatInventoryDeskModule],
 })
 export class CompatInventoryModule {}

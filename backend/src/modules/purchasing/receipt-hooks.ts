@@ -4,6 +4,8 @@ import { Ctx } from '../../db/db.service';
 /** A batch a PO line's goods came in, on a GRN (stock units) */
 export interface ReceivedLot { batch: string; receivedOn: string; grnNumber: string; quantity: number }
 
+export interface Arrived { lines: Map<string, number>; atGate: Set<string> }
+
 /** What receiving knows that purchasing asks about: what its open GRNs receive, whose goods went back on a debit note */
 export interface ReceiptFigures {
   /** PO line → what the PO's GRNs not yet posted (a draft or at QC) are receiving, in stock units */
@@ -16,6 +18,8 @@ export interface ReceiptFigures {
   receivedLots(ctx: Ctx, poLineIds: string[]): Promise<Map<string, ReceivedLot[]>>;
   /** The numbers of the gate entries still open for a PO (goods at the gate, not received yet) */
   openGateEntries(ctx: Ctx, poId: string): Promise<string[]>;
+  /** Of these POs, what is here already and not received yet: PO line → its open GRNs' quantity (stock units), and the POs with an open gate entry */
+  arrivedOn(ctx: Ctx, poIds: string[]): Promise<Arrived>;
 }
 
 /**
@@ -38,4 +42,5 @@ export class ReceiptHooks implements ReceiptFigures {
   debitedSuppliers(ctx: Ctx, mrLineIds: string[]) { return this.source ? this.source.debitedSuppliers(ctx, mrLineIds) : Promise.resolve(new Set<string>()); }
   receivedLots(ctx: Ctx, poLineIds: string[]) { return this.source ? this.source.receivedLots(ctx, poLineIds) : Promise.resolve(new Map<string, ReceivedLot[]>()); }
   openGateEntries(ctx: Ctx, poId: string) { return this.source ? this.source.openGateEntries(ctx, poId) : Promise.resolve<string[]>([]); }
+  arrivedOn(ctx: Ctx, poIds: string[]) { return this.source ? this.source.arrivedOn(ctx, poIds) : Promise.resolve<Arrived>({ lines: new Map(), atGate: new Set() }); }
 }

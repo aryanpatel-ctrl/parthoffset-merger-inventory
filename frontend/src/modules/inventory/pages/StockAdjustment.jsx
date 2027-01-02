@@ -39,6 +39,8 @@ import { ReasonDialog } from "../components";
 import useInventoryEnums from "../hooks/useInventoryEnums";
 import { isDraftDoc, isCancelledDoc, docUrlOf } from "../utils/docLifecycle";
 import { useAmend } from "../utils/useAmend";
+import CustomButton from "../../../shared/components/forms/CustomButton";
+import CountRackDialog from "../pallets/CountRackDialog";
 import StatusViewButtons from "../components/StatusViewButtons";
 import useStatusView from "../hooks/useStatusView";
 
@@ -69,6 +71,7 @@ export default function StockAdjustment() {
   const [rejectDialogId, setRejectDialogId] = useState(null);
   const [rejectionReason, setRejectionReason] = useState("");
   const [cancelRow, setCancelRow] = useState(null);
+  const [counting, setCounting] = useState(false);
 
   // Same permissions the server checks: submit / cancel _update, approve / reject _approve, post _post,
   // amend (a new draft) _create
@@ -376,6 +379,7 @@ export default function StockAdjustment() {
           url={statusView.url}
           preFilters={statusView.preFilters}
           extraButtons={<StatusViewButtons {...statusView} />}
+          extraButtonsRight={hasPermission("stockAdjustment_create") ? <CustomButton designType={3} style={{ height: "1.75rem", fontSize: "0.75rem" }} onClick={() => setCounting(true)} data-testid="count-a-rack">Count a rack</CustomButton> : null}
           updateurl="/inventory/stock-adjustment/edit"
           createurl="/inventory/stock-adjustment/new"
           deleteurl="/inventory/adjustments"
@@ -406,6 +410,7 @@ export default function StockAdjustment() {
         />
       </Box>
 
+      {counting && <CountRackDialog onClose={() => setCounting(false)} onCounted={() => invalidate("adjustment")} />}
       <ReasonDialog
         isOpen={!!cancelRow}
         title={`Cancel ${cancelRow?.adjustmentNumber || "adjustment"}?`}

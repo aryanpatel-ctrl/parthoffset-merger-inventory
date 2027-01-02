@@ -9,6 +9,7 @@ import { PO } from '../../modules/purchasing/po.service';
 import { PO_HOLD_REMINDER_DAYS } from '../integration-settings';
 import { PO_HOLD_REMINDER } from '../messaging/notification-planner';
 import { RfqReminderService } from '../messaging/rfq-reminders.service';
+import { ApprovalRemindersService } from './approval-reminders.service';
 import { FilesService } from '../files/files.service';
 import { HoldHistoryService } from '../../modules/stock/hold-history.service';
 import { IssueCheckService } from '../../modules/stock/issue-check.service';
@@ -18,13 +19,14 @@ const DAY_MS = 864e5;
 /** A PO the supplier no longer needs to hear about */
 const FINISHED = ['cancelled', 'received', 'closed'];
 
-export interface SchedulerRun { rfqReminders: number; poHoldReminders: number; failed: number; stagedFilesRemoved: number; stockMismatches: number; issueMismatches: number; expiredHolds: number; progressMismatches: number }
+export interface SchedulerRun { rfqReminders: number; poHoldReminders: number; failed: number; stagedFilesRemoved: number; stockMismatches: number; issueMismatches: number; expiredHolds: number; progressMismatches: number; approvalReminders: number }
 
 /**
  * The scheduled reminders (the current app's runAutoReminders and poHoldReminders.js), off unless SCHEDULER=true:
  *  - an RFQ's one automatic reminder in the last 24 hours before its deadline (RfqReminderService.autoRemind);
  *  - a supplier with a PO on hold is reminded every po.hold_reminder_days days (3) after the hold or its last
  *    reminder, the way the PO reached it (event PO.hold_reminder);
+ *  - an approval that waits too long: its approver again, then who sets the approval rules (approval-reminders.service.ts)
  *  - once a day, every stock lot against its ledger (the current app's daily integrity check #67): a lot whose balance is
  *    not the sum of its movements is logged as a warning (it should never happen: both are written in one transaction);
  *    and the batches expired since, what their stock held for jobs written lost in the MRs' hold history (owner
@@ -51,6 +53,7 @@ export class SchedulerService implements OnApplicationBootstrap, OnApplicationSh
     private readonly holds: HoldHistoryService,
     private readonly progress: ProgressQueue,
     private readonly issueCheck: IssueCheckService,
+    private readonly approvals: ApprovalRemindersService,
     @Inject(ENV) private readonly env: Env,
   ) {}
 
@@ -77,7 +80,7 @@ export class SchedulerService implements OnApplicationBootstrap, OnApplicationSh
 
   /** Everything due now, for every active tenant (the timer calls it; tests call it with their own clock) */
   async runDue(now = new Date()): Promise<SchedulerRun> {
-    const totals: SchedulerRun = { rfqReminders: 0, poHoldReminders: 0, failed: 0, stagedFilesRemoved: 0, stockMismatches: 0, issueMismatches: 0, expiredHolds: 0, progressMismatches: 0 };
+    const totals: SchedulerRun = { rfqReminders: 0, poHoldReminders: 0, failed: 0, stagedFilesRemoved: 0, stockMismatches: 0, issueMismatches: 0, expiredHolds: 0, progressMismatches: 0, approvalReminders: 0 };
     const today = now.toISOString().slice(0, 10);
     const checkStock = this.stockCheckedOn !== today;
     if (this.busy) return totals;
@@ -105,20 +108,23 @@ export class SchedulerService implements OnApplicationBootstrap, OnApplicationSh
           if (drift.length) this.logger.warn(`Progress: ${drift.length} stored figure(s) of tenant ${tenantId} differed and were worked out again (${drift.slice(0, 5).map((d) => `${d.label} ${d.field}: ${String(d.stored)} → ${String(d.worked)}`).join('; ')})`);
           totals.progressMismatches += drift.length;
         }
+        // Approvals that wait too long (owner 2027-01-01)
+        const waiting = await this.db.inContext({ tenantId }, (ctx) => this.approvals.waiting(ctx));
+        for (const w of waiting) await this.each(totals, 'approvalReminders', `Approval of ${w.number ?? w.docId}`, () => this.db.inContext({ tenantId }, (ctx) => this.approvals.remind(ctx, w, now)));
         const held = await this.db.inContext({ tenantId }, (ctx) => this.heldPos(ctx));
         for (const id of held) {
           await this.each(totals, 'poHoldReminders', `PO ${id}`, () => this.db.inContext({ tenantId }, (ctx) => this.holdReminder(ctx, id, now)));
         }
       }
       if (checkStock) this.stockCheckedOn = today;
-      if (totals.rfqReminders || totals.poHoldReminders || totals.failed) this.logger.log(`Reminders: ${totals.rfqReminders} RFQ, ${totals.poHoldReminders} PO on hold, ${totals.failed} failed`);
+      if (totals.rfqReminders || totals.poHoldReminders || totals.approvalReminders || totals.failed) this.logger.log(`Reminders: ${totals.rfqReminders} RFQ, ${totals.poHoldReminders} PO on hold, ${totals.approvalReminders} approvals, ${totals.failed} failed`);
       return totals;
     } finally {
       this.busy = false;
     }
   }
 
-  private async each(totals: SchedulerRun, key: 'rfqReminders' | 'poHoldReminders', what: string, work: () => Promise<boolean>) {
+  private async each(totals: SchedulerRun, key: 'rfqReminders' | 'poHoldReminders' | 'approvalReminders', what: string, work: () => Promise<boolean>) {
     try {
       if (await work()) totals[key] += 1;
     } catch (error) {
